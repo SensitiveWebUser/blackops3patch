@@ -1,6 +1,6 @@
-BlackOps3Patch @VERSION@ (beta, test build)
+BlackOps3Patch @VERSION@
 
-This is a test version. Expect rough edges, and please report what goes wrong.
+This is the first release. Please report what goes wrong.
 
 How to install: close the game, download the installer and open it.
   Windows   BlackOps3Patch.exe. Windows may warn that it does not know the program, because the
@@ -15,10 +15,9 @@ reading crash reports; you do not need it. The check sums of all of them are in 
 Licence and source: AGPL-3.0-or-later. The source of this build is at
 https://github.com/SensitiveWebUser/blackops3patch (tag v@VERSION@).
 
-What to test
-------------
-This is the first release. Every protection is on, except the ones below, which only watch (observe)
-until you change them. Each has an id, and each can be set in the conf:
+Protections you can switch
+--------------------------
+Every protection is on, except the betas below, which only watch (observe) until you change them. Each has an id, and each can be set in the conf:
 
   protection.NET-047=enforce     block
   protection.NET-047=observe     watch only (the default)
