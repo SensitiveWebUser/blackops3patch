@@ -464,20 +464,27 @@ fn no_pdb_replaces_another_where_case_does_not_matter() {
     let p = plan(&["--all"]);
     let dir = value(&p, "installer_symbols").expect("installer_symbols");
     assert_ne!(dir, "out/symbols", "the DLLs' PDBs are there");
+    assert!(dir.starts_with("out/symbols/"), "{dir}");
+}
 
+#[test]
+fn a_release_holds_only_what_players_need() {
     let release = repo_file(".github/workflows/release.yml");
-    let (_, rest) = release.split_once("-symbols.zip\" \\\n").expect("the zip");
-    let (names, _) = rest.split_once(')').expect("its end");
-    let zipped: Vec<&str> = names.split_whitespace().collect();
-    let distinct: std::collections::BTreeSet<_> = zipped.iter().map(|n| n.to_lowercase()).collect();
-    assert_eq!((zipped.len(), distinct.len()), (3, 3), "{zipped:?}");
-    let installer = format!("{dir}/BlackOps3Patch.pdb");
-    assert!(
-        zipped
-            .iter()
-            .any(|n| format!("out/symbols/{n}") == installer),
-        "{zipped:?}"
+    let (_, command) = release.split_once("gh release create").expect("the draft");
+    let files: Vec<&str> = command
+        .split_whitespace()
+        .filter(|w| w.starts_with("dist/") && !w.ends_with("RELEASE-NOTES.txt"))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "dist/BlackOps3Patch.exe",
+            "dist/BlackOps3Patch",
+            "dist/BlackOps3Patch-*-dlls.zip",
+            "dist/SHA256SUMS"
+        ]
     );
+    assert!(release.contains("path: out/symbols/"), "the PDBs are kept");
 }
 
 #[test]

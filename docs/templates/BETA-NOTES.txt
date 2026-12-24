@@ -16,8 +16,7 @@ of date, and its Repair button puts the OLDER patch back. Delete old copies of t
 same happens if you copy newer DLLs in by hand and then click Repair.
 
 The other files: BlackOps3Patch-@VERSION@-dlls.zip holds only the two DLLs and the licence files, for
-copying next to BlackOps3.exe by hand. BlackOps3Patch-@VERSION@-symbols.zip is for developers
-reading crash reports; you do not need it. The check sums of all of them are in SHA256SUMS.
+copying next to BlackOps3.exe by hand. The check sums are in SHA256SUMS.
 
 Licence and source: AGPL-3.0-or-later. The source of this build is at
 https://github.com/SensitiveWebUser/blackops3patch (tag v@VERSION@).
