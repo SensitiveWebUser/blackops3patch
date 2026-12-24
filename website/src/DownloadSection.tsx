@@ -1,59 +1,122 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { IconBrandWindows, IconDeviceGamepad2, IconExternalLink } from '@tabler/icons-react'
-import { RELEASES } from './links'
-import { useDownload, type DownloadState } from './useDownload'
+import { useEffect, useState, type ReactNode } from 'react'
+import { IconBrandUbuntu, IconBrandWindows, IconDeviceGamepad2, IconDownload } from '@tabler/icons-react'
+import setupLight from './images/setup-light.webp'
+import setupDark from './images/setup-dark.webp'
+import CopyCommand from './CopyCommand'
+import Themed from './Themed'
+import { LINUX_FILE, RELEASES, SUMS_FILE, WINDOWS_FILE } from './links'
+import type { Platform } from './platform'
+import { findDetails, type Details } from './releases'
 
-function Files({ state }: { state: DownloadState }) {
-  if (state.kind === 'loading') return <div className="files-wait" role="status">Looking for the latest release...</div>
-  if (state.kind === 'none') {
-    return (
-      <div role="status">
-        <p className="files-note"><strong>There is no public release yet.</strong> The first one will appear here.</p>
-        {state.tests && <p className="files-tests"><a href={RELEASES}>Test versions</a> are for people helping to find problems.</p>}
-      </div>
-    )
-  }
-  if (state.kind === 'failed') {
-    return (
-      <div role="status">
-        <p className="files-note">The latest release could not be loaded here. You can look for it on GitHub.</p>
-        <a className="button primary" href={RELEASES}><IconExternalLink size={20} aria-hidden />Releases page</a>
-      </div>
-    )
-  }
-  const { version, page, windows, linux, sums } = state.download
+const LAUNCH_OPTION = 'WINEDLLOVERRIDES="dsound=n,b" %command%'
+
+const SYSTEMS = [
+  { id: 'windows', name: 'Windows', Icon: IconBrandWindows, href: WINDOWS_FILE, text: "For most PCs. If you're not sure, pick this one." },
+  { id: 'deck', name: 'Steam Deck', Icon: IconDeviceGamepad2, href: LINUX_FILE, text: 'Install it in Desktop Mode, then play in Gaming Mode as normal.' },
+  { id: 'linux', name: 'Linux', Icon: IconBrandUbuntu, href: LINUX_FILE, text: 'For Ubuntu 24.04 or newer. Other systems need WebKitGTK 2.44 or newer.' },
+] as const
+
+type Step = [title: string, body: ReactNode]
+
+const INSTALL: Step = ['Follow the setup', 'It looks for your game folder for you. Pick your player name, then click Install.']
+const LAUNCH: Step = ['Add one Steam setting', <>
+  In Steam, right-click the game, click Properties, and paste this into Launch options. The patch won't work without it.
+  <CopyCommand text={LAUNCH_OPTION} />
+</>]
+
+const STEPS: Record<Platform, Step[]> = {
+  windows: [
+    ['Close the game and open the file you downloaded', <>Windows may say "Windows protected your PC", because we haven't paid to have the installer signed. Click <strong>More info</strong>, then <strong>Run anyway</strong>.</>],
+    INSTALL,
+    ['Play', "Start the game from Steam like you normally would. You only need to install it once."],
+  ],
+  deck: [
+    ['Switch to Desktop Mode', 'Close the game, hold the power button and pick Switch to Desktop. Then download the installer from there.'],
+    ['Open the installer', 'First, right-click the file, click Properties, then Permissions, and tick the box that lets it run as a program. Then open it.'],
+    INSTALL,
+    LAUNCH,
+  ],
+  linux: [
+    ['Open the installer', <>
+      Close the game first. Then open the file's Properties and tick the box that lets it run as a program, or run this command in your downloads folder.
+      <CopyCommand text="chmod +x BlackOps3Patch" />
+    </>],
+    INSTALL,
+    LAUNCH,
+  ],
+}
+
+type Props = { platform: Platform, choose: (platform: Platform) => void }
+
+function Guide({ platform, choose }: Props) {
   return (
-    <div role="status">
-      <div className="buttons">
-        <a className="button primary" href={windows}><IconBrandWindows size={20} aria-hidden />Windows</a>
-        {linux && <a className="button" href={linux}><IconDeviceGamepad2 size={20} aria-hidden />Linux and Steam Deck</a>}
+    <div id="setup" className="guide">
+      <div>
+        <h3>How to install it</h3>
+        <div className="picker" role="group" aria-label="Show the steps for">
+          {SYSTEMS.map(({ id, name }) => (
+            <button key={id} type="button" aria-pressed={id === platform} onClick={() => choose(id)}>{name}</button>
+          ))}
+        </div>
+        <ol key={platform} className="steps">
+          {STEPS[platform].map(([title, body]) => <li key={title}><strong>{title}</strong><div>{body}</div></li>)}
+        </ol>
       </div>
-      <p className="files-note">
-        Version {version}. <a href={page}>Release notes</a>{sums && <> and <a href={sums}>checksums</a></>}
-      </p>
+      <Themed className="shot" light={setupLight} dark={setupDark} width={1280} height={700}
+        alt="The installer's last setup step, with the Install BlackOps3Patch button." />
     </div>
   )
 }
 
-export default function DownloadSection() {
-  const state = useDownload()
+export default function DownloadSection({ platform, choose }: Props) {
+  const [details, setDetails] = useState<Details | null>(null)
+  useEffect(() => {
+    let gone = false
+    findDetails().then((found) => { if (!gone) setDetails(found) })
+    return () => { gone = true }
+  }, [])
   return (
     <section id="download" className="download">
-      <div className="wrap download-grid">
-        <div>
-          <h2>Download BlackOps3Patch</h2>
-          <p className="lead">Free, with no account. You need the Steam version of the game, fully updated.</p>
-          <Files state={state} />
+      <div className="wrap">
+        <h2>Download BlackOps3Patch</h2>
+        <p className="lead">It's free and you don't need an account. You need Black Ops III on Steam, updated to the latest version.</p>
+        <div className="systems">
+          {SYSTEMS.map(({ id, name, Icon, href, text }) => {
+            const size = id === 'windows' ? details?.windowsSize : details?.linuxSize
+            return (
+              <article key={id} className="system" data-chosen={id === platform || undefined}>
+                <Icon size={34} stroke={1.75} aria-hidden />
+                <h3>{name}</h3>
+                <p>{text}</p>
+                <a className={`button${id === platform ? ' primary' : ''}`} href={href} onClick={() => choose(id)}>
+                  <IconDownload size={20} aria-hidden /><span>Download<span className="sr"> for {name}</span></span>
+                  {size && <span className="size">{size}</span>}
+                </a>
+              </article>
+            )
+          })}
         </div>
-        <div className="download-help">
-          <h3>Windows may warn you</h3>
-          <p>The installer is not signed, so SmartScreen can say "Windows protected your PC". Check the file first, then choose <strong>More info</strong> and <strong>Run anyway</strong>.</p>
-          <h3>Check the file</h3>
-          <p>Run this in the download folder and compare the result with the checksums. If they differ, delete the file.</p>
-          <code className="command">Get-FileHash BlackOps3Patch.exe</code>
-          <p>With the <a href="https://cli.github.com">GitHub CLI</a>, you can also check that the file was built from this project's source.</p>
-          <code className="command">gh attestation verify BlackOps3Patch.exe --repo SensitiveWebUser/blackops3patch</code>
+        <p className="release">
+          {details && <>Version {details.version}. </>}It's still early, so you may run into bugs. <a href={`${RELEASES}/latest`}>See what's in this version</a>
+        </p>
+        <Guide platform={platform} choose={choose} />
+        <div className="extras">
+          <details>
+            <summary>Installer won't open?</summary>
+            <div>
+              <p>You can copy the files in yourself. Download the <a href={details?.zip ?? `${RELEASES}/latest`}>zip with the two patch files</a>, close the game, then copy <code>blackops3patch.dll</code> and <code>dsound.dll</code> next to <code>BlackOps3.exe</code>. If there's already a <code>dsound.dll</code> there, save a copy of it first.</p>
+              <p>On Steam Deck and Linux, you also need the Steam setting from the steps above.</p>
+            </div>
+          </details>
+          <details>
+            <summary>Want to check your download?</summary>
+            <div>
+              <p>This is optional. {platform === 'windows' ? 'Open PowerShell' : 'Open a terminal'} in your downloads folder and run this. The result should match the one in the <a href={SUMS_FILE}>checksums file</a>. If it doesn't, delete the download.</p>
+              <CopyCommand text={platform === 'windows' ? 'Get-FileHash BlackOps3Patch.exe' : 'sha256sum BlackOps3Patch'} />
+            </div>
+          </details>
         </div>
       </div>
     </section>
