@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+name: Something went wrong
+description: The patch or the installer did not work, or the game crashed or froze.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** If another player can cause the problem on purpose, stop here and report
+        it privately instead (Security tab, "Report a vulnerability").
+
+        The trace log contains **your player name**, on its `session:` line, and can contain **folder
+        paths**, such as on its `mods: loadlib path` lines, which may include your Windows or Linux user
+        name; remove them if you do not want them public. Never attach `blackops3patch.conf`: it holds
+        your network password.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what you saw, including the text of any message box.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: >-
+        In the installer, Advanced tab, click "Copy diagnostics" and paste here. It contains versions
+        and file states, no name, folder or password.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Where do you play?
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+        - Steam Deck
+    validations:
+      required: true
+  - type: dropdown
+    id: when
+    attributes:
+      label: When does it happen?
+      options:
+        - Installing, repairing or uninstalling
+        - Starting the game
+        - Joining or hosting
+        - During a match
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: others
+    attributes:
+      label: Other players
+      description: >-
+        For online problems: how many players, who hosted, and does everyone have the same
+        version of the patch? Please do not name them.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >-
+        Optional. Turn on "Debug log" (Advanced tab), make the problem happen again, then attach
+        blackops3patch_trace.log and crashes.log from the blackops3patch folder in the game folder.
+        Read them first: the trace log contains your player name, and can contain folder paths, which
+        may include your Windows or Linux user name.

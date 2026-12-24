@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 The BlackOps3Patch Authors */
+
+@layer reset, mantine;
+
+@import '@mantine/core/styles/baseline.layer.css';
+@import '@mantine/core/styles/default-css-variables.layer.css';
+@import '@mantine/core/styles/global.layer.css';
+
+@import '@mantine/core/styles/UnstyledButton.layer.css';
+@import '@mantine/core/styles/VisuallyHidden.layer.css';
+@import '@mantine/core/styles/Paper.layer.css';
+@import '@mantine/core/styles/Popover.layer.css';
+@import '@mantine/core/styles/CloseButton.layer.css';
+@import '@mantine/core/styles/Combobox.layer.css';
+@import '@mantine/core/styles/Group.layer.css';
+@import '@mantine/core/styles/Stack.layer.css';
+@import '@mantine/core/styles/Loader.layer.css';
+@import '@mantine/core/styles/ActionIcon.layer.css';
+@import '@mantine/core/styles/Input.layer.css';
+@import '@mantine/core/styles/InlineInput.layer.css';
+@import '@mantine/core/styles/Text.layer.css';
+@import '@mantine/core/styles/FloatingIndicator.layer.css';
+@import '@mantine/core/styles/Code.layer.css';
+@import '@mantine/core/styles/ThemeIcon.layer.css';
+
+@import '@mantine/core/styles/Accordion.layer.css';
+@import '@mantine/core/styles/Alert.layer.css';
+@import '@mantine/core/styles/Badge.layer.css';
+@import '@mantine/core/styles/Button.layer.css';
+@import '@mantine/core/styles/Notification.layer.css';
+@import '@mantine/core/styles/PasswordInput.layer.css';
+@import '@mantine/core/styles/Radio.layer.css';
+@import '@mantine/core/styles/SegmentedControl.layer.css';
+@import '@mantine/core/styles/Switch.layer.css';
+@import '@mantine/core/styles/Table.layer.css';
+@import '@mantine/core/styles/Tabs.layer.css';
+
+@import '@mantine/notifications/styles.layer.css';

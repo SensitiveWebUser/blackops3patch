@@ -1,0 +1,630 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+
+[[protection]]
+id = "EXC-001"
+title = "Recover the killcam animation crash"
+guards = "Killcam animation crash"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#classify_opt",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+  "crates/blackops3patch/src/exceptions/sys.rs#except_hook",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/game-data/src/exceptions.rs#eighteen_rows_with_their_pinned_faults_and_actions",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-002"
+title = "Recover the CG_ZBarrierAttachWeapon crash"
+guards = "Zombie barrier weapon crash"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+  "crates/blackops3patch/src/exceptions/sys.rs#except_hook",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/game-data/src/exceptions.rs#eighteen_rows_with_their_pinned_faults_and_actions",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-003"
+title = "Recover the asmsetanimationrate crash"
+guards = "Script animation-rate crash"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+  "crates/blackops3patch/src/exceptions/sys.rs#except_hook",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/game-data/src/exceptions.rs#eighteen_rows_with_their_pinned_faults_and_actions",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-004"
+title = "Recover the orphaned-thread crash"
+guards = "Orphaned script thread crash"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+  "crates/blackops3patch/src/exceptions/sys.rs#except_hook",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/game-data/src/exceptions.rs#eighteen_rows_with_their_pinned_faults_and_actions",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-005"
+title = "Recover the character-index crash"
+guards = "Character index crash"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+  "crates/blackops3patch/src/exceptions/sys.rs#except_hook",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/game-data/src/exceptions.rs#redirect_for_matches_live_addresses",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/exceptions/mod.rs#non_av_code_at_row_address_is_not_handled",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-006"
+title = "Recover LuaCrash1"
+guards = "Lua menu crash"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+  "crates/blackops3patch/src/exceptions/sys.rs#except_hook",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/game-data/src/exceptions.rs#eighteen_rows_with_their_pinned_faults_and_actions",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-007"
+title = "Recover LuaCrash2 (null localized string in Rdx)"
+guards = "Missing localized string crash (first place)"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+  "crates/blackops3patch/src/exceptions/sys.rs#statics",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#empty_string_static_is_isolated_and_zero",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/exceptions/mod.rs#non_av_code_at_row_address_is_not_handled",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-008"
+title = "Recover LuaCrash3 (null localized string in Rsi)"
+guards = "Missing localized string crash (second place)"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/exceptions/mod.rs#non_av_code_at_row_address_is_not_handled",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-009"
+title = "Recover the null localized string in Rcx"
+guards = "Missing localized string crash (third place)"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/exceptions/mod.rs#non_av_code_at_row_address_is_not_handled",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-010"
+title = "Recover a fault in online-session game code"
+guards = "Online session crash"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/game-data/src/exceptions.rs#eighteen_rows_with_their_pinned_faults_and_actions",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-011"
+title = "Recover a non-existent GSC clientfield (the site of redirect row 11)"
+guards = "Missing script client field crash (first place)"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/game-data/src/exceptions.rs#no_fault_rva_in_two_rows",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/exceptions/mod.rs#non_av_code_at_row_address_is_not_handled",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-012"
+title = "Recover a non-existent clientfield (two sites in one routine)"
+guards = "Missing client field crash (second place)"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/exceptions/mod.rs#non_av_code_at_row_address_is_not_handled",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-013"
+title = "Recover a non-existent clientfield (the third site)"
+guards = "Missing client field crash (third place)"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/exceptions/mod.rs#non_av_code_at_row_address_is_not_handled",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-014"
+title = "Non-existent CSC clientfield becomes a script runtime error"
+guards = "Missing client field in a client script"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#return_slot",
+  "crates/blackops3patch/src/exceptions/sys.rs#redirect_branch",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#runtime_error_return_slot_is_aligned_and_clear_of_the_context",
+  "xtask/src/locate/real_image.rs#the_runtime_error_redirect_target_accepts_a_foreign_return_address",
+  "crates/game-data/src/exceptions.rs#sentinels_and_message",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/exceptions/mod.rs#non_av_code_at_row_address_is_not_handled",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-015"
+title = "Non-existent GSC clientfield becomes a script runtime error"
+guards = "Missing client field in a server script"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#return_slot",
+  "crates/blackops3patch/src/exceptions/sys.rs#redirect_branch",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#runtime_error_return_slot_is_aligned_and_clear_of_the_context",
+  "xtask/src/locate/real_image.rs#the_runtime_error_redirect_target_accepts_a_foreign_return_address",
+  "crates/game-data/src/exceptions.rs#no_fault_rva_in_two_rows",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/exceptions/mod.rs#non_av_code_at_row_address_is_not_handled",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-016"
+title = "Recover the Zetsubou No Shima crash"
+guards = "Zetsubou No Shima crash"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-017"
+title = "Recover the CG_GetEntityImpactType crash"
+guards = "Entity impact-type crash"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-018"
+title = "Recover the DObjGetBoneIndex crash"
+guards = "Bone lookup crash"
+rust = [
+  "crates/game-data/src/exceptions.rs#redirect_index",
+  "crates/blackops3patch/src/exceptions/mod.rs#redirect_edits",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#every_redirect_site_recovers_with_its_expected_edits",
+  "crates/blackops3patch/src/exceptions/mod.rs#av_at_row_address_still_redirects",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
+  "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-019"
+title = "Exception hook evaluation order: the redirect table, then the crash path"
+guards = "Crash recovery running where it should not"
+rust = [
+  "crates/blackops3patch/src/exceptions/mod.rs#classify_opt",
+  "crates/blackops3patch/src/exceptions/sys.rs#except_hook",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#crash_path_entry_and_fatality",
+  "crates/blackops3patch/src/attacks/game.rs#exc_019_no_row_matches_without_a_game",
+]
+activity = "none"
+activity_reason = "an evaluation order inside the exception hook; the recoveries it orders count under their own IDs"
+
+[[protection]]
+id = "EXC-020"
+title = "SCRVM_Error: script VM errors resume; fatal ones are logged and exit cleanly"
+guards = "A script error that would end the game without a record"
+rust = [
+  "crates/blackops3patch/src/exceptions/script.rs#script_error",
+  "crates/blackops3patch/src/exceptions/sys.rs#script_branch",
+  "crates/blackops3patch/src/exceptions/crash.rs#render_script_fatal",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/script.rs#the_real_entry_instruction_is_emulated",
+  "crates/blackops3patch/src/exceptions/script.rs#fatal_flag_reads_the_fs_slot",
+  "crates/blackops3patch/src/exceptions/script.rs#invalid_opcode_message_forces_fatal",
+  "crates/blackops3patch/src/exceptions/script.rs#null_or_empty_message_is_unknown",
+  "crates/blackops3patch/src/exceptions/script.rs#table_and_fs_index_widths_differ",
+  "crates/blackops3patch/src/exceptions/script.rs#unreadable_tables_do_not_fault",
+  "crates/blackops3patch/src/exceptions/script.rs#long_message_is_bounded",
+  "crates/blackops3patch/src/exceptions/mod.rs#scrvm_error_address_is_the_script_branch",
+  "crates/blackops3patch/src/exceptions/crash.rs#script_fatal_entry",
+]
+activity = "summary"
+
+[[protection]]
+id = "EXC-021"
+title = "Crash path: one dump owner, a release entry without personal data, a bounded and probed stack read"
+guards = "Crash entries that are unbounded or hold personal data"
+rust = [
+  "crates/blackops3patch/src/exceptions/mod.rs#claim_dump",
+  "crates/blackops3patch/src/exceptions/mod.rs#is_bad_read_protect",
+  "crates/blackops3patch/src/exceptions/crash.rs#stack_len_for",
+  "crates/blackops3patch/src/exceptions/crash.rs#render_crash_entry",
+  "crates/blackops3patch/src/exceptions/crash.rs#find_culprit",
+  "crates/blackops3patch/src/exceptions/sys.rs#crash_branch",
+  "crates/blackops3patch/src/exceptions/sys.rs#unhandled_filter",
+  "crates/blackops3patch/src/mem.rs#is_bad_read_ptr",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#single_dump_owner_and_fatal_tail",
+  "crates/blackops3patch/src/exceptions/mod.rs#crash_path_entry_and_fatality",
+  "crates/blackops3patch/src/exceptions/mod.rs#is_bad_read_protect_table",
+  "crates/blackops3patch/src/exceptions/crash.rs#crash_entry_release_lines_byte_for_byte",
+  "crates/blackops3patch/src/exceptions/crash.rs#raw_dump_only_in_the_devdump_build",
+  "crates/blackops3patch/src/exceptions/crash.rs#readable_stack_dumps_64_pairs_and_288_for_an_illegal_instruction",
+  "crates/blackops3patch/src/exceptions/crash.rs#stack_len_by_code",
+  "crates/blackops3patch/src/exceptions/crash.rs#truncation_names_the_pair_start_when_the_second_half_is_bad",
+  "crates/blackops3patch/src/exceptions/crash.rs#module_name_is_bounded",
+  "crates/blackops3patch/src/exceptions/crash.rs#unknown_module_prints_the_absolute_address",
+  "crates/blackops3patch/src/exceptions/crash.rs#culprit_skips_game_ours_and_windows",
+  "crates/blackops3patch/src/exceptions/crash.rs#culprit_lookups_are_capped",
+  "crates/blackops3patch/src/exceptions/crash.rs#culprit_scan_is_bounded_by_slots_and_readability",
+]
+activity = "none"
+activity_reason = "crashes.log is its record; after nearly every entry the process freezes or ends, so no later summary is written"
+
+[[protection]]
+id = "EXC-022"
+title = "Fatal tail: let another writer finish for a bounded time, then freeze the process"
+guards = "A crashed game that keeps running"
+rust = [
+  "crates/blackops3patch/src/exceptions/mod.rs#claim_dump",
+  "crates/blackops3patch/src/exceptions/mod.rs#let_fatal_writer_finish",
+  "crates/blackops3patch/src/exceptions/sys.rs#crash_branch",
+  "crates/blackops3patch/src/exceptions/sys.rs#suspend_process",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/mod.rs#single_dump_owner_and_fatal_tail",
+  "crates/blackops3patch/src/exceptions/mod.rs#crash_path_entry_and_fatality",
+  "crates/blackops3patch/src/exceptions/mod.rs#a_fatal_fault_behind_a_non_fatal_writer_waits_then_writes_its_own_entry",
+  "crates/blackops3patch/src/exceptions/mod.rs#a_non_fatal_writer_that_never_finishes_cannot_stop_the_fatal_tail",
+  "crates/blackops3patch/src/exceptions/mod.rs#a_fatal_writer_taking_over_during_the_wait_gets_time_to_finish",
+  "crates/blackops3patch/src/exceptions/mod.rs#a_fatal_writer_that_never_finishes_cannot_stop_the_fatal_tail",
+]
+activity = "none"
+activity_reason = "runs only after a fatal fault, when the process freezes, so no later summary is written"
+
+[[protection]]
+id = "EXC-023"
+title = "Exception dispatcher hook: recognised prologue only, write verified, Wine rollback"
+guards = "A crash handler that is only half installed"
+rust = [
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#install",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#dispatcher_kind",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#windows_dispatch_slot",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#wine_patch_bytes",
+  "crates/blackops3patch/src/exceptions/sys.rs#install_hook",
+]
+tests = [
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#dispatcher_kind_recognises_the_two_prologues_only",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#windows_slot_sign_extends_disp32",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#wine_patch_bytes_match_the_spec",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#windows_install_writes_the_hook",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#windows_protect_failure_logs_and_writes_nothing",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#windows_write_that_does_not_verify_fails",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#wine_install_writes_the_patch",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#wine_write_that_does_not_verify_is_rolled_back",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#wine_protect_failure_logs_and_writes_nothing",
+  "crates/blackops3patch/src/exceptions/dispatcher.rs#unknown_prologue_null_or_unreadable_dispatcher_is_not_installed",
+]
+activity = "startup"
+
+[[protection]]
+id = "EXC-028"
+title = "run_patching: activation latch, lifecycle lock, MinHook before Arxan, nothing installed on failure"
+guards = "The patch starting twice or only in part"
+rust = ["crates/blackops3patch/src/lifecycle/mod.rs#run_patching"]
+tests = [
+  "crates/blackops3patch/src/lifecycle/tests.rs#run_patching_success_runs_every_step_in_order_and_latches",
+  "crates/blackops3patch/src/lifecycle/tests.rs#minhook_failure_logs_and_tells_the_player_without_latching",
+  "crates/blackops3patch/src/lifecycle/tests.rs#arxan_failure_reports_once_and_installs_nothing",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_failed_attempt_can_be_retried_and_then_installs",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_second_call_is_refused_before_the_lock",
+  "crates/blackops3patch/src/lifecycle/tests.rs#exception_hook_failure_is_recorded_and_install_continues",
+]
+activity = "startup"
+
+[[protection]]
+id = "EXC-029"
+title = "Unsupported build or failed Arxan bypass is reported, not silent"
+guards = "Game builds the patch does not know"
+rust = [
+  "crates/blackops3patch/src/report.rs#install_failure_text",
+  "crates/blackops3patch/src/report.rs#report_install_failure",
+]
+tests = [
+  "crates/blackops3patch/src/report.rs#unsupported_text_is_byte_exact",
+  "crates/blackops3patch/src/report.rs#supported_text_is_byte_exact",
+  "crates/blackops3patch/src/report.rs#unreadable_header_prints_zeros",
+  "crates/blackops3patch/src/report.rs#failure_log_lines_match_their_pinned_text",
+  "crates/blackops3patch/src/lifecycle/tests.rs#arxan_failure_reports_once_and_installs_nothing",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_supported_build_failure_reports_supported_with_its_reason",
+]
+activity = "startup"
+
+[[protection]]
+id = "EXC-031"
+title = "protection_install: fixed order, run once"
+guards = "Protections installed twice or out of order"
+rust = ["crates/blackops3patch/src/lifecycle/mod.rs#protection_install"]
+tests = [
+  "crates/blackops3patch/src/lifecycle/tests.rs#protection_install_runs_in_order_then_sets_installed",
+  "crates/blackops3patch/src/lifecycle/tests.rs#protection_install_is_guarded_by_installed",
+]
+activity = "startup"
+
+[[protection]]
+id = "EXC-033"
+title = "Install one-shots: votes and voice packets off"
+guards = "Votes started by other players, and incoming voice"
+rust = [
+  "crates/blackops3patch/src/lifecycle/writes.rs#DVAR_WRITES",
+  "crates/blackops3patch/src/lifecycle/writes.rs#planned",
+  "crates/blackops3patch/src/lifecycle/live.rs#one_shots",
+  "crates/contracts/src/conf.rs#early_allow_incoming_voice",
+]
+tests = [
+  "crates/blackops3patch/src/lifecycle/tests.rs#install_dvar_writes_are_pinned_and_in_order",
+  "crates/blackops3patch/src/lifecycle/tests.rs#protection_install_runs_in_order_then_sets_installed",
+  "crates/blackops3patch/src/lifecycle/tests.rs#incoming_voice_off_writes_all_three_and_on_skips_only_the_voice_limit",
+  "crates/blackops3patch/src/lifecycle/tests.rs#incoming_voice_logs_one_line_and_changes_nothing_else_in_the_order",
+  "crates/blackops3patch/src/lifecycle/tests.rs#checklist_counts_the_skipped_voice_write_as_the_users_choice",
+  "crates/blackops3patch/src/lifecycle/tests.rs#early_conf_reads_allow_incoming_voice_as_exactly_1",
+  "crates/contracts/src/conf.rs#allowincomingvoice_is_on_only_for_exactly_1",
+]
+activity = "startup"
+
+[[protection]]
+id = "EXC-034"
+title = "MinHook table: every detour on its own target, log-and-continue, one enable"
+guards = "Game hooks that are missing or misplaced"
+rust = [
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+  "crates/blackops3patch/src/hooks/table.rs#all",
+]
+tests = [
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/hooks/mod.rs#create_publishes_a_callable_trampoline_and_enables_once",
+  "crates/blackops3patch/src/hooks/mod.rs#an_optional_failure_is_counted_and_the_rest_still_install",
+  "crates/blackops3patch/src/hooks/mod.rs#an_enable_failure_is_reported",
+]
+activity = "startup"
+
+[[protection]]
+id = "EXC-035"
+title = "Byte patch: NOP the two com_error calls (SL fix)"
+guards = "A client sending the host a bad `sl` command"
+rust = [
+  "crates/game-data/src/patches.rs#MEMORY_PATCHES",
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#memory_patch_writes",
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#apply_memory_patches",
+]
+tests = [
+  "crates/game-data/src/patches.rs#eight_patches_in_source_order",
+  "crates/game-data/src/patches.rs#every_write_is_inside_its_protected_range",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#memory_patch_writes_resolve_against_the_build",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_code_fix_that_did_not_stick_is_told_to_the_player",
+]
+activity = "startup"
+
+[[protection]]
+id = "EXC-036"
+title = "Byte patch: package readglob movsx -> movzx"
+guards = "Valid lobby data refused because its length was read as negative"
+rust = [
+  "crates/game-data/src/patches.rs#MEMORY_PATCHES",
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#apply_memory_patches",
+]
+tests = [
+  "crates/game-data/src/patches.rs#eight_patches_in_source_order",
+  "crates/game-data/src/patches.rs#every_write_is_inside_its_protected_range",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#memory_patch_writes_resolve_against_the_build",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_code_fix_that_did_not_stick_is_told_to_the_player",
+]
+activity = "startup"
+
+[[protection]]
+id = "EXC-037"
+title = "Byte patch: Cmd_TokenizeStringInternal"
+guards = "Over-long tokens in command text"
+rust = [
+  "crates/game-data/src/patches.rs#MEMORY_PATCHES",
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#apply_memory_patches",
+]
+tests = [
+  "crates/game-data/src/patches.rs#eight_patches_in_source_order",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#memory_patch_writes_resolve_against_the_build",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_code_fix_that_did_not_stick_is_told_to_the_player",
+]
+activity = "startup"
+
+[[protection]]
+id = "EXC-038"
+title = "Byte patches: two further movsx -> movzx"
+guards = "Bytes read as negative numbers"
+rust = [
+  "crates/game-data/src/patches.rs#MEMORY_PATCHES",
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#apply_memory_patches",
+]
+tests = [
+  "crates/game-data/src/patches.rs#eight_patches_in_source_order",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#memory_patch_writes_resolve_against_the_build",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_code_fix_that_did_not_stick_is_told_to_the_player",
+]
+activity = "startup"
+
+[[protection]]
+id = "EXC-039"
+title = "Arxan bypass: supported builds only, exact site counts, executable memory only, full rollback"
+guards = "The game's integrity checks undoing the patch"
+rust = [
+  "crates/blackops3patch/src/arxan.rs#install",
+  "crates/blackops3patch/src/arxan.rs#install_with",
+  "crates/blackops3patch/src/arxan.rs#external_present",
+  "crates/blackops3patch/src/arxan.rs#collect",
+  "crates/blackops3patch/src/arxan.rs#find_each",
+]
+tests = [
+  "crates/blackops3patch/src/arxan.rs#unknown_build_is_refused_as_unsupported",
+  "crates/blackops3patch/src/arxan.rs#exact_counts_apply_every_patch_in_order_and_wait_for_ready",
+  "crates/blackops3patch/src/arxan.rs#a_second_install_reports_already_active_without_writing",
+  "crates/blackops3patch/src/arxan.rs#a_short_count_fails_with_the_exact_message_and_writes_nothing",
+  "crates/blackops3patch/src/arxan.rs#a_pattern_in_data_memory_is_not_counted",
+  "crates/blackops3patch/src/arxan.rs#a_site_outside_executable_memory_fails",
+  "crates/blackops3patch/src/arxan.rs#a_write_failure_restores_the_site_and_rolls_back_in_reverse",
+  "crates/blackops3patch/src/arxan.rs#synthetic_shipped_collections_detect_an_external_bypass",
+  "crates/blackops3patch/src/arxan.rs#synthetic_shipped_collections_apply_with_exact_counts",
+  "crates/blackops3patch/src/arxan.rs#a_pattern_straddling_a_chunk_edge_is_counted_once",
+  "crates/blackops3patch/src/arxan.rs#an_unreadable_site_is_refused_and_nothing_is_written",
+]
+activity = "startup"
+
+[[protection]]
+id = "EXC-040"
+title = "Arxan maintenance: re-apply once after the ready signal; watcher kept alive until done"
+guards = "Integrity checks that return while the game loads"
+rust = [
+  "crates/blackops3patch/src/arxan.rs#maintain",
+  "crates/blackops3patch/src/arxan.rs#maintenance_pending",
+  "crates/blackops3patch/src/arxan.rs#active",
+]
+tests = [
+  "crates/blackops3patch/src/arxan.rs#maintain_waits_for_the_ready_signal_then_reapplies_once",
+  "crates/blackops3patch/src/arxan.rs#a_failed_maintain_write_keeps_waiting",
+  "crates/blackops3patch/src/arxan.rs#synthetic_shipped_collections_detect_an_external_bypass",
+  "crates/blackops3patch/src/arxan.rs#maintain_rewrites_a_site_it_cannot_read",
+  "crates/blackops3patch/src/lifecycle/tests.rs#checklist_names_a_watcher_that_did_not_start",
+  "crates/blackops3patch/src/lifecycle/tests.rs#checklist_needs_no_watcher_for_an_arxan_bypass_that_is_not_ours",
+]
+activity = "startup"

@@ -1,0 +1,127 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 The BlackOps3Patch Authors */
+
+:root {
+  color-scheme: light dark;
+
+  --font-ui: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Ubuntu, Cantarell,
+    "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono",
+    monospace;
+  --fs-xs: 11.5px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-hint: 12.5px;
+  --lh: 1.45;
+
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --control-h: 28px;
+  --footbar-h: 50px;
+  --tabbar-h: 44px;
+  --notify-h: 40px;
+  --dur: 110ms;
+
+  --bg: #f6f6f6;
+  --surface: #ffffff;
+  --surface-2: #efefef;
+  --line: #dcdcdc;
+  --line-strong: #bdbdbd;
+  --text: #1b1b1b;
+  --text-2: #5a5a5a;
+  --text-3: #666666;
+
+  --accent: #a14a0a;
+  --accent-hi: #8a3e08;
+  --accent-ink: #ffffff;
+  --focus: #a14a0a;
+
+  --info-soft: #f0f0f0;
+  --info-text: #3d3d3d;
+  --ok-soft: #eaf3ec;
+  --ok-text: #2c6b41;
+  --warn-soft: #f7f1e4;
+  --warn-line: #ddceac;
+  --warn-text: #6b5312;
+  --danger-soft: #f7ebea;
+  --danger-line: #e0bcb8;
+  --danger-text: #8a2822;
+
+  --pop-bg: #ffffff;
+  --switch-track: #858585;
+  --switch-knob: #ffffff;
+}
+
+:root[data-mantine-color-scheme="light"] { color-scheme: light; }
+
+:root[data-mantine-color-scheme="dark"] {
+  color-scheme: dark;
+  --bg: #141414;
+  --surface: #1c1c1c;
+  --surface-2: #242424;
+  --line: #2c2c2c;
+  --line-strong: #454545;
+  --text: #ededed;
+  --text-2: #a8a8a8;
+  --text-3: #9a9a9a;
+
+  --accent: #f0a030;
+  --accent-hi: #f5b04d;
+  --accent-ink: #141414;
+  --focus: #f0a030;
+
+  --info-soft: #202020;
+  --info-text: #b8b8b8;
+  --ok-soft: #16291f;
+  --ok-text: #79d3a1;
+  --warn-soft: #2a2214;
+  --warn-line: #55411c;
+  --warn-text: #e5b86b;
+  --danger-soft: #2c1a19;
+  --danger-line: #5a2f2c;
+  --danger-text: #f1a09a;
+
+  --pop-bg: #2b2b2b;
+  --switch-track: #737373;
+  --switch-knob: #dddddd;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mantine-color-scheme]) {
+    color-scheme: dark;
+    --bg: #141414;
+    --surface: #1c1c1c;
+    --surface-2: #242424;
+    --line: #2c2c2c;
+    --line-strong: #454545;
+    --text: #ededed;
+    --text-2: #a8a8a8;
+    --text-3: #9a9a9a;
+
+    --accent: #f0a030;
+    --accent-hi: #f5b04d;
+    --accent-ink: #141414;
+    --focus: #f0a030;
+
+    --info-soft: #202020;
+    --info-text: #b8b8b8;
+    --ok-soft: #16291f;
+    --ok-text: #79d3a1;
+    --warn-soft: #2a2214;
+    --warn-line: #55411c;
+    --warn-text: #e5b86b;
+    --danger-soft: #2c1a19;
+    --danger-line: #5a2f2c;
+    --danger-text: #f1a09a;
+
+    --pop-bg: #2b2b2b;
+    --switch-track: #737373;
+    --switch-knob: #dddddd;
+  }
+}

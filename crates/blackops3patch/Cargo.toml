@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+[package]
+name = "blackops3patch"
+description = "blackops3patch.dll: the in-game patch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "blackops3patch"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+contracts = { workspace = true }
+pe = { workspace = true }
+logging = { workspace = true }
+game-data = { workspace = true }
+netauth = { workspace = true }
+netauth-engine = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+minhook = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[features]
+devdump = []
+
+[dev-dependencies]
+game-data = { workspace = true, features = ["test-support"] }
+netauth = { workspace = true, features = ["test-support"] }
+netauth-engine = { workspace = true, features = ["test-support"] }
+proptest = { workspace = true }
+pe = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

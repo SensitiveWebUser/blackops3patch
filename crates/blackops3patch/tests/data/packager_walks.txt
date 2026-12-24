@@ -1,0 +1,5723 @@
+# join party, 18 members -> None
+int "targetlobby" 0x0
+int "sourcelobby" 0x4
+int "jointype" 0x8
+xuid "probedxuid" 0x10
+int "playlistid" 0x264
+int "playlistver" 0x268
+int "ffotdver" 0x26c
+short "networkmode" 0x270
+uint "netchecksum" 0x274
+int "protocol" 0x278
+int "changelist" 0x27c
+int "pingband" 0x280
+uint "dlcbits" 0x284
+u64 "joinnonce" 0x288
+uchar "chunk" 0x2b1
+uchar "chunk" 0x2b2
+uchar "chunk" 0x2b3
+bool "isStarterPack" 0x290
+string "password" 0x291 32
+int "membercount" 0x18
+array "members"
+element true
+xuid "xuid" 0x20
+u64 "lobbyid" 0x28
+float "skillrating" 0x30
+float "skillvariance" 0x34
+uint "pprobation" 0x38
+uint "aprobation" 0x3c
+element true
+xuid "xuid" 0x40
+u64 "lobbyid" 0x48
+float "skillrating" 0x50
+float "skillvariance" 0x54
+uint "pprobation" 0x58
+uint "aprobation" 0x5c
+element true
+xuid "xuid" 0x60
+u64 "lobbyid" 0x68
+float "skillrating" 0x70
+float "skillvariance" 0x74
+uint "pprobation" 0x78
+uint "aprobation" 0x7c
+element true
+xuid "xuid" 0x80
+u64 "lobbyid" 0x88
+float "skillrating" 0x90
+float "skillvariance" 0x94
+uint "pprobation" 0x98
+uint "aprobation" 0x9c
+element true
+xuid "xuid" 0xa0
+u64 "lobbyid" 0xa8
+float "skillrating" 0xb0
+float "skillvariance" 0xb4
+uint "pprobation" 0xb8
+uint "aprobation" 0xbc
+element true
+xuid "xuid" 0xc0
+u64 "lobbyid" 0xc8
+float "skillrating" 0xd0
+float "skillvariance" 0xd4
+uint "pprobation" 0xd8
+uint "aprobation" 0xdc
+element true
+xuid "xuid" 0xe0
+u64 "lobbyid" 0xe8
+float "skillrating" 0xf0
+float "skillvariance" 0xf4
+uint "pprobation" 0xf8
+uint "aprobation" 0xfc
+element true
+xuid "xuid" 0x100
+u64 "lobbyid" 0x108
+float "skillrating" 0x110
+float "skillvariance" 0x114
+uint "pprobation" 0x118
+uint "aprobation" 0x11c
+element true
+xuid "xuid" 0x120
+u64 "lobbyid" 0x128
+float "skillrating" 0x130
+float "skillvariance" 0x134
+uint "pprobation" 0x138
+uint "aprobation" 0x13c
+element true
+xuid "xuid" 0x140
+u64 "lobbyid" 0x148
+float "skillrating" 0x150
+float "skillvariance" 0x154
+uint "pprobation" 0x158
+uint "aprobation" 0x15c
+element true
+xuid "xuid" 0x160
+u64 "lobbyid" 0x168
+float "skillrating" 0x170
+float "skillvariance" 0x174
+uint "pprobation" 0x178
+uint "aprobation" 0x17c
+element true
+xuid "xuid" 0x180
+u64 "lobbyid" 0x188
+float "skillrating" 0x190
+float "skillvariance" 0x194
+uint "pprobation" 0x198
+uint "aprobation" 0x19c
+element true
+xuid "xuid" 0x1a0
+u64 "lobbyid" 0x1a8
+float "skillrating" 0x1b0
+float "skillvariance" 0x1b4
+uint "pprobation" 0x1b8
+uint "aprobation" 0x1bc
+element true
+xuid "xuid" 0x1c0
+u64 "lobbyid" 0x1c8
+float "skillrating" 0x1d0
+float "skillvariance" 0x1d4
+uint "pprobation" 0x1d8
+uint "aprobation" 0x1dc
+element true
+xuid "xuid" 0x1e0
+u64 "lobbyid" 0x1e8
+float "skillrating" 0x1f0
+float "skillvariance" 0x1f4
+uint "pprobation" 0x1f8
+uint "aprobation" 0x1fc
+element true
+xuid "xuid" 0x200
+u64 "lobbyid" 0x208
+float "skillrating" 0x210
+float "skillvariance" 0x214
+uint "pprobation" 0x218
+uint "aprobation" 0x21c
+element true
+xuid "xuid" 0x220
+u64 "lobbyid" 0x228
+float "skillrating" 0x230
+float "skillvariance" 0x234
+uint "pprobation" 0x238
+uint "aprobation" 0x23c
+element true
+xuid "xuid" 0x240
+u64 "lobbyid" 0x248
+float "skillrating" 0x250
+float "skillvariance" 0x254
+uint "pprobation" 0x258
+uint "aprobation" 0x25c
+element false
+int "splitscreen" 0x260
+# host heartbeat, 18 nominees -> None
+int "heartbeatnum" 0x0
+int "lobbytype" 0x4
+int "lasthosttimems" 0xc
+array "nomineelist"
+element true
+xuid "xuid" 0x10
+element true
+xuid "xuid" 0x18
+element true
+xuid "xuid" 0x20
+element true
+xuid "xuid" 0x28
+element true
+xuid "xuid" 0x30
+element true
+xuid "xuid" 0x38
+element true
+xuid "xuid" 0x40
+element true
+xuid "xuid" 0x48
+element true
+xuid "xuid" 0x50
+element true
+xuid "xuid" 0x58
+element true
+xuid "xuid" 0x60
+element true
+xuid "xuid" 0x68
+element true
+xuid "xuid" 0x70
+element true
+xuid "xuid" 0x78
+element true
+xuid "xuid" 0x80
+element true
+xuid "xuid" 0x88
+element true
+xuid "xuid" 0x90
+element true
+xuid "xuid" 0x98
+element false
+# lobby state, mode 0 -> None
+int "statenum" 0x0
+int "networkmode" 0x4
+int "mainmode" 0x8
+int "partyprivacy" 0xc
+int "lobbytype" 0x10
+int "lobbymode" 0x14
+int "sessionstatus" 0x18
+int "uiscreen" 0x1c
+uchar "leaderactivity" 0x20
+string "key" 0x24 32
+xuid "leader" 0x48
+xuid "platformsession" 0x50
+int "maxclients" 0x58
+bool "isadvertised" 0x5c
+int "clientcount" 0x60
+string "sessionid" 0x5320 64
+string "sessioninfo" 0x5360 64
+string "ugcName" 0x53a0 32
+uint "ugcVersion" 0x53c0
+array "clientlist"
+element true
+xuid "xuid" 0x68
+uchar "clientNum" 0x70
+string "gamertag" 0x71 32
+bool "isGuest" 0x91
+u64 "lobbyid" 0x98
+int "connectbit" 0x4bc
+int "score" 0x4b8
+glob "address" 0x4c1 37
+int "qport" 0xa0
+uchar "band" 0xa4
+uint "netsrc" 0x4e8
+uint "joinorder" 0x4ec
+uint "dlcBits" 0x4f0
+mutable 0xa8
+element true
+xuid "xuid" 0x4f8
+uchar "clientNum" 0x500
+string "gamertag" 0x501 32
+bool "isGuest" 0x521
+u64 "lobbyid" 0x528
+int "connectbit" 0x94c
+int "score" 0x948
+glob "address" 0x951 37
+int "qport" 0x530
+uchar "band" 0x534
+uint "netsrc" 0x978
+uint "joinorder" 0x97c
+uint "dlcBits" 0x980
+mutable 0x538
+element true
+xuid "xuid" 0x988
+uchar "clientNum" 0x990
+string "gamertag" 0x991 32
+bool "isGuest" 0x9b1
+u64 "lobbyid" 0x9b8
+int "connectbit" 0xddc
+int "score" 0xdd8
+glob "address" 0xde1 37
+int "qport" 0x9c0
+uchar "band" 0x9c4
+uint "netsrc" 0xe08
+uint "joinorder" 0xe0c
+uint "dlcBits" 0xe10
+mutable 0x9c8
+element true
+xuid "xuid" 0xe18
+uchar "clientNum" 0xe20
+string "gamertag" 0xe21 32
+bool "isGuest" 0xe41
+u64 "lobbyid" 0xe48
+int "connectbit" 0x126c
+int "score" 0x1268
+glob "address" 0x1271 37
+int "qport" 0xe50
+uchar "band" 0xe54
+uint "netsrc" 0x1298
+uint "joinorder" 0x129c
+uint "dlcBits" 0x12a0
+mutable 0xe58
+element true
+xuid "xuid" 0x12a8
+uchar "clientNum" 0x12b0
+string "gamertag" 0x12b1 32
+bool "isGuest" 0x12d1
+u64 "lobbyid" 0x12d8
+int "connectbit" 0x16fc
+int "score" 0x16f8
+glob "address" 0x1701 37
+int "qport" 0x12e0
+uchar "band" 0x12e4
+uint "netsrc" 0x1728
+uint "joinorder" 0x172c
+uint "dlcBits" 0x1730
+mutable 0x12e8
+element true
+xuid "xuid" 0x1738
+uchar "clientNum" 0x1740
+string "gamertag" 0x1741 32
+bool "isGuest" 0x1761
+u64 "lobbyid" 0x1768
+int "connectbit" 0x1b8c
+int "score" 0x1b88
+glob "address" 0x1b91 37
+int "qport" 0x1770
+uchar "band" 0x1774
+uint "netsrc" 0x1bb8
+uint "joinorder" 0x1bbc
+uint "dlcBits" 0x1bc0
+mutable 0x1778
+element true
+xuid "xuid" 0x1bc8
+uchar "clientNum" 0x1bd0
+string "gamertag" 0x1bd1 32
+bool "isGuest" 0x1bf1
+u64 "lobbyid" 0x1bf8
+int "connectbit" 0x201c
+int "score" 0x2018
+glob "address" 0x2021 37
+int "qport" 0x1c00
+uchar "band" 0x1c04
+uint "netsrc" 0x2048
+uint "joinorder" 0x204c
+uint "dlcBits" 0x2050
+mutable 0x1c08
+element true
+xuid "xuid" 0x2058
+uchar "clientNum" 0x2060
+string "gamertag" 0x2061 32
+bool "isGuest" 0x2081
+u64 "lobbyid" 0x2088
+int "connectbit" 0x24ac
+int "score" 0x24a8
+glob "address" 0x24b1 37
+int "qport" 0x2090
+uchar "band" 0x2094
+uint "netsrc" 0x24d8
+uint "joinorder" 0x24dc
+uint "dlcBits" 0x24e0
+mutable 0x2098
+element true
+xuid "xuid" 0x24e8
+uchar "clientNum" 0x24f0
+string "gamertag" 0x24f1 32
+bool "isGuest" 0x2511
+u64 "lobbyid" 0x2518
+int "connectbit" 0x293c
+int "score" 0x2938
+glob "address" 0x2941 37
+int "qport" 0x2520
+uchar "band" 0x2524
+uint "netsrc" 0x2968
+uint "joinorder" 0x296c
+uint "dlcBits" 0x2970
+mutable 0x2528
+element true
+xuid "xuid" 0x2978
+uchar "clientNum" 0x2980
+string "gamertag" 0x2981 32
+bool "isGuest" 0x29a1
+u64 "lobbyid" 0x29a8
+int "connectbit" 0x2dcc
+int "score" 0x2dc8
+glob "address" 0x2dd1 37
+int "qport" 0x29b0
+uchar "band" 0x29b4
+uint "netsrc" 0x2df8
+uint "joinorder" 0x2dfc
+uint "dlcBits" 0x2e00
+mutable 0x29b8
+element true
+xuid "xuid" 0x2e08
+uchar "clientNum" 0x2e10
+string "gamertag" 0x2e11 32
+bool "isGuest" 0x2e31
+u64 "lobbyid" 0x2e38
+int "connectbit" 0x325c
+int "score" 0x3258
+glob "address" 0x3261 37
+int "qport" 0x2e40
+uchar "band" 0x2e44
+uint "netsrc" 0x3288
+uint "joinorder" 0x328c
+uint "dlcBits" 0x3290
+mutable 0x2e48
+element true
+xuid "xuid" 0x3298
+uchar "clientNum" 0x32a0
+string "gamertag" 0x32a1 32
+bool "isGuest" 0x32c1
+u64 "lobbyid" 0x32c8
+int "connectbit" 0x36ec
+int "score" 0x36e8
+glob "address" 0x36f1 37
+int "qport" 0x32d0
+uchar "band" 0x32d4
+uint "netsrc" 0x3718
+uint "joinorder" 0x371c
+uint "dlcBits" 0x3720
+mutable 0x32d8
+element true
+xuid "xuid" 0x3728
+uchar "clientNum" 0x3730
+string "gamertag" 0x3731 32
+bool "isGuest" 0x3751
+u64 "lobbyid" 0x3758
+int "connectbit" 0x3b7c
+int "score" 0x3b78
+glob "address" 0x3b81 37
+int "qport" 0x3760
+uchar "band" 0x3764
+uint "netsrc" 0x3ba8
+uint "joinorder" 0x3bac
+uint "dlcBits" 0x3bb0
+mutable 0x3768
+element true
+xuid "xuid" 0x3bb8
+uchar "clientNum" 0x3bc0
+string "gamertag" 0x3bc1 32
+bool "isGuest" 0x3be1
+u64 "lobbyid" 0x3be8
+int "connectbit" 0x400c
+int "score" 0x4008
+glob "address" 0x4011 37
+int "qport" 0x3bf0
+uchar "band" 0x3bf4
+uint "netsrc" 0x4038
+uint "joinorder" 0x403c
+uint "dlcBits" 0x4040
+mutable 0x3bf8
+element true
+xuid "xuid" 0x4048
+uchar "clientNum" 0x4050
+string "gamertag" 0x4051 32
+bool "isGuest" 0x4071
+u64 "lobbyid" 0x4078
+int "connectbit" 0x449c
+int "score" 0x4498
+glob "address" 0x44a1 37
+int "qport" 0x4080
+uchar "band" 0x4084
+uint "netsrc" 0x44c8
+uint "joinorder" 0x44cc
+uint "dlcBits" 0x44d0
+mutable 0x4088
+element true
+xuid "xuid" 0x44d8
+uchar "clientNum" 0x44e0
+string "gamertag" 0x44e1 32
+bool "isGuest" 0x4501
+u64 "lobbyid" 0x4508
+int "connectbit" 0x492c
+int "score" 0x4928
+glob "address" 0x4931 37
+int "qport" 0x4510
+uchar "band" 0x4514
+uint "netsrc" 0x4958
+uint "joinorder" 0x495c
+uint "dlcBits" 0x4960
+mutable 0x4518
+element true
+xuid "xuid" 0x4968
+uchar "clientNum" 0x4970
+string "gamertag" 0x4971 32
+bool "isGuest" 0x4991
+u64 "lobbyid" 0x4998
+int "connectbit" 0x4dbc
+int "score" 0x4db8
+glob "address" 0x4dc1 37
+int "qport" 0x49a0
+uchar "band" 0x49a4
+uint "netsrc" 0x4de8
+uint "joinorder" 0x4dec
+uint "dlcBits" 0x4df0
+mutable 0x49a8
+element true
+xuid "xuid" 0x4df8
+uchar "clientNum" 0x4e00
+string "gamertag" 0x4e01 32
+bool "isGuest" 0x4e21
+u64 "lobbyid" 0x4e28
+int "connectbit" 0x524c
+int "score" 0x5248
+glob "address" 0x5251 37
+int "qport" 0x4e30
+uchar "band" 0x4e34
+uint "netsrc" 0x5278
+uint "joinorder" 0x527c
+uint "dlcBits" 0x5280
+mutable 0x4e38
+element false
+uchar "migratebits" 0x5288
+int "lasthosttimems" 0x528c
+array "nomineelist"
+element true
+xuid "xuid" 0x5290
+element true
+xuid "xuid" 0x5298
+element true
+xuid "xuid" 0x52a0
+element true
+xuid "xuid" 0x52a8
+element true
+xuid "xuid" 0x52b0
+element true
+xuid "xuid" 0x52b8
+element true
+xuid "xuid" 0x52c0
+element true
+xuid "xuid" 0x52c8
+element true
+xuid "xuid" 0x52d0
+element true
+xuid "xuid" 0x52d8
+element true
+xuid "xuid" 0x52e0
+element true
+xuid "xuid" 0x52e8
+element true
+xuid "xuid" 0x52f0
+element true
+xuid "xuid" 0x52f8
+element true
+xuid "xuid" 0x5300
+element true
+xuid "xuid" 0x5308
+element true
+xuid "xuid" 0x5310
+element true
+xuid "xuid" 0x5318
+element false
+# lobby state, mode 3 -> None
+int "statenum" 0x0
+int "networkmode" 0x4
+int "mainmode" 0x8
+int "partyprivacy" 0xc
+int "lobbytype" 0x10
+int "lobbymode" 0x14
+int "sessionstatus" 0x18
+int "uiscreen" 0x1c
+uchar "leaderactivity" 0x20
+string "key" 0x24 32
+xuid "leader" 0x48
+xuid "platformsession" 0x50
+int "maxclients" 0x58
+bool "isadvertised" 0x5c
+int "clientcount" 0x60
+string "sessionid" 0x5320 64
+string "sessioninfo" 0x5360 64
+string "ugcName" 0x53a0 32
+uint "ugcVersion" 0x53c0
+array "clientlist"
+element true
+xuid "xuid" 0x68
+uchar "clientNum" 0x70
+string "gamertag" 0x71 32
+bool "isGuest" 0x91
+u64 "lobbyid" 0x98
+int "connectbit" 0x4bc
+int "score" 0x4b8
+glob "address" 0x4c1 37
+int "qport" 0xa0
+uchar "band" 0xa4
+uint "netsrc" 0x4e8
+uint "joinorder" 0x4ec
+uint "dlcBits" 0x4f0
+mutable 0xa8
+element true
+xuid "xuid" 0x4f8
+uchar "clientNum" 0x500
+string "gamertag" 0x501 32
+bool "isGuest" 0x521
+u64 "lobbyid" 0x528
+int "connectbit" 0x94c
+int "score" 0x948
+glob "address" 0x951 37
+int "qport" 0x530
+uchar "band" 0x534
+uint "netsrc" 0x978
+uint "joinorder" 0x97c
+uint "dlcBits" 0x980
+mutable 0x538
+element true
+xuid "xuid" 0x988
+uchar "clientNum" 0x990
+string "gamertag" 0x991 32
+bool "isGuest" 0x9b1
+u64 "lobbyid" 0x9b8
+int "connectbit" 0xddc
+int "score" 0xdd8
+glob "address" 0xde1 37
+int "qport" 0x9c0
+uchar "band" 0x9c4
+uint "netsrc" 0xe08
+uint "joinorder" 0xe0c
+uint "dlcBits" 0xe10
+mutable 0x9c8
+element true
+xuid "xuid" 0xe18
+uchar "clientNum" 0xe20
+string "gamertag" 0xe21 32
+bool "isGuest" 0xe41
+u64 "lobbyid" 0xe48
+int "connectbit" 0x126c
+int "score" 0x1268
+glob "address" 0x1271 37
+int "qport" 0xe50
+uchar "band" 0xe54
+uint "netsrc" 0x1298
+uint "joinorder" 0x129c
+uint "dlcBits" 0x12a0
+mutable 0xe58
+element true
+xuid "xuid" 0x12a8
+uchar "clientNum" 0x12b0
+string "gamertag" 0x12b1 32
+bool "isGuest" 0x12d1
+u64 "lobbyid" 0x12d8
+int "connectbit" 0x16fc
+int "score" 0x16f8
+glob "address" 0x1701 37
+int "qport" 0x12e0
+uchar "band" 0x12e4
+uint "netsrc" 0x1728
+uint "joinorder" 0x172c
+uint "dlcBits" 0x1730
+mutable 0x12e8
+element true
+xuid "xuid" 0x1738
+uchar "clientNum" 0x1740
+string "gamertag" 0x1741 32
+bool "isGuest" 0x1761
+u64 "lobbyid" 0x1768
+int "connectbit" 0x1b8c
+int "score" 0x1b88
+glob "address" 0x1b91 37
+int "qport" 0x1770
+uchar "band" 0x1774
+uint "netsrc" 0x1bb8
+uint "joinorder" 0x1bbc
+uint "dlcBits" 0x1bc0
+mutable 0x1778
+element true
+xuid "xuid" 0x1bc8
+uchar "clientNum" 0x1bd0
+string "gamertag" 0x1bd1 32
+bool "isGuest" 0x1bf1
+u64 "lobbyid" 0x1bf8
+int "connectbit" 0x201c
+int "score" 0x2018
+glob "address" 0x2021 37
+int "qport" 0x1c00
+uchar "band" 0x1c04
+uint "netsrc" 0x2048
+uint "joinorder" 0x204c
+uint "dlcBits" 0x2050
+mutable 0x1c08
+element true
+xuid "xuid" 0x2058
+uchar "clientNum" 0x2060
+string "gamertag" 0x2061 32
+bool "isGuest" 0x2081
+u64 "lobbyid" 0x2088
+int "connectbit" 0x24ac
+int "score" 0x24a8
+glob "address" 0x24b1 37
+int "qport" 0x2090
+uchar "band" 0x2094
+uint "netsrc" 0x24d8
+uint "joinorder" 0x24dc
+uint "dlcBits" 0x24e0
+mutable 0x2098
+element true
+xuid "xuid" 0x24e8
+uchar "clientNum" 0x24f0
+string "gamertag" 0x24f1 32
+bool "isGuest" 0x2511
+u64 "lobbyid" 0x2518
+int "connectbit" 0x293c
+int "score" 0x2938
+glob "address" 0x2941 37
+int "qport" 0x2520
+uchar "band" 0x2524
+uint "netsrc" 0x2968
+uint "joinorder" 0x296c
+uint "dlcBits" 0x2970
+mutable 0x2528
+element true
+xuid "xuid" 0x2978
+uchar "clientNum" 0x2980
+string "gamertag" 0x2981 32
+bool "isGuest" 0x29a1
+u64 "lobbyid" 0x29a8
+int "connectbit" 0x2dcc
+int "score" 0x2dc8
+glob "address" 0x2dd1 37
+int "qport" 0x29b0
+uchar "band" 0x29b4
+uint "netsrc" 0x2df8
+uint "joinorder" 0x2dfc
+uint "dlcBits" 0x2e00
+mutable 0x29b8
+element true
+xuid "xuid" 0x2e08
+uchar "clientNum" 0x2e10
+string "gamertag" 0x2e11 32
+bool "isGuest" 0x2e31
+u64 "lobbyid" 0x2e38
+int "connectbit" 0x325c
+int "score" 0x3258
+glob "address" 0x3261 37
+int "qport" 0x2e40
+uchar "band" 0x2e44
+uint "netsrc" 0x3288
+uint "joinorder" 0x328c
+uint "dlcBits" 0x3290
+mutable 0x2e48
+element true
+xuid "xuid" 0x3298
+uchar "clientNum" 0x32a0
+string "gamertag" 0x32a1 32
+bool "isGuest" 0x32c1
+u64 "lobbyid" 0x32c8
+int "connectbit" 0x36ec
+int "score" 0x36e8
+glob "address" 0x36f1 37
+int "qport" 0x32d0
+uchar "band" 0x32d4
+uint "netsrc" 0x3718
+uint "joinorder" 0x371c
+uint "dlcBits" 0x3720
+mutable 0x32d8
+element true
+xuid "xuid" 0x3728
+uchar "clientNum" 0x3730
+string "gamertag" 0x3731 32
+bool "isGuest" 0x3751
+u64 "lobbyid" 0x3758
+int "connectbit" 0x3b7c
+int "score" 0x3b78
+glob "address" 0x3b81 37
+int "qport" 0x3760
+uchar "band" 0x3764
+uint "netsrc" 0x3ba8
+uint "joinorder" 0x3bac
+uint "dlcBits" 0x3bb0
+mutable 0x3768
+element true
+xuid "xuid" 0x3bb8
+uchar "clientNum" 0x3bc0
+string "gamertag" 0x3bc1 32
+bool "isGuest" 0x3be1
+u64 "lobbyid" 0x3be8
+int "connectbit" 0x400c
+int "score" 0x4008
+glob "address" 0x4011 37
+int "qport" 0x3bf0
+uchar "band" 0x3bf4
+uint "netsrc" 0x4038
+uint "joinorder" 0x403c
+uint "dlcBits" 0x4040
+mutable 0x3bf8
+element true
+xuid "xuid" 0x4048
+uchar "clientNum" 0x4050
+string "gamertag" 0x4051 32
+bool "isGuest" 0x4071
+u64 "lobbyid" 0x4078
+int "connectbit" 0x449c
+int "score" 0x4498
+glob "address" 0x44a1 37
+int "qport" 0x4080
+uchar "band" 0x4084
+uint "netsrc" 0x44c8
+uint "joinorder" 0x44cc
+uint "dlcBits" 0x44d0
+mutable 0x4088
+element true
+xuid "xuid" 0x44d8
+uchar "clientNum" 0x44e0
+string "gamertag" 0x44e1 32
+bool "isGuest" 0x4501
+u64 "lobbyid" 0x4508
+int "connectbit" 0x492c
+int "score" 0x4928
+glob "address" 0x4931 37
+int "qport" 0x4510
+uchar "band" 0x4514
+uint "netsrc" 0x4958
+uint "joinorder" 0x495c
+uint "dlcBits" 0x4960
+mutable 0x4518
+element true
+xuid "xuid" 0x4968
+uchar "clientNum" 0x4970
+string "gamertag" 0x4971 32
+bool "isGuest" 0x4991
+u64 "lobbyid" 0x4998
+int "connectbit" 0x4dbc
+int "score" 0x4db8
+glob "address" 0x4dc1 37
+int "qport" 0x49a0
+uchar "band" 0x49a4
+uint "netsrc" 0x4de8
+uint "joinorder" 0x4dec
+uint "dlcBits" 0x4df0
+mutable 0x49a8
+element true
+xuid "xuid" 0x4df8
+uchar "clientNum" 0x4e00
+string "gamertag" 0x4e01 32
+bool "isGuest" 0x4e21
+u64 "lobbyid" 0x4e28
+int "connectbit" 0x524c
+int "score" 0x5248
+glob "address" 0x5251 37
+int "qport" 0x4e30
+uchar "band" 0x4e34
+uint "netsrc" 0x5278
+uint "joinorder" 0x527c
+uint "dlcBits" 0x5280
+mutable 0x4e38
+element false
+uchar "migratebits" 0x5288
+int "lasthosttimems" 0x528c
+array "nomineelist"
+element true
+xuid "xuid" 0x5290
+element true
+xuid "xuid" 0x5298
+element true
+xuid "xuid" 0x52a0
+element true
+xuid "xuid" 0x52a8
+element true
+xuid "xuid" 0x52b0
+element true
+xuid "xuid" 0x52b8
+element true
+xuid "xuid" 0x52c0
+element true
+xuid "xuid" 0x52c8
+element true
+xuid "xuid" 0x52d0
+element true
+xuid "xuid" 0x52d8
+element true
+xuid "xuid" 0x52e0
+element true
+xuid "xuid" 0x52e8
+element true
+xuid "xuid" 0x52f0
+element true
+xuid "xuid" 0x52f8
+element true
+xuid "xuid" 0x5300
+element true
+xuid "xuid" 0x5308
+element true
+xuid "xuid" 0x5310
+element true
+xuid "xuid" 0x5318
+element false
+int "plistid" 0x53c8
+# lobby state game, mode 0, main mode 0 -> None
+int "statenum" 0x0
+int "networkmode" 0x4
+int "mainmode" 0x8
+int "partyprivacy" 0xc
+int "lobbytype" 0x10
+int "lobbymode" 0x14
+int "sessionstatus" 0x18
+int "uiscreen" 0x1c
+uchar "leaderactivity" 0x20
+string "key" 0x24 32
+xuid "leader" 0x48
+xuid "platformsession" 0x50
+int "maxclients" 0x58
+bool "isadvertised" 0x5c
+int "clientcount" 0x60
+string "sessionid" 0x5320 64
+string "sessioninfo" 0x5360 64
+string "ugcName" 0x53a0 32
+uint "ugcVersion" 0x53c0
+array "clientlist"
+element true
+xuid "xuid" 0x68
+uchar "clientNum" 0x70
+string "gamertag" 0x71 32
+bool "isGuest" 0x91
+u64 "lobbyid" 0x98
+int "connectbit" 0x4bc
+int "score" 0x4b8
+glob "address" 0x4c1 37
+int "qport" 0xa0
+uchar "band" 0xa4
+uint "netsrc" 0x4e8
+uint "joinorder" 0x4ec
+uint "dlcBits" 0x4f0
+mutable 0xa8
+element true
+xuid "xuid" 0x4f8
+uchar "clientNum" 0x500
+string "gamertag" 0x501 32
+bool "isGuest" 0x521
+u64 "lobbyid" 0x528
+int "connectbit" 0x94c
+int "score" 0x948
+glob "address" 0x951 37
+int "qport" 0x530
+uchar "band" 0x534
+uint "netsrc" 0x978
+uint "joinorder" 0x97c
+uint "dlcBits" 0x980
+mutable 0x538
+element true
+xuid "xuid" 0x988
+uchar "clientNum" 0x990
+string "gamertag" 0x991 32
+bool "isGuest" 0x9b1
+u64 "lobbyid" 0x9b8
+int "connectbit" 0xddc
+int "score" 0xdd8
+glob "address" 0xde1 37
+int "qport" 0x9c0
+uchar "band" 0x9c4
+uint "netsrc" 0xe08
+uint "joinorder" 0xe0c
+uint "dlcBits" 0xe10
+mutable 0x9c8
+element true
+xuid "xuid" 0xe18
+uchar "clientNum" 0xe20
+string "gamertag" 0xe21 32
+bool "isGuest" 0xe41
+u64 "lobbyid" 0xe48
+int "connectbit" 0x126c
+int "score" 0x1268
+glob "address" 0x1271 37
+int "qport" 0xe50
+uchar "band" 0xe54
+uint "netsrc" 0x1298
+uint "joinorder" 0x129c
+uint "dlcBits" 0x12a0
+mutable 0xe58
+element true
+xuid "xuid" 0x12a8
+uchar "clientNum" 0x12b0
+string "gamertag" 0x12b1 32
+bool "isGuest" 0x12d1
+u64 "lobbyid" 0x12d8
+int "connectbit" 0x16fc
+int "score" 0x16f8
+glob "address" 0x1701 37
+int "qport" 0x12e0
+uchar "band" 0x12e4
+uint "netsrc" 0x1728
+uint "joinorder" 0x172c
+uint "dlcBits" 0x1730
+mutable 0x12e8
+element true
+xuid "xuid" 0x1738
+uchar "clientNum" 0x1740
+string "gamertag" 0x1741 32
+bool "isGuest" 0x1761
+u64 "lobbyid" 0x1768
+int "connectbit" 0x1b8c
+int "score" 0x1b88
+glob "address" 0x1b91 37
+int "qport" 0x1770
+uchar "band" 0x1774
+uint "netsrc" 0x1bb8
+uint "joinorder" 0x1bbc
+uint "dlcBits" 0x1bc0
+mutable 0x1778
+element true
+xuid "xuid" 0x1bc8
+uchar "clientNum" 0x1bd0
+string "gamertag" 0x1bd1 32
+bool "isGuest" 0x1bf1
+u64 "lobbyid" 0x1bf8
+int "connectbit" 0x201c
+int "score" 0x2018
+glob "address" 0x2021 37
+int "qport" 0x1c00
+uchar "band" 0x1c04
+uint "netsrc" 0x2048
+uint "joinorder" 0x204c
+uint "dlcBits" 0x2050
+mutable 0x1c08
+element true
+xuid "xuid" 0x2058
+uchar "clientNum" 0x2060
+string "gamertag" 0x2061 32
+bool "isGuest" 0x2081
+u64 "lobbyid" 0x2088
+int "connectbit" 0x24ac
+int "score" 0x24a8
+glob "address" 0x24b1 37
+int "qport" 0x2090
+uchar "band" 0x2094
+uint "netsrc" 0x24d8
+uint "joinorder" 0x24dc
+uint "dlcBits" 0x24e0
+mutable 0x2098
+element true
+xuid "xuid" 0x24e8
+uchar "clientNum" 0x24f0
+string "gamertag" 0x24f1 32
+bool "isGuest" 0x2511
+u64 "lobbyid" 0x2518
+int "connectbit" 0x293c
+int "score" 0x2938
+glob "address" 0x2941 37
+int "qport" 0x2520
+uchar "band" 0x2524
+uint "netsrc" 0x2968
+uint "joinorder" 0x296c
+uint "dlcBits" 0x2970
+mutable 0x2528
+element true
+xuid "xuid" 0x2978
+uchar "clientNum" 0x2980
+string "gamertag" 0x2981 32
+bool "isGuest" 0x29a1
+u64 "lobbyid" 0x29a8
+int "connectbit" 0x2dcc
+int "score" 0x2dc8
+glob "address" 0x2dd1 37
+int "qport" 0x29b0
+uchar "band" 0x29b4
+uint "netsrc" 0x2df8
+uint "joinorder" 0x2dfc
+uint "dlcBits" 0x2e00
+mutable 0x29b8
+element true
+xuid "xuid" 0x2e08
+uchar "clientNum" 0x2e10
+string "gamertag" 0x2e11 32
+bool "isGuest" 0x2e31
+u64 "lobbyid" 0x2e38
+int "connectbit" 0x325c
+int "score" 0x3258
+glob "address" 0x3261 37
+int "qport" 0x2e40
+uchar "band" 0x2e44
+uint "netsrc" 0x3288
+uint "joinorder" 0x328c
+uint "dlcBits" 0x3290
+mutable 0x2e48
+element true
+xuid "xuid" 0x3298
+uchar "clientNum" 0x32a0
+string "gamertag" 0x32a1 32
+bool "isGuest" 0x32c1
+u64 "lobbyid" 0x32c8
+int "connectbit" 0x36ec
+int "score" 0x36e8
+glob "address" 0x36f1 37
+int "qport" 0x32d0
+uchar "band" 0x32d4
+uint "netsrc" 0x3718
+uint "joinorder" 0x371c
+uint "dlcBits" 0x3720
+mutable 0x32d8
+element true
+xuid "xuid" 0x3728
+uchar "clientNum" 0x3730
+string "gamertag" 0x3731 32
+bool "isGuest" 0x3751
+u64 "lobbyid" 0x3758
+int "connectbit" 0x3b7c
+int "score" 0x3b78
+glob "address" 0x3b81 37
+int "qport" 0x3760
+uchar "band" 0x3764
+uint "netsrc" 0x3ba8
+uint "joinorder" 0x3bac
+uint "dlcBits" 0x3bb0
+mutable 0x3768
+element true
+xuid "xuid" 0x3bb8
+uchar "clientNum" 0x3bc0
+string "gamertag" 0x3bc1 32
+bool "isGuest" 0x3be1
+u64 "lobbyid" 0x3be8
+int "connectbit" 0x400c
+int "score" 0x4008
+glob "address" 0x4011 37
+int "qport" 0x3bf0
+uchar "band" 0x3bf4
+uint "netsrc" 0x4038
+uint "joinorder" 0x403c
+uint "dlcBits" 0x4040
+mutable 0x3bf8
+element true
+xuid "xuid" 0x4048
+uchar "clientNum" 0x4050
+string "gamertag" 0x4051 32
+bool "isGuest" 0x4071
+u64 "lobbyid" 0x4078
+int "connectbit" 0x449c
+int "score" 0x4498
+glob "address" 0x44a1 37
+int "qport" 0x4080
+uchar "band" 0x4084
+uint "netsrc" 0x44c8
+uint "joinorder" 0x44cc
+uint "dlcBits" 0x44d0
+mutable 0x4088
+element true
+xuid "xuid" 0x44d8
+uchar "clientNum" 0x44e0
+string "gamertag" 0x44e1 32
+bool "isGuest" 0x4501
+u64 "lobbyid" 0x4508
+int "connectbit" 0x492c
+int "score" 0x4928
+glob "address" 0x4931 37
+int "qport" 0x4510
+uchar "band" 0x4514
+uint "netsrc" 0x4958
+uint "joinorder" 0x495c
+uint "dlcBits" 0x4960
+mutable 0x4518
+element true
+xuid "xuid" 0x4968
+uchar "clientNum" 0x4970
+string "gamertag" 0x4971 32
+bool "isGuest" 0x4991
+u64 "lobbyid" 0x4998
+int "connectbit" 0x4dbc
+int "score" 0x4db8
+glob "address" 0x4dc1 37
+int "qport" 0x49a0
+uchar "band" 0x49a4
+uint "netsrc" 0x4de8
+uint "joinorder" 0x4dec
+uint "dlcBits" 0x4df0
+mutable 0x49a8
+element true
+xuid "xuid" 0x4df8
+uchar "clientNum" 0x4e00
+string "gamertag" 0x4e01 32
+bool "isGuest" 0x4e21
+u64 "lobbyid" 0x4e28
+int "connectbit" 0x524c
+int "score" 0x5248
+glob "address" 0x5251 37
+int "qport" 0x4e30
+uchar "band" 0x4e34
+uint "netsrc" 0x5278
+uint "joinorder" 0x527c
+uint "dlcBits" 0x5280
+mutable 0x4e38
+element false
+uchar "migratebits" 0x5288
+int "lasthosttimems" 0x528c
+array "nomineelist"
+element true
+xuid "xuid" 0x5290
+element true
+xuid "xuid" 0x5298
+element true
+xuid "xuid" 0x52a0
+element true
+xuid "xuid" 0x52a8
+element true
+xuid "xuid" 0x52b0
+element true
+xuid "xuid" 0x52b8
+element true
+xuid "xuid" 0x52c0
+element true
+xuid "xuid" 0x52c8
+element true
+xuid "xuid" 0x52d0
+element true
+xuid "xuid" 0x52d8
+element true
+xuid "xuid" 0x52e0
+element true
+xuid "xuid" 0x52e8
+element true
+xuid "xuid" 0x52f0
+element true
+xuid "xuid" 0x52f8
+element true
+xuid "xuid" 0x5300
+element true
+xuid "xuid" 0x5308
+element true
+xuid "xuid" 0x5310
+element true
+xuid "xuid" 0x5318
+element false
+int "serverstatus" 0x53c8
+int "launchnonce" 0x53cc
+u64 "matchhashlow" 0x53d0
+u64 "matchhashhigh" 0x53d8
+int "status" 0x5448
+int "statusvalue" 0x544c
+int "gamemode" 0x53e0
+string "gametype" 0x53e4 32
+string "map" 0x5404 32
+string "ugcName" 0x5424 32
+uint "ugcVersion" 0x5444
+string "cpqueuedlevel" 0x71f4 32
+bool "movieskipped" 0x7214
+array "clientlist"
+element true
+int "team" 0x6f6c
+int "mapvote" 0x6f70
+bool "readyup" 0x6f74
+element true
+int "team" 0x6f90
+int "mapvote" 0x6f94
+bool "readyup" 0x6f98
+element true
+int "team" 0x6fb4
+int "mapvote" 0x6fb8
+bool "readyup" 0x6fbc
+element true
+int "team" 0x6fd8
+int "mapvote" 0x6fdc
+bool "readyup" 0x6fe0
+element true
+int "team" 0x6ffc
+int "mapvote" 0x7000
+bool "readyup" 0x7004
+element true
+int "team" 0x7020
+int "mapvote" 0x7024
+bool "readyup" 0x7028
+element true
+int "team" 0x7044
+int "mapvote" 0x7048
+bool "readyup" 0x704c
+element true
+int "team" 0x7068
+int "mapvote" 0x706c
+bool "readyup" 0x7070
+element true
+int "team" 0x708c
+int "mapvote" 0x7090
+bool "readyup" 0x7094
+element true
+int "team" 0x70b0
+int "mapvote" 0x70b4
+bool "readyup" 0x70b8
+element true
+int "team" 0x70d4
+int "mapvote" 0x70d8
+bool "readyup" 0x70dc
+element true
+int "team" 0x70f8
+int "mapvote" 0x70fc
+bool "readyup" 0x7100
+element true
+int "team" 0x711c
+int "mapvote" 0x7120
+bool "readyup" 0x7124
+element true
+int "team" 0x7140
+int "mapvote" 0x7144
+bool "readyup" 0x7148
+element true
+int "team" 0x7164
+int "mapvote" 0x7168
+bool "readyup" 0x716c
+element true
+int "team" 0x7188
+int "mapvote" 0x718c
+bool "readyup" 0x7190
+element true
+int "team" 0x71ac
+int "mapvote" 0x71b0
+bool "readyup" 0x71b4
+element true
+int "team" 0x71d0
+int "mapvote" 0x71d4
+bool "readyup" 0x71d8
+element false
+int "plistid" 0x6f58
+int "plistcurr" 0x6f5c
+glob "plistentries" 0x6f60 8
+uchar "plistnext" 0x6f68
+uchar "plistprev" 0x6f69
+uchar "plistprevcount" 0x6f6a
+# lobby state game, mode 1, main mode 0 -> None
+int "statenum" 0x0
+int "networkmode" 0x4
+int "mainmode" 0x8
+int "partyprivacy" 0xc
+int "lobbytype" 0x10
+int "lobbymode" 0x14
+int "sessionstatus" 0x18
+int "uiscreen" 0x1c
+uchar "leaderactivity" 0x20
+string "key" 0x24 32
+xuid "leader" 0x48
+xuid "platformsession" 0x50
+int "maxclients" 0x58
+bool "isadvertised" 0x5c
+int "clientcount" 0x60
+string "sessionid" 0x5320 64
+string "sessioninfo" 0x5360 64
+string "ugcName" 0x53a0 32
+uint "ugcVersion" 0x53c0
+array "clientlist"
+element true
+xuid "xuid" 0x68
+uchar "clientNum" 0x70
+string "gamertag" 0x71 32
+bool "isGuest" 0x91
+u64 "lobbyid" 0x98
+int "connectbit" 0x4bc
+int "score" 0x4b8
+glob "address" 0x4c1 37
+int "qport" 0xa0
+uchar "band" 0xa4
+uint "netsrc" 0x4e8
+uint "joinorder" 0x4ec
+uint "dlcBits" 0x4f0
+mutable 0xa8
+element true
+xuid "xuid" 0x4f8
+uchar "clientNum" 0x500
+string "gamertag" 0x501 32
+bool "isGuest" 0x521
+u64 "lobbyid" 0x528
+int "connectbit" 0x94c
+int "score" 0x948
+glob "address" 0x951 37
+int "qport" 0x530
+uchar "band" 0x534
+uint "netsrc" 0x978
+uint "joinorder" 0x97c
+uint "dlcBits" 0x980
+mutable 0x538
+element true
+xuid "xuid" 0x988
+uchar "clientNum" 0x990
+string "gamertag" 0x991 32
+bool "isGuest" 0x9b1
+u64 "lobbyid" 0x9b8
+int "connectbit" 0xddc
+int "score" 0xdd8
+glob "address" 0xde1 37
+int "qport" 0x9c0
+uchar "band" 0x9c4
+uint "netsrc" 0xe08
+uint "joinorder" 0xe0c
+uint "dlcBits" 0xe10
+mutable 0x9c8
+element true
+xuid "xuid" 0xe18
+uchar "clientNum" 0xe20
+string "gamertag" 0xe21 32
+bool "isGuest" 0xe41
+u64 "lobbyid" 0xe48
+int "connectbit" 0x126c
+int "score" 0x1268
+glob "address" 0x1271 37
+int "qport" 0xe50
+uchar "band" 0xe54
+uint "netsrc" 0x1298
+uint "joinorder" 0x129c
+uint "dlcBits" 0x12a0
+mutable 0xe58
+element true
+xuid "xuid" 0x12a8
+uchar "clientNum" 0x12b0
+string "gamertag" 0x12b1 32
+bool "isGuest" 0x12d1
+u64 "lobbyid" 0x12d8
+int "connectbit" 0x16fc
+int "score" 0x16f8
+glob "address" 0x1701 37
+int "qport" 0x12e0
+uchar "band" 0x12e4
+uint "netsrc" 0x1728
+uint "joinorder" 0x172c
+uint "dlcBits" 0x1730
+mutable 0x12e8
+element true
+xuid "xuid" 0x1738
+uchar "clientNum" 0x1740
+string "gamertag" 0x1741 32
+bool "isGuest" 0x1761
+u64 "lobbyid" 0x1768
+int "connectbit" 0x1b8c
+int "score" 0x1b88
+glob "address" 0x1b91 37
+int "qport" 0x1770
+uchar "band" 0x1774
+uint "netsrc" 0x1bb8
+uint "joinorder" 0x1bbc
+uint "dlcBits" 0x1bc0
+mutable 0x1778
+element true
+xuid "xuid" 0x1bc8
+uchar "clientNum" 0x1bd0
+string "gamertag" 0x1bd1 32
+bool "isGuest" 0x1bf1
+u64 "lobbyid" 0x1bf8
+int "connectbit" 0x201c
+int "score" 0x2018
+glob "address" 0x2021 37
+int "qport" 0x1c00
+uchar "band" 0x1c04
+uint "netsrc" 0x2048
+uint "joinorder" 0x204c
+uint "dlcBits" 0x2050
+mutable 0x1c08
+element true
+xuid "xuid" 0x2058
+uchar "clientNum" 0x2060
+string "gamertag" 0x2061 32
+bool "isGuest" 0x2081
+u64 "lobbyid" 0x2088
+int "connectbit" 0x24ac
+int "score" 0x24a8
+glob "address" 0x24b1 37
+int "qport" 0x2090
+uchar "band" 0x2094
+uint "netsrc" 0x24d8
+uint "joinorder" 0x24dc
+uint "dlcBits" 0x24e0
+mutable 0x2098
+element true
+xuid "xuid" 0x24e8
+uchar "clientNum" 0x24f0
+string "gamertag" 0x24f1 32
+bool "isGuest" 0x2511
+u64 "lobbyid" 0x2518
+int "connectbit" 0x293c
+int "score" 0x2938
+glob "address" 0x2941 37
+int "qport" 0x2520
+uchar "band" 0x2524
+uint "netsrc" 0x2968
+uint "joinorder" 0x296c
+uint "dlcBits" 0x2970
+mutable 0x2528
+element true
+xuid "xuid" 0x2978
+uchar "clientNum" 0x2980
+string "gamertag" 0x2981 32
+bool "isGuest" 0x29a1
+u64 "lobbyid" 0x29a8
+int "connectbit" 0x2dcc
+int "score" 0x2dc8
+glob "address" 0x2dd1 37
+int "qport" 0x29b0
+uchar "band" 0x29b4
+uint "netsrc" 0x2df8
+uint "joinorder" 0x2dfc
+uint "dlcBits" 0x2e00
+mutable 0x29b8
+element true
+xuid "xuid" 0x2e08
+uchar "clientNum" 0x2e10
+string "gamertag" 0x2e11 32
+bool "isGuest" 0x2e31
+u64 "lobbyid" 0x2e38
+int "connectbit" 0x325c
+int "score" 0x3258
+glob "address" 0x3261 37
+int "qport" 0x2e40
+uchar "band" 0x2e44
+uint "netsrc" 0x3288
+uint "joinorder" 0x328c
+uint "dlcBits" 0x3290
+mutable 0x2e48
+element true
+xuid "xuid" 0x3298
+uchar "clientNum" 0x32a0
+string "gamertag" 0x32a1 32
+bool "isGuest" 0x32c1
+u64 "lobbyid" 0x32c8
+int "connectbit" 0x36ec
+int "score" 0x36e8
+glob "address" 0x36f1 37
+int "qport" 0x32d0
+uchar "band" 0x32d4
+uint "netsrc" 0x3718
+uint "joinorder" 0x371c
+uint "dlcBits" 0x3720
+mutable 0x32d8
+element true
+xuid "xuid" 0x3728
+uchar "clientNum" 0x3730
+string "gamertag" 0x3731 32
+bool "isGuest" 0x3751
+u64 "lobbyid" 0x3758
+int "connectbit" 0x3b7c
+int "score" 0x3b78
+glob "address" 0x3b81 37
+int "qport" 0x3760
+uchar "band" 0x3764
+uint "netsrc" 0x3ba8
+uint "joinorder" 0x3bac
+uint "dlcBits" 0x3bb0
+mutable 0x3768
+element true
+xuid "xuid" 0x3bb8
+uchar "clientNum" 0x3bc0
+string "gamertag" 0x3bc1 32
+bool "isGuest" 0x3be1
+u64 "lobbyid" 0x3be8
+int "connectbit" 0x400c
+int "score" 0x4008
+glob "address" 0x4011 37
+int "qport" 0x3bf0
+uchar "band" 0x3bf4
+uint "netsrc" 0x4038
+uint "joinorder" 0x403c
+uint "dlcBits" 0x4040
+mutable 0x3bf8
+element true
+xuid "xuid" 0x4048
+uchar "clientNum" 0x4050
+string "gamertag" 0x4051 32
+bool "isGuest" 0x4071
+u64 "lobbyid" 0x4078
+int "connectbit" 0x449c
+int "score" 0x4498
+glob "address" 0x44a1 37
+int "qport" 0x4080
+uchar "band" 0x4084
+uint "netsrc" 0x44c8
+uint "joinorder" 0x44cc
+uint "dlcBits" 0x44d0
+mutable 0x4088
+element true
+xuid "xuid" 0x44d8
+uchar "clientNum" 0x44e0
+string "gamertag" 0x44e1 32
+bool "isGuest" 0x4501
+u64 "lobbyid" 0x4508
+int "connectbit" 0x492c
+int "score" 0x4928
+glob "address" 0x4931 37
+int "qport" 0x4510
+uchar "band" 0x4514
+uint "netsrc" 0x4958
+uint "joinorder" 0x495c
+uint "dlcBits" 0x4960
+mutable 0x4518
+element true
+xuid "xuid" 0x4968
+uchar "clientNum" 0x4970
+string "gamertag" 0x4971 32
+bool "isGuest" 0x4991
+u64 "lobbyid" 0x4998
+int "connectbit" 0x4dbc
+int "score" 0x4db8
+glob "address" 0x4dc1 37
+int "qport" 0x49a0
+uchar "band" 0x49a4
+uint "netsrc" 0x4de8
+uint "joinorder" 0x4dec
+uint "dlcBits" 0x4df0
+mutable 0x49a8
+element true
+xuid "xuid" 0x4df8
+uchar "clientNum" 0x4e00
+string "gamertag" 0x4e01 32
+bool "isGuest" 0x4e21
+u64 "lobbyid" 0x4e28
+int "connectbit" 0x524c
+int "score" 0x5248
+glob "address" 0x5251 37
+int "qport" 0x4e30
+uchar "band" 0x4e34
+uint "netsrc" 0x5278
+uint "joinorder" 0x527c
+uint "dlcBits" 0x5280
+mutable 0x4e38
+element false
+uchar "migratebits" 0x5288
+int "lasthosttimems" 0x528c
+array "nomineelist"
+element true
+xuid "xuid" 0x5290
+element true
+xuid "xuid" 0x5298
+element true
+xuid "xuid" 0x52a0
+element true
+xuid "xuid" 0x52a8
+element true
+xuid "xuid" 0x52b0
+element true
+xuid "xuid" 0x52b8
+element true
+xuid "xuid" 0x52c0
+element true
+xuid "xuid" 0x52c8
+element true
+xuid "xuid" 0x52d0
+element true
+xuid "xuid" 0x52d8
+element true
+xuid "xuid" 0x52e0
+element true
+xuid "xuid" 0x52e8
+element true
+xuid "xuid" 0x52f0
+element true
+xuid "xuid" 0x52f8
+element true
+xuid "xuid" 0x5300
+element true
+xuid "xuid" 0x5308
+element true
+xuid "xuid" 0x5310
+element true
+xuid "xuid" 0x5318
+element false
+int "serverstatus" 0x53c8
+int "launchnonce" 0x53cc
+u64 "matchhashlow" 0x53d0
+u64 "matchhashhigh" 0x53d8
+int "status" 0x5448
+int "statusvalue" 0x544c
+int "gamemode" 0x53e0
+string "gametype" 0x53e4 32
+string "map" 0x5404 32
+string "ugcName" 0x5424 32
+uint "ugcVersion" 0x5444
+string "cpqueuedlevel" 0x71f4 32
+bool "movieskipped" 0x7214
+int "votecount" 0x5454
+array "votes"
+element true
+short "itemtype" 0x5460
+uint "item" 0x5464
+short "itemgroup" 0x5468
+short "attachment" 0x546c
+short "votetype" 0x5470
+xuid "votexuid" 0x5458
+element true
+short "itemtype" 0x5480
+uint "item" 0x5484
+short "itemgroup" 0x5488
+short "attachment" 0x548c
+short "votetype" 0x5490
+xuid "votexuid" 0x5478
+element true
+short "itemtype" 0x54a0
+uint "item" 0x54a4
+short "itemgroup" 0x54a8
+short "attachment" 0x54ac
+short "votetype" 0x54b0
+xuid "votexuid" 0x5498
+element true
+short "itemtype" 0x54c0
+uint "item" 0x54c4
+short "itemgroup" 0x54c8
+short "attachment" 0x54cc
+short "votetype" 0x54d0
+xuid "votexuid" 0x54b8
+element true
+short "itemtype" 0x54e0
+uint "item" 0x54e4
+short "itemgroup" 0x54e8
+short "attachment" 0x54ec
+short "votetype" 0x54f0
+xuid "votexuid" 0x54d8
+element true
+short "itemtype" 0x5500
+uint "item" 0x5504
+short "itemgroup" 0x5508
+short "attachment" 0x550c
+short "votetype" 0x5510
+xuid "votexuid" 0x54f8
+element true
+short "itemtype" 0x5520
+uint "item" 0x5524
+short "itemgroup" 0x5528
+short "attachment" 0x552c
+short "votetype" 0x5530
+xuid "votexuid" 0x5518
+element true
+short "itemtype" 0x5540
+uint "item" 0x5544
+short "itemgroup" 0x5548
+short "attachment" 0x554c
+short "votetype" 0x5550
+xuid "votexuid" 0x5538
+element true
+short "itemtype" 0x5560
+uint "item" 0x5564
+short "itemgroup" 0x5568
+short "attachment" 0x556c
+short "votetype" 0x5570
+xuid "votexuid" 0x5558
+element true
+short "itemtype" 0x5580
+uint "item" 0x5584
+short "itemgroup" 0x5588
+short "attachment" 0x558c
+short "votetype" 0x5590
+xuid "votexuid" 0x5578
+element true
+short "itemtype" 0x55a0
+uint "item" 0x55a4
+short "itemgroup" 0x55a8
+short "attachment" 0x55ac
+short "votetype" 0x55b0
+xuid "votexuid" 0x5598
+element true
+short "itemtype" 0x55c0
+uint "item" 0x55c4
+short "itemgroup" 0x55c8
+short "attachment" 0x55cc
+short "votetype" 0x55d0
+xuid "votexuid" 0x55b8
+element true
+short "itemtype" 0x55e0
+uint "item" 0x55e4
+short "itemgroup" 0x55e8
+short "attachment" 0x55ec
+short "votetype" 0x55f0
+xuid "votexuid" 0x55d8
+element true
+short "itemtype" 0x5600
+uint "item" 0x5604
+short "itemgroup" 0x5608
+short "attachment" 0x560c
+short "votetype" 0x5610
+xuid "votexuid" 0x55f8
+element true
+short "itemtype" 0x5620
+uint "item" 0x5624
+short "itemgroup" 0x5628
+short "attachment" 0x562c
+short "votetype" 0x5630
+xuid "votexuid" 0x5618
+element true
+short "itemtype" 0x5640
+uint "item" 0x5644
+short "itemgroup" 0x5648
+short "attachment" 0x564c
+short "votetype" 0x5650
+xuid "votexuid" 0x5638
+element true
+short "itemtype" 0x5660
+uint "item" 0x5664
+short "itemgroup" 0x5668
+short "attachment" 0x566c
+short "votetype" 0x5670
+xuid "votexuid" 0x5658
+element true
+short "itemtype" 0x5680
+uint "item" 0x5684
+short "itemgroup" 0x5688
+short "attachment" 0x568c
+short "votetype" 0x5690
+xuid "votexuid" 0x5678
+element true
+short "itemtype" 0x56a0
+uint "item" 0x56a4
+short "itemgroup" 0x56a8
+short "attachment" 0x56ac
+short "votetype" 0x56b0
+xuid "votexuid" 0x5698
+element true
+short "itemtype" 0x56c0
+uint "item" 0x56c4
+short "itemgroup" 0x56c8
+short "attachment" 0x56cc
+short "votetype" 0x56d0
+xuid "votexuid" 0x56b8
+element true
+short "itemtype" 0x56e0
+uint "item" 0x56e4
+short "itemgroup" 0x56e8
+short "attachment" 0x56ec
+short "votetype" 0x56f0
+xuid "votexuid" 0x56d8
+element true
+short "itemtype" 0x5700
+uint "item" 0x5704
+short "itemgroup" 0x5708
+short "attachment" 0x570c
+short "votetype" 0x5710
+xuid "votexuid" 0x56f8
+element true
+short "itemtype" 0x5720
+uint "item" 0x5724
+short "itemgroup" 0x5728
+short "attachment" 0x572c
+short "votetype" 0x5730
+xuid "votexuid" 0x5718
+element true
+short "itemtype" 0x5740
+uint "item" 0x5744
+short "itemgroup" 0x5748
+short "attachment" 0x574c
+short "votetype" 0x5750
+xuid "votexuid" 0x5738
+element true
+short "itemtype" 0x5760
+uint "item" 0x5764
+short "itemgroup" 0x5768
+short "attachment" 0x576c
+short "votetype" 0x5770
+xuid "votexuid" 0x5758
+element true
+short "itemtype" 0x5780
+uint "item" 0x5784
+short "itemgroup" 0x5788
+short "attachment" 0x578c
+short "votetype" 0x5790
+xuid "votexuid" 0x5778
+element true
+short "itemtype" 0x57a0
+uint "item" 0x57a4
+short "itemgroup" 0x57a8
+short "attachment" 0x57ac
+short "votetype" 0x57b0
+xuid "votexuid" 0x5798
+element true
+short "itemtype" 0x57c0
+uint "item" 0x57c4
+short "itemgroup" 0x57c8
+short "attachment" 0x57cc
+short "votetype" 0x57d0
+xuid "votexuid" 0x57b8
+element true
+short "itemtype" 0x57e0
+uint "item" 0x57e4
+short "itemgroup" 0x57e8
+short "attachment" 0x57ec
+short "votetype" 0x57f0
+xuid "votexuid" 0x57d8
+element true
+short "itemtype" 0x5800
+uint "item" 0x5804
+short "itemgroup" 0x5808
+short "attachment" 0x580c
+short "votetype" 0x5810
+xuid "votexuid" 0x57f8
+element true
+short "itemtype" 0x5820
+uint "item" 0x5824
+short "itemgroup" 0x5828
+short "attachment" 0x582c
+short "votetype" 0x5830
+xuid "votexuid" 0x5818
+element true
+short "itemtype" 0x5840
+uint "item" 0x5844
+short "itemgroup" 0x5848
+short "attachment" 0x584c
+short "votetype" 0x5850
+xuid "votexuid" 0x5838
+element true
+short "itemtype" 0x5860
+uint "item" 0x5864
+short "itemgroup" 0x5868
+short "attachment" 0x586c
+short "votetype" 0x5870
+xuid "votexuid" 0x5858
+element true
+short "itemtype" 0x5880
+uint "item" 0x5884
+short "itemgroup" 0x5888
+short "attachment" 0x588c
+short "votetype" 0x5890
+xuid "votexuid" 0x5878
+element true
+short "itemtype" 0x58a0
+uint "item" 0x58a4
+short "itemgroup" 0x58a8
+short "attachment" 0x58ac
+short "votetype" 0x58b0
+xuid "votexuid" 0x5898
+element true
+short "itemtype" 0x58c0
+uint "item" 0x58c4
+short "itemgroup" 0x58c8
+short "attachment" 0x58cc
+short "votetype" 0x58d0
+xuid "votexuid" 0x58b8
+element true
+short "itemtype" 0x58e0
+uint "item" 0x58e4
+short "itemgroup" 0x58e8
+short "attachment" 0x58ec
+short "votetype" 0x58f0
+xuid "votexuid" 0x58d8
+element true
+short "itemtype" 0x5900
+uint "item" 0x5904
+short "itemgroup" 0x5908
+short "attachment" 0x590c
+short "votetype" 0x5910
+xuid "votexuid" 0x58f8
+element true
+short "itemtype" 0x5920
+uint "item" 0x5924
+short "itemgroup" 0x5928
+short "attachment" 0x592c
+short "votetype" 0x5930
+xuid "votexuid" 0x5918
+element true
+short "itemtype" 0x5940
+uint "item" 0x5944
+short "itemgroup" 0x5948
+short "attachment" 0x594c
+short "votetype" 0x5950
+xuid "votexuid" 0x5938
+element true
+short "itemtype" 0x5960
+uint "item" 0x5964
+short "itemgroup" 0x5968
+short "attachment" 0x596c
+short "votetype" 0x5970
+xuid "votexuid" 0x5958
+element true
+short "itemtype" 0x5980
+uint "item" 0x5984
+short "itemgroup" 0x5988
+short "attachment" 0x598c
+short "votetype" 0x5990
+xuid "votexuid" 0x5978
+element true
+short "itemtype" 0x59a0
+uint "item" 0x59a4
+short "itemgroup" 0x59a8
+short "attachment" 0x59ac
+short "votetype" 0x59b0
+xuid "votexuid" 0x5998
+element true
+short "itemtype" 0x59c0
+uint "item" 0x59c4
+short "itemgroup" 0x59c8
+short "attachment" 0x59cc
+short "votetype" 0x59d0
+xuid "votexuid" 0x59b8
+element true
+short "itemtype" 0x59e0
+uint "item" 0x59e4
+short "itemgroup" 0x59e8
+short "attachment" 0x59ec
+short "votetype" 0x59f0
+xuid "votexuid" 0x59d8
+element true
+short "itemtype" 0x5a00
+uint "item" 0x5a04
+short "itemgroup" 0x5a08
+short "attachment" 0x5a0c
+short "votetype" 0x5a10
+xuid "votexuid" 0x59f8
+element true
+short "itemtype" 0x5a20
+uint "item" 0x5a24
+short "itemgroup" 0x5a28
+short "attachment" 0x5a2c
+short "votetype" 0x5a30
+xuid "votexuid" 0x5a18
+element true
+short "itemtype" 0x5a40
+uint "item" 0x5a44
+short "itemgroup" 0x5a48
+short "attachment" 0x5a4c
+short "votetype" 0x5a50
+xuid "votexuid" 0x5a38
+element true
+short "itemtype" 0x5a60
+uint "item" 0x5a64
+short "itemgroup" 0x5a68
+short "attachment" 0x5a6c
+short "votetype" 0x5a70
+xuid "votexuid" 0x5a58
+element true
+short "itemtype" 0x5a80
+uint "item" 0x5a84
+short "itemgroup" 0x5a88
+short "attachment" 0x5a8c
+short "votetype" 0x5a90
+xuid "votexuid" 0x5a78
+element true
+short "itemtype" 0x5aa0
+uint "item" 0x5aa4
+short "itemgroup" 0x5aa8
+short "attachment" 0x5aac
+short "votetype" 0x5ab0
+xuid "votexuid" 0x5a98
+element true
+short "itemtype" 0x5ac0
+uint "item" 0x5ac4
+short "itemgroup" 0x5ac8
+short "attachment" 0x5acc
+short "votetype" 0x5ad0
+xuid "votexuid" 0x5ab8
+element true
+short "itemtype" 0x5ae0
+uint "item" 0x5ae4
+short "itemgroup" 0x5ae8
+short "attachment" 0x5aec
+short "votetype" 0x5af0
+xuid "votexuid" 0x5ad8
+element true
+short "itemtype" 0x5b00
+uint "item" 0x5b04
+short "itemgroup" 0x5b08
+short "attachment" 0x5b0c
+short "votetype" 0x5b10
+xuid "votexuid" 0x5af8
+element true
+short "itemtype" 0x5b20
+uint "item" 0x5b24
+short "itemgroup" 0x5b28
+short "attachment" 0x5b2c
+short "votetype" 0x5b30
+xuid "votexuid" 0x5b18
+element true
+short "itemtype" 0x5b40
+uint "item" 0x5b44
+short "itemgroup" 0x5b48
+short "attachment" 0x5b4c
+short "votetype" 0x5b50
+xuid "votexuid" 0x5b38
+element true
+short "itemtype" 0x5b60
+uint "item" 0x5b64
+short "itemgroup" 0x5b68
+short "attachment" 0x5b6c
+short "votetype" 0x5b70
+xuid "votexuid" 0x5b58
+element true
+short "itemtype" 0x5b80
+uint "item" 0x5b84
+short "itemgroup" 0x5b88
+short "attachment" 0x5b8c
+short "votetype" 0x5b90
+xuid "votexuid" 0x5b78
+element true
+short "itemtype" 0x5ba0
+uint "item" 0x5ba4
+short "itemgroup" 0x5ba8
+short "attachment" 0x5bac
+short "votetype" 0x5bb0
+xuid "votexuid" 0x5b98
+element true
+short "itemtype" 0x5bc0
+uint "item" 0x5bc4
+short "itemgroup" 0x5bc8
+short "attachment" 0x5bcc
+short "votetype" 0x5bd0
+xuid "votexuid" 0x5bb8
+element true
+short "itemtype" 0x5be0
+uint "item" 0x5be4
+short "itemgroup" 0x5be8
+short "attachment" 0x5bec
+short "votetype" 0x5bf0
+xuid "votexuid" 0x5bd8
+element true
+short "itemtype" 0x5c00
+uint "item" 0x5c04
+short "itemgroup" 0x5c08
+short "attachment" 0x5c0c
+short "votetype" 0x5c10
+xuid "votexuid" 0x5bf8
+element true
+short "itemtype" 0x5c20
+uint "item" 0x5c24
+short "itemgroup" 0x5c28
+short "attachment" 0x5c2c
+short "votetype" 0x5c30
+xuid "votexuid" 0x5c18
+element true
+short "itemtype" 0x5c40
+uint "item" 0x5c44
+short "itemgroup" 0x5c48
+short "attachment" 0x5c4c
+short "votetype" 0x5c50
+xuid "votexuid" 0x5c38
+element true
+short "itemtype" 0x5c60
+uint "item" 0x5c64
+short "itemgroup" 0x5c68
+short "attachment" 0x5c6c
+short "votetype" 0x5c70
+xuid "votexuid" 0x5c58
+element true
+short "itemtype" 0x5c80
+uint "item" 0x5c84
+short "itemgroup" 0x5c88
+short "attachment" 0x5c8c
+short "votetype" 0x5c90
+xuid "votexuid" 0x5c78
+element true
+short "itemtype" 0x5ca0
+uint "item" 0x5ca4
+short "itemgroup" 0x5ca8
+short "attachment" 0x5cac
+short "votetype" 0x5cb0
+xuid "votexuid" 0x5c98
+element true
+short "itemtype" 0x5cc0
+uint "item" 0x5cc4
+short "itemgroup" 0x5cc8
+short "attachment" 0x5ccc
+short "votetype" 0x5cd0
+xuid "votexuid" 0x5cb8
+element true
+short "itemtype" 0x5ce0
+uint "item" 0x5ce4
+short "itemgroup" 0x5ce8
+short "attachment" 0x5cec
+short "votetype" 0x5cf0
+xuid "votexuid" 0x5cd8
+element true
+short "itemtype" 0x5d00
+uint "item" 0x5d04
+short "itemgroup" 0x5d08
+short "attachment" 0x5d0c
+short "votetype" 0x5d10
+xuid "votexuid" 0x5cf8
+element true
+short "itemtype" 0x5d20
+uint "item" 0x5d24
+short "itemgroup" 0x5d28
+short "attachment" 0x5d2c
+short "votetype" 0x5d30
+xuid "votexuid" 0x5d18
+element true
+short "itemtype" 0x5d40
+uint "item" 0x5d44
+short "itemgroup" 0x5d48
+short "attachment" 0x5d4c
+short "votetype" 0x5d50
+xuid "votexuid" 0x5d38
+element true
+short "itemtype" 0x5d60
+uint "item" 0x5d64
+short "itemgroup" 0x5d68
+short "attachment" 0x5d6c
+short "votetype" 0x5d70
+xuid "votexuid" 0x5d58
+element true
+short "itemtype" 0x5d80
+uint "item" 0x5d84
+short "itemgroup" 0x5d88
+short "attachment" 0x5d8c
+short "votetype" 0x5d90
+xuid "votexuid" 0x5d78
+element true
+short "itemtype" 0x5da0
+uint "item" 0x5da4
+short "itemgroup" 0x5da8
+short "attachment" 0x5dac
+short "votetype" 0x5db0
+xuid "votexuid" 0x5d98
+element true
+short "itemtype" 0x5dc0
+uint "item" 0x5dc4
+short "itemgroup" 0x5dc8
+short "attachment" 0x5dcc
+short "votetype" 0x5dd0
+xuid "votexuid" 0x5db8
+element true
+short "itemtype" 0x5de0
+uint "item" 0x5de4
+short "itemgroup" 0x5de8
+short "attachment" 0x5dec
+short "votetype" 0x5df0
+xuid "votexuid" 0x5dd8
+element true
+short "itemtype" 0x5e00
+uint "item" 0x5e04
+short "itemgroup" 0x5e08
+short "attachment" 0x5e0c
+short "votetype" 0x5e10
+xuid "votexuid" 0x5df8
+element true
+short "itemtype" 0x5e20
+uint "item" 0x5e24
+short "itemgroup" 0x5e28
+short "attachment" 0x5e2c
+short "votetype" 0x5e30
+xuid "votexuid" 0x5e18
+element true
+short "itemtype" 0x5e40
+uint "item" 0x5e44
+short "itemgroup" 0x5e48
+short "attachment" 0x5e4c
+short "votetype" 0x5e50
+xuid "votexuid" 0x5e38
+element true
+short "itemtype" 0x5e60
+uint "item" 0x5e64
+short "itemgroup" 0x5e68
+short "attachment" 0x5e6c
+short "votetype" 0x5e70
+xuid "votexuid" 0x5e58
+element true
+short "itemtype" 0x5e80
+uint "item" 0x5e84
+short "itemgroup" 0x5e88
+short "attachment" 0x5e8c
+short "votetype" 0x5e90
+xuid "votexuid" 0x5e78
+element true
+short "itemtype" 0x5ea0
+uint "item" 0x5ea4
+short "itemgroup" 0x5ea8
+short "attachment" 0x5eac
+short "votetype" 0x5eb0
+xuid "votexuid" 0x5e98
+element true
+short "itemtype" 0x5ec0
+uint "item" 0x5ec4
+short "itemgroup" 0x5ec8
+short "attachment" 0x5ecc
+short "votetype" 0x5ed0
+xuid "votexuid" 0x5eb8
+element true
+short "itemtype" 0x5ee0
+uint "item" 0x5ee4
+short "itemgroup" 0x5ee8
+short "attachment" 0x5eec
+short "votetype" 0x5ef0
+xuid "votexuid" 0x5ed8
+element true
+short "itemtype" 0x5f00
+uint "item" 0x5f04
+short "itemgroup" 0x5f08
+short "attachment" 0x5f0c
+short "votetype" 0x5f10
+xuid "votexuid" 0x5ef8
+element true
+short "itemtype" 0x5f20
+uint "item" 0x5f24
+short "itemgroup" 0x5f28
+short "attachment" 0x5f2c
+short "votetype" 0x5f30
+xuid "votexuid" 0x5f18
+element true
+short "itemtype" 0x5f40
+uint "item" 0x5f44
+short "itemgroup" 0x5f48
+short "attachment" 0x5f4c
+short "votetype" 0x5f50
+xuid "votexuid" 0x5f38
+element true
+short "itemtype" 0x5f60
+uint "item" 0x5f64
+short "itemgroup" 0x5f68
+short "attachment" 0x5f6c
+short "votetype" 0x5f70
+xuid "votexuid" 0x5f58
+element true
+short "itemtype" 0x5f80
+uint "item" 0x5f84
+short "itemgroup" 0x5f88
+short "attachment" 0x5f8c
+short "votetype" 0x5f90
+xuid "votexuid" 0x5f78
+element true
+short "itemtype" 0x5fa0
+uint "item" 0x5fa4
+short "itemgroup" 0x5fa8
+short "attachment" 0x5fac
+short "votetype" 0x5fb0
+xuid "votexuid" 0x5f98
+element true
+short "itemtype" 0x5fc0
+uint "item" 0x5fc4
+short "itemgroup" 0x5fc8
+short "attachment" 0x5fcc
+short "votetype" 0x5fd0
+xuid "votexuid" 0x5fb8
+element true
+short "itemtype" 0x5fe0
+uint "item" 0x5fe4
+short "itemgroup" 0x5fe8
+short "attachment" 0x5fec
+short "votetype" 0x5ff0
+xuid "votexuid" 0x5fd8
+element true
+short "itemtype" 0x6000
+uint "item" 0x6004
+short "itemgroup" 0x6008
+short "attachment" 0x600c
+short "votetype" 0x6010
+xuid "votexuid" 0x5ff8
+element true
+short "itemtype" 0x6020
+uint "item" 0x6024
+short "itemgroup" 0x6028
+short "attachment" 0x602c
+short "votetype" 0x6030
+xuid "votexuid" 0x6018
+element true
+short "itemtype" 0x6040
+uint "item" 0x6044
+short "itemgroup" 0x6048
+short "attachment" 0x604c
+short "votetype" 0x6050
+xuid "votexuid" 0x6038
+element true
+short "itemtype" 0x6060
+uint "item" 0x6064
+short "itemgroup" 0x6068
+short "attachment" 0x606c
+short "votetype" 0x6070
+xuid "votexuid" 0x6058
+element true
+short "itemtype" 0x6080
+uint "item" 0x6084
+short "itemgroup" 0x6088
+short "attachment" 0x608c
+short "votetype" 0x6090
+xuid "votexuid" 0x6078
+element true
+short "itemtype" 0x60a0
+uint "item" 0x60a4
+short "itemgroup" 0x60a8
+short "attachment" 0x60ac
+short "votetype" 0x60b0
+xuid "votexuid" 0x6098
+element true
+short "itemtype" 0x60c0
+uint "item" 0x60c4
+short "itemgroup" 0x60c8
+short "attachment" 0x60cc
+short "votetype" 0x60d0
+xuid "votexuid" 0x60b8
+element true
+short "itemtype" 0x60e0
+uint "item" 0x60e4
+short "itemgroup" 0x60e8
+short "attachment" 0x60ec
+short "votetype" 0x60f0
+xuid "votexuid" 0x60d8
+element true
+short "itemtype" 0x6100
+uint "item" 0x6104
+short "itemgroup" 0x6108
+short "attachment" 0x610c
+short "votetype" 0x6110
+xuid "votexuid" 0x60f8
+element true
+short "itemtype" 0x6120
+uint "item" 0x6124
+short "itemgroup" 0x6128
+short "attachment" 0x612c
+short "votetype" 0x6130
+xuid "votexuid" 0x6118
+element true
+short "itemtype" 0x6140
+uint "item" 0x6144
+short "itemgroup" 0x6148
+short "attachment" 0x614c
+short "votetype" 0x6150
+xuid "votexuid" 0x6138
+element true
+short "itemtype" 0x6160
+uint "item" 0x6164
+short "itemgroup" 0x6168
+short "attachment" 0x616c
+short "votetype" 0x6170
+xuid "votexuid" 0x6158
+element true
+short "itemtype" 0x6180
+uint "item" 0x6184
+short "itemgroup" 0x6188
+short "attachment" 0x618c
+short "votetype" 0x6190
+xuid "votexuid" 0x6178
+element true
+short "itemtype" 0x61a0
+uint "item" 0x61a4
+short "itemgroup" 0x61a8
+short "attachment" 0x61ac
+short "votetype" 0x61b0
+xuid "votexuid" 0x6198
+element true
+short "itemtype" 0x61c0
+uint "item" 0x61c4
+short "itemgroup" 0x61c8
+short "attachment" 0x61cc
+short "votetype" 0x61d0
+xuid "votexuid" 0x61b8
+element true
+short "itemtype" 0x61e0
+uint "item" 0x61e4
+short "itemgroup" 0x61e8
+short "attachment" 0x61ec
+short "votetype" 0x61f0
+xuid "votexuid" 0x61d8
+element true
+short "itemtype" 0x6200
+uint "item" 0x6204
+short "itemgroup" 0x6208
+short "attachment" 0x620c
+short "votetype" 0x6210
+xuid "votexuid" 0x61f8
+element true
+short "itemtype" 0x6220
+uint "item" 0x6224
+short "itemgroup" 0x6228
+short "attachment" 0x622c
+short "votetype" 0x6230
+xuid "votexuid" 0x6218
+element true
+short "itemtype" 0x6240
+uint "item" 0x6244
+short "itemgroup" 0x6248
+short "attachment" 0x624c
+short "votetype" 0x6250
+xuid "votexuid" 0x6238
+element true
+short "itemtype" 0x6260
+uint "item" 0x6264
+short "itemgroup" 0x6268
+short "attachment" 0x626c
+short "votetype" 0x6270
+xuid "votexuid" 0x6258
+element true
+short "itemtype" 0x6280
+uint "item" 0x6284
+short "itemgroup" 0x6288
+short "attachment" 0x628c
+short "votetype" 0x6290
+xuid "votexuid" 0x6278
+element true
+short "itemtype" 0x62a0
+uint "item" 0x62a4
+short "itemgroup" 0x62a8
+short "attachment" 0x62ac
+short "votetype" 0x62b0
+xuid "votexuid" 0x6298
+element true
+short "itemtype" 0x62c0
+uint "item" 0x62c4
+short "itemgroup" 0x62c8
+short "attachment" 0x62cc
+short "votetype" 0x62d0
+xuid "votexuid" 0x62b8
+element true
+short "itemtype" 0x62e0
+uint "item" 0x62e4
+short "itemgroup" 0x62e8
+short "attachment" 0x62ec
+short "votetype" 0x62f0
+xuid "votexuid" 0x62d8
+element true
+short "itemtype" 0x6300
+uint "item" 0x6304
+short "itemgroup" 0x6308
+short "attachment" 0x630c
+short "votetype" 0x6310
+xuid "votexuid" 0x62f8
+element true
+short "itemtype" 0x6320
+uint "item" 0x6324
+short "itemgroup" 0x6328
+short "attachment" 0x632c
+short "votetype" 0x6330
+xuid "votexuid" 0x6318
+element true
+short "itemtype" 0x6340
+uint "item" 0x6344
+short "itemgroup" 0x6348
+short "attachment" 0x634c
+short "votetype" 0x6350
+xuid "votexuid" 0x6338
+element true
+short "itemtype" 0x6360
+uint "item" 0x6364
+short "itemgroup" 0x6368
+short "attachment" 0x636c
+short "votetype" 0x6370
+xuid "votexuid" 0x6358
+element true
+short "itemtype" 0x6380
+uint "item" 0x6384
+short "itemgroup" 0x6388
+short "attachment" 0x638c
+short "votetype" 0x6390
+xuid "votexuid" 0x6378
+element true
+short "itemtype" 0x63a0
+uint "item" 0x63a4
+short "itemgroup" 0x63a8
+short "attachment" 0x63ac
+short "votetype" 0x63b0
+xuid "votexuid" 0x6398
+element true
+short "itemtype" 0x63c0
+uint "item" 0x63c4
+short "itemgroup" 0x63c8
+short "attachment" 0x63cc
+short "votetype" 0x63d0
+xuid "votexuid" 0x63b8
+element true
+short "itemtype" 0x63e0
+uint "item" 0x63e4
+short "itemgroup" 0x63e8
+short "attachment" 0x63ec
+short "votetype" 0x63f0
+xuid "votexuid" 0x63d8
+element true
+short "itemtype" 0x6400
+uint "item" 0x6404
+short "itemgroup" 0x6408
+short "attachment" 0x640c
+short "votetype" 0x6410
+xuid "votexuid" 0x63f8
+element true
+short "itemtype" 0x6420
+uint "item" 0x6424
+short "itemgroup" 0x6428
+short "attachment" 0x642c
+short "votetype" 0x6430
+xuid "votexuid" 0x6418
+element true
+short "itemtype" 0x6440
+uint "item" 0x6444
+short "itemgroup" 0x6448
+short "attachment" 0x644c
+short "votetype" 0x6450
+xuid "votexuid" 0x6438
+element true
+short "itemtype" 0x6460
+uint "item" 0x6464
+short "itemgroup" 0x6468
+short "attachment" 0x646c
+short "votetype" 0x6470
+xuid "votexuid" 0x6458
+element true
+short "itemtype" 0x6480
+uint "item" 0x6484
+short "itemgroup" 0x6488
+short "attachment" 0x648c
+short "votetype" 0x6490
+xuid "votexuid" 0x6478
+element true
+short "itemtype" 0x64a0
+uint "item" 0x64a4
+short "itemgroup" 0x64a8
+short "attachment" 0x64ac
+short "votetype" 0x64b0
+xuid "votexuid" 0x6498
+element true
+short "itemtype" 0x64c0
+uint "item" 0x64c4
+short "itemgroup" 0x64c8
+short "attachment" 0x64cc
+short "votetype" 0x64d0
+xuid "votexuid" 0x64b8
+element true
+short "itemtype" 0x64e0
+uint "item" 0x64e4
+short "itemgroup" 0x64e8
+short "attachment" 0x64ec
+short "votetype" 0x64f0
+xuid "votexuid" 0x64d8
+element true
+short "itemtype" 0x6500
+uint "item" 0x6504
+short "itemgroup" 0x6508
+short "attachment" 0x650c
+short "votetype" 0x6510
+xuid "votexuid" 0x64f8
+element true
+short "itemtype" 0x6520
+uint "item" 0x6524
+short "itemgroup" 0x6528
+short "attachment" 0x652c
+short "votetype" 0x6530
+xuid "votexuid" 0x6518
+element true
+short "itemtype" 0x6540
+uint "item" 0x6544
+short "itemgroup" 0x6548
+short "attachment" 0x654c
+short "votetype" 0x6550
+xuid "votexuid" 0x6538
+element true
+short "itemtype" 0x6560
+uint "item" 0x6564
+short "itemgroup" 0x6568
+short "attachment" 0x656c
+short "votetype" 0x6570
+xuid "votexuid" 0x6558
+element true
+short "itemtype" 0x6580
+uint "item" 0x6584
+short "itemgroup" 0x6588
+short "attachment" 0x658c
+short "votetype" 0x6590
+xuid "votexuid" 0x6578
+element true
+short "itemtype" 0x65a0
+uint "item" 0x65a4
+short "itemgroup" 0x65a8
+short "attachment" 0x65ac
+short "votetype" 0x65b0
+xuid "votexuid" 0x6598
+element true
+short "itemtype" 0x65c0
+uint "item" 0x65c4
+short "itemgroup" 0x65c8
+short "attachment" 0x65cc
+short "votetype" 0x65d0
+xuid "votexuid" 0x65b8
+element true
+short "itemtype" 0x65e0
+uint "item" 0x65e4
+short "itemgroup" 0x65e8
+short "attachment" 0x65ec
+short "votetype" 0x65f0
+xuid "votexuid" 0x65d8
+element true
+short "itemtype" 0x6600
+uint "item" 0x6604
+short "itemgroup" 0x6608
+short "attachment" 0x660c
+short "votetype" 0x6610
+xuid "votexuid" 0x65f8
+element true
+short "itemtype" 0x6620
+uint "item" 0x6624
+short "itemgroup" 0x6628
+short "attachment" 0x662c
+short "votetype" 0x6630
+xuid "votexuid" 0x6618
+element true
+short "itemtype" 0x6640
+uint "item" 0x6644
+short "itemgroup" 0x6648
+short "attachment" 0x664c
+short "votetype" 0x6650
+xuid "votexuid" 0x6638
+element true
+short "itemtype" 0x6660
+uint "item" 0x6664
+short "itemgroup" 0x6668
+short "attachment" 0x666c
+short "votetype" 0x6670
+xuid "votexuid" 0x6658
+element true
+short "itemtype" 0x6680
+uint "item" 0x6684
+short "itemgroup" 0x6688
+short "attachment" 0x668c
+short "votetype" 0x6690
+xuid "votexuid" 0x6678
+element true
+short "itemtype" 0x66a0
+uint "item" 0x66a4
+short "itemgroup" 0x66a8
+short "attachment" 0x66ac
+short "votetype" 0x66b0
+xuid "votexuid" 0x6698
+element true
+short "itemtype" 0x66c0
+uint "item" 0x66c4
+short "itemgroup" 0x66c8
+short "attachment" 0x66cc
+short "votetype" 0x66d0
+xuid "votexuid" 0x66b8
+element true
+short "itemtype" 0x66e0
+uint "item" 0x66e4
+short "itemgroup" 0x66e8
+short "attachment" 0x66ec
+short "votetype" 0x66f0
+xuid "votexuid" 0x66d8
+element true
+short "itemtype" 0x6700
+uint "item" 0x6704
+short "itemgroup" 0x6708
+short "attachment" 0x670c
+short "votetype" 0x6710
+xuid "votexuid" 0x66f8
+element true
+short "itemtype" 0x6720
+uint "item" 0x6724
+short "itemgroup" 0x6728
+short "attachment" 0x672c
+short "votetype" 0x6730
+xuid "votexuid" 0x6718
+element true
+short "itemtype" 0x6740
+uint "item" 0x6744
+short "itemgroup" 0x6748
+short "attachment" 0x674c
+short "votetype" 0x6750
+xuid "votexuid" 0x6738
+element true
+short "itemtype" 0x6760
+uint "item" 0x6764
+short "itemgroup" 0x6768
+short "attachment" 0x676c
+short "votetype" 0x6770
+xuid "votexuid" 0x6758
+element true
+short "itemtype" 0x6780
+uint "item" 0x6784
+short "itemgroup" 0x6788
+short "attachment" 0x678c
+short "votetype" 0x6790
+xuid "votexuid" 0x6778
+element true
+short "itemtype" 0x67a0
+uint "item" 0x67a4
+short "itemgroup" 0x67a8
+short "attachment" 0x67ac
+short "votetype" 0x67b0
+xuid "votexuid" 0x6798
+element true
+short "itemtype" 0x67c0
+uint "item" 0x67c4
+short "itemgroup" 0x67c8
+short "attachment" 0x67cc
+short "votetype" 0x67d0
+xuid "votexuid" 0x67b8
+element true
+short "itemtype" 0x67e0
+uint "item" 0x67e4
+short "itemgroup" 0x67e8
+short "attachment" 0x67ec
+short "votetype" 0x67f0
+xuid "votexuid" 0x67d8
+element true
+short "itemtype" 0x6800
+uint "item" 0x6804
+short "itemgroup" 0x6808
+short "attachment" 0x680c
+short "votetype" 0x6810
+xuid "votexuid" 0x67f8
+element true
+short "itemtype" 0x6820
+uint "item" 0x6824
+short "itemgroup" 0x6828
+short "attachment" 0x682c
+short "votetype" 0x6830
+xuid "votexuid" 0x6818
+element true
+short "itemtype" 0x6840
+uint "item" 0x6844
+short "itemgroup" 0x6848
+short "attachment" 0x684c
+short "votetype" 0x6850
+xuid "votexuid" 0x6838
+element true
+short "itemtype" 0x6860
+uint "item" 0x6864
+short "itemgroup" 0x6868
+short "attachment" 0x686c
+short "votetype" 0x6870
+xuid "votexuid" 0x6858
+element true
+short "itemtype" 0x6880
+uint "item" 0x6884
+short "itemgroup" 0x6888
+short "attachment" 0x688c
+short "votetype" 0x6890
+xuid "votexuid" 0x6878
+element true
+short "itemtype" 0x68a0
+uint "item" 0x68a4
+short "itemgroup" 0x68a8
+short "attachment" 0x68ac
+short "votetype" 0x68b0
+xuid "votexuid" 0x6898
+element true
+short "itemtype" 0x68c0
+uint "item" 0x68c4
+short "itemgroup" 0x68c8
+short "attachment" 0x68cc
+short "votetype" 0x68d0
+xuid "votexuid" 0x68b8
+element true
+short "itemtype" 0x68e0
+uint "item" 0x68e4
+short "itemgroup" 0x68e8
+short "attachment" 0x68ec
+short "votetype" 0x68f0
+xuid "votexuid" 0x68d8
+element true
+short "itemtype" 0x6900
+uint "item" 0x6904
+short "itemgroup" 0x6908
+short "attachment" 0x690c
+short "votetype" 0x6910
+xuid "votexuid" 0x68f8
+element true
+short "itemtype" 0x6920
+uint "item" 0x6924
+short "itemgroup" 0x6928
+short "attachment" 0x692c
+short "votetype" 0x6930
+xuid "votexuid" 0x6918
+element true
+short "itemtype" 0x6940
+uint "item" 0x6944
+short "itemgroup" 0x6948
+short "attachment" 0x694c
+short "votetype" 0x6950
+xuid "votexuid" 0x6938
+element true
+short "itemtype" 0x6960
+uint "item" 0x6964
+short "itemgroup" 0x6968
+short "attachment" 0x696c
+short "votetype" 0x6970
+xuid "votexuid" 0x6958
+element true
+short "itemtype" 0x6980
+uint "item" 0x6984
+short "itemgroup" 0x6988
+short "attachment" 0x698c
+short "votetype" 0x6990
+xuid "votexuid" 0x6978
+element true
+short "itemtype" 0x69a0
+uint "item" 0x69a4
+short "itemgroup" 0x69a8
+short "attachment" 0x69ac
+short "votetype" 0x69b0
+xuid "votexuid" 0x6998
+element true
+short "itemtype" 0x69c0
+uint "item" 0x69c4
+short "itemgroup" 0x69c8
+short "attachment" 0x69cc
+short "votetype" 0x69d0
+xuid "votexuid" 0x69b8
+element true
+short "itemtype" 0x69e0
+uint "item" 0x69e4
+short "itemgroup" 0x69e8
+short "attachment" 0x69ec
+short "votetype" 0x69f0
+xuid "votexuid" 0x69d8
+element true
+short "itemtype" 0x6a00
+uint "item" 0x6a04
+short "itemgroup" 0x6a08
+short "attachment" 0x6a0c
+short "votetype" 0x6a10
+xuid "votexuid" 0x69f8
+element true
+short "itemtype" 0x6a20
+uint "item" 0x6a24
+short "itemgroup" 0x6a28
+short "attachment" 0x6a2c
+short "votetype" 0x6a30
+xuid "votexuid" 0x6a18
+element true
+short "itemtype" 0x6a40
+uint "item" 0x6a44
+short "itemgroup" 0x6a48
+short "attachment" 0x6a4c
+short "votetype" 0x6a50
+xuid "votexuid" 0x6a38
+element true
+short "itemtype" 0x6a60
+uint "item" 0x6a64
+short "itemgroup" 0x6a68
+short "attachment" 0x6a6c
+short "votetype" 0x6a70
+xuid "votexuid" 0x6a58
+element true
+short "itemtype" 0x6a80
+uint "item" 0x6a84
+short "itemgroup" 0x6a88
+short "attachment" 0x6a8c
+short "votetype" 0x6a90
+xuid "votexuid" 0x6a78
+element true
+short "itemtype" 0x6aa0
+uint "item" 0x6aa4
+short "itemgroup" 0x6aa8
+short "attachment" 0x6aac
+short "votetype" 0x6ab0
+xuid "votexuid" 0x6a98
+element true
+short "itemtype" 0x6ac0
+uint "item" 0x6ac4
+short "itemgroup" 0x6ac8
+short "attachment" 0x6acc
+short "votetype" 0x6ad0
+xuid "votexuid" 0x6ab8
+element true
+short "itemtype" 0x6ae0
+uint "item" 0x6ae4
+short "itemgroup" 0x6ae8
+short "attachment" 0x6aec
+short "votetype" 0x6af0
+xuid "votexuid" 0x6ad8
+element true
+short "itemtype" 0x6b00
+uint "item" 0x6b04
+short "itemgroup" 0x6b08
+short "attachment" 0x6b0c
+short "votetype" 0x6b10
+xuid "votexuid" 0x6af8
+element true
+short "itemtype" 0x6b20
+uint "item" 0x6b24
+short "itemgroup" 0x6b28
+short "attachment" 0x6b2c
+short "votetype" 0x6b30
+xuid "votexuid" 0x6b18
+element true
+short "itemtype" 0x6b40
+uint "item" 0x6b44
+short "itemgroup" 0x6b48
+short "attachment" 0x6b4c
+short "votetype" 0x6b50
+xuid "votexuid" 0x6b38
+element true
+short "itemtype" 0x6b60
+uint "item" 0x6b64
+short "itemgroup" 0x6b68
+short "attachment" 0x6b6c
+short "votetype" 0x6b70
+xuid "votexuid" 0x6b58
+element true
+short "itemtype" 0x6b80
+uint "item" 0x6b84
+short "itemgroup" 0x6b88
+short "attachment" 0x6b8c
+short "votetype" 0x6b90
+xuid "votexuid" 0x6b78
+element true
+short "itemtype" 0x6ba0
+uint "item" 0x6ba4
+short "itemgroup" 0x6ba8
+short "attachment" 0x6bac
+short "votetype" 0x6bb0
+xuid "votexuid" 0x6b98
+element true
+short "itemtype" 0x6bc0
+uint "item" 0x6bc4
+short "itemgroup" 0x6bc8
+short "attachment" 0x6bcc
+short "votetype" 0x6bd0
+xuid "votexuid" 0x6bb8
+element true
+short "itemtype" 0x6be0
+uint "item" 0x6be4
+short "itemgroup" 0x6be8
+short "attachment" 0x6bec
+short "votetype" 0x6bf0
+xuid "votexuid" 0x6bd8
+element true
+short "itemtype" 0x6c00
+uint "item" 0x6c04
+short "itemgroup" 0x6c08
+short "attachment" 0x6c0c
+short "votetype" 0x6c10
+xuid "votexuid" 0x6bf8
+element true
+short "itemtype" 0x6c20
+uint "item" 0x6c24
+short "itemgroup" 0x6c28
+short "attachment" 0x6c2c
+short "votetype" 0x6c30
+xuid "votexuid" 0x6c18
+element true
+short "itemtype" 0x6c40
+uint "item" 0x6c44
+short "itemgroup" 0x6c48
+short "attachment" 0x6c4c
+short "votetype" 0x6c50
+xuid "votexuid" 0x6c38
+element true
+short "itemtype" 0x6c60
+uint "item" 0x6c64
+short "itemgroup" 0x6c68
+short "attachment" 0x6c6c
+short "votetype" 0x6c70
+xuid "votexuid" 0x6c58
+element true
+short "itemtype" 0x6c80
+uint "item" 0x6c84
+short "itemgroup" 0x6c88
+short "attachment" 0x6c8c
+short "votetype" 0x6c90
+xuid "votexuid" 0x6c78
+element true
+short "itemtype" 0x6ca0
+uint "item" 0x6ca4
+short "itemgroup" 0x6ca8
+short "attachment" 0x6cac
+short "votetype" 0x6cb0
+xuid "votexuid" 0x6c98
+element true
+short "itemtype" 0x6cc0
+uint "item" 0x6cc4
+short "itemgroup" 0x6cc8
+short "attachment" 0x6ccc
+short "votetype" 0x6cd0
+xuid "votexuid" 0x6cb8
+element true
+short "itemtype" 0x6ce0
+uint "item" 0x6ce4
+short "itemgroup" 0x6ce8
+short "attachment" 0x6cec
+short "votetype" 0x6cf0
+xuid "votexuid" 0x6cd8
+element true
+short "itemtype" 0x6d00
+uint "item" 0x6d04
+short "itemgroup" 0x6d08
+short "attachment" 0x6d0c
+short "votetype" 0x6d10
+xuid "votexuid" 0x6cf8
+element true
+short "itemtype" 0x6d20
+uint "item" 0x6d24
+short "itemgroup" 0x6d28
+short "attachment" 0x6d2c
+short "votetype" 0x6d30
+xuid "votexuid" 0x6d18
+element true
+short "itemtype" 0x6d40
+uint "item" 0x6d44
+short "itemgroup" 0x6d48
+short "attachment" 0x6d4c
+short "votetype" 0x6d50
+xuid "votexuid" 0x6d38
+element true
+short "itemtype" 0x6d60
+uint "item" 0x6d64
+short "itemgroup" 0x6d68
+short "attachment" 0x6d6c
+short "votetype" 0x6d70
+xuid "votexuid" 0x6d58
+element true
+short "itemtype" 0x6d80
+uint "item" 0x6d84
+short "itemgroup" 0x6d88
+short "attachment" 0x6d8c
+short "votetype" 0x6d90
+xuid "votexuid" 0x6d78
+element true
+short "itemtype" 0x6da0
+uint "item" 0x6da4
+short "itemgroup" 0x6da8
+short "attachment" 0x6dac
+short "votetype" 0x6db0
+xuid "votexuid" 0x6d98
+element true
+short "itemtype" 0x6dc0
+uint "item" 0x6dc4
+short "itemgroup" 0x6dc8
+short "attachment" 0x6dcc
+short "votetype" 0x6dd0
+xuid "votexuid" 0x6db8
+element true
+short "itemtype" 0x6de0
+uint "item" 0x6de4
+short "itemgroup" 0x6de8
+short "attachment" 0x6dec
+short "votetype" 0x6df0
+xuid "votexuid" 0x6dd8
+element true
+short "itemtype" 0x6e00
+uint "item" 0x6e04
+short "itemgroup" 0x6e08
+short "attachment" 0x6e0c
+short "votetype" 0x6e10
+xuid "votexuid" 0x6df8
+element true
+short "itemtype" 0x6e20
+uint "item" 0x6e24
+short "itemgroup" 0x6e28
+short "attachment" 0x6e2c
+short "votetype" 0x6e30
+xuid "votexuid" 0x6e18
+element true
+short "itemtype" 0x6e40
+uint "item" 0x6e44
+short "itemgroup" 0x6e48
+short "attachment" 0x6e4c
+short "votetype" 0x6e50
+xuid "votexuid" 0x6e38
+element true
+short "itemtype" 0x6e60
+uint "item" 0x6e64
+short "itemgroup" 0x6e68
+short "attachment" 0x6e6c
+short "votetype" 0x6e70
+xuid "votexuid" 0x6e58
+element true
+short "itemtype" 0x6e80
+uint "item" 0x6e84
+short "itemgroup" 0x6e88
+short "attachment" 0x6e8c
+short "votetype" 0x6e90
+xuid "votexuid" 0x6e78
+element true
+short "itemtype" 0x6ea0
+uint "item" 0x6ea4
+short "itemgroup" 0x6ea8
+short "attachment" 0x6eac
+short "votetype" 0x6eb0
+xuid "votexuid" 0x6e98
+element true
+short "itemtype" 0x6ec0
+uint "item" 0x6ec4
+short "itemgroup" 0x6ec8
+short "attachment" 0x6ecc
+short "votetype" 0x6ed0
+xuid "votexuid" 0x6eb8
+element true
+short "itemtype" 0x6ee0
+uint "item" 0x6ee4
+short "itemgroup" 0x6ee8
+short "attachment" 0x6eec
+short "votetype" 0x6ef0
+xuid "votexuid" 0x6ed8
+element true
+short "itemtype" 0x6f00
+uint "item" 0x6f04
+short "itemgroup" 0x6f08
+short "attachment" 0x6f0c
+short "votetype" 0x6f10
+xuid "votexuid" 0x6ef8
+element true
+short "itemtype" 0x6f20
+uint "item" 0x6f24
+short "itemgroup" 0x6f28
+short "attachment" 0x6f2c
+short "votetype" 0x6f30
+xuid "votexuid" 0x6f18
+element true
+short "itemtype" 0x6f40
+uint "item" 0x6f44
+short "itemgroup" 0x6f48
+short "attachment" 0x6f4c
+short "votetype" 0x6f50
+xuid "votexuid" 0x6f38
+element false
+array "clientlist"
+element true
+int "team" 0x6f6c
+int "pregamepos" 0x6f7c
+int "pregamestate" 0x6f78
+uint "clvotecount" 0x6f84
+uint "character" 0x6f88
+uint "loadout" 0x6f8c
+element true
+int "team" 0x6f90
+int "pregamepos" 0x6fa0
+int "pregamestate" 0x6f9c
+uint "clvotecount" 0x6fa8
+uint "character" 0x6fac
+uint "loadout" 0x6fb0
+element true
+int "team" 0x6fb4
+int "pregamepos" 0x6fc4
+int "pregamestate" 0x6fc0
+uint "clvotecount" 0x6fcc
+uint "character" 0x6fd0
+uint "loadout" 0x6fd4
+element true
+int "team" 0x6fd8
+int "pregamepos" 0x6fe8
+int "pregamestate" 0x6fe4
+uint "clvotecount" 0x6ff0
+uint "character" 0x6ff4
+uint "loadout" 0x6ff8
+element true
+int "team" 0x6ffc
+int "pregamepos" 0x700c
+int "pregamestate" 0x7008
+uint "clvotecount" 0x7014
+uint "character" 0x7018
+uint "loadout" 0x701c
+element true
+int "team" 0x7020
+int "pregamepos" 0x7030
+int "pregamestate" 0x702c
+uint "clvotecount" 0x7038
+uint "character" 0x703c
+uint "loadout" 0x7040
+element true
+int "team" 0x7044
+int "pregamepos" 0x7054
+int "pregamestate" 0x7050
+uint "clvotecount" 0x705c
+uint "character" 0x7060
+uint "loadout" 0x7064
+element true
+int "team" 0x7068
+int "pregamepos" 0x7078
+int "pregamestate" 0x7074
+uint "clvotecount" 0x7080
+uint "character" 0x7084
+uint "loadout" 0x7088
+element true
+int "team" 0x708c
+int "pregamepos" 0x709c
+int "pregamestate" 0x7098
+uint "clvotecount" 0x70a4
+uint "character" 0x70a8
+uint "loadout" 0x70ac
+element true
+int "team" 0x70b0
+int "pregamepos" 0x70c0
+int "pregamestate" 0x70bc
+uint "clvotecount" 0x70c8
+uint "character" 0x70cc
+uint "loadout" 0x70d0
+element true
+int "team" 0x70d4
+int "pregamepos" 0x70e4
+int "pregamestate" 0x70e0
+uint "clvotecount" 0x70ec
+uint "character" 0x70f0
+uint "loadout" 0x70f4
+element true
+int "team" 0x70f8
+int "pregamepos" 0x7108
+int "pregamestate" 0x7104
+uint "clvotecount" 0x7110
+uint "character" 0x7114
+uint "loadout" 0x7118
+element true
+int "team" 0x711c
+int "pregamepos" 0x712c
+int "pregamestate" 0x7128
+uint "clvotecount" 0x7134
+uint "character" 0x7138
+uint "loadout" 0x713c
+element true
+int "team" 0x7140
+int "pregamepos" 0x7150
+int "pregamestate" 0x714c
+uint "clvotecount" 0x7158
+uint "character" 0x715c
+uint "loadout" 0x7160
+element true
+int "team" 0x7164
+int "pregamepos" 0x7174
+int "pregamestate" 0x7170
+uint "clvotecount" 0x717c
+uint "character" 0x7180
+uint "loadout" 0x7184
+element true
+int "team" 0x7188
+int "pregamepos" 0x7198
+int "pregamestate" 0x7194
+uint "clvotecount" 0x71a0
+uint "character" 0x71a4
+uint "loadout" 0x71a8
+element true
+int "team" 0x71ac
+int "pregamepos" 0x71bc
+int "pregamestate" 0x71b8
+uint "clvotecount" 0x71c4
+uint "character" 0x71c8
+uint "loadout" 0x71cc
+element true
+int "team" 0x71d0
+int "pregamepos" 0x71e0
+int "pregamestate" 0x71dc
+uint "clvotecount" 0x71e8
+uint "character" 0x71ec
+uint "loadout" 0x71f0
+element false
+int "settingssize" 0x72d8
+glob "settings" 0x72dc 49152
+int "compstate" 0x5450
+string "customname" 0x7294 64
+bool "customofficial" 0x72d4
+int "plistid" 0x6f58
+int "plistcurr" 0x6f5c
+glob "plistentries" 0x6f60 8
+# lobby state game, mode 2, main mode 0 -> None
+int "statenum" 0x0
+int "networkmode" 0x4
+int "mainmode" 0x8
+int "partyprivacy" 0xc
+int "lobbytype" 0x10
+int "lobbymode" 0x14
+int "sessionstatus" 0x18
+int "uiscreen" 0x1c
+uchar "leaderactivity" 0x20
+string "key" 0x24 32
+xuid "leader" 0x48
+xuid "platformsession" 0x50
+int "maxclients" 0x58
+bool "isadvertised" 0x5c
+int "clientcount" 0x60
+string "sessionid" 0x5320 64
+string "sessioninfo" 0x5360 64
+string "ugcName" 0x53a0 32
+uint "ugcVersion" 0x53c0
+array "clientlist"
+element true
+xuid "xuid" 0x68
+uchar "clientNum" 0x70
+string "gamertag" 0x71 32
+bool "isGuest" 0x91
+u64 "lobbyid" 0x98
+int "connectbit" 0x4bc
+int "score" 0x4b8
+glob "address" 0x4c1 37
+int "qport" 0xa0
+uchar "band" 0xa4
+uint "netsrc" 0x4e8
+uint "joinorder" 0x4ec
+uint "dlcBits" 0x4f0
+mutable 0xa8
+element true
+xuid "xuid" 0x4f8
+uchar "clientNum" 0x500
+string "gamertag" 0x501 32
+bool "isGuest" 0x521
+u64 "lobbyid" 0x528
+int "connectbit" 0x94c
+int "score" 0x948
+glob "address" 0x951 37
+int "qport" 0x530
+uchar "band" 0x534
+uint "netsrc" 0x978
+uint "joinorder" 0x97c
+uint "dlcBits" 0x980
+mutable 0x538
+element true
+xuid "xuid" 0x988
+uchar "clientNum" 0x990
+string "gamertag" 0x991 32
+bool "isGuest" 0x9b1
+u64 "lobbyid" 0x9b8
+int "connectbit" 0xddc
+int "score" 0xdd8
+glob "address" 0xde1 37
+int "qport" 0x9c0
+uchar "band" 0x9c4
+uint "netsrc" 0xe08
+uint "joinorder" 0xe0c
+uint "dlcBits" 0xe10
+mutable 0x9c8
+element true
+xuid "xuid" 0xe18
+uchar "clientNum" 0xe20
+string "gamertag" 0xe21 32
+bool "isGuest" 0xe41
+u64 "lobbyid" 0xe48
+int "connectbit" 0x126c
+int "score" 0x1268
+glob "address" 0x1271 37
+int "qport" 0xe50
+uchar "band" 0xe54
+uint "netsrc" 0x1298
+uint "joinorder" 0x129c
+uint "dlcBits" 0x12a0
+mutable 0xe58
+element true
+xuid "xuid" 0x12a8
+uchar "clientNum" 0x12b0
+string "gamertag" 0x12b1 32
+bool "isGuest" 0x12d1
+u64 "lobbyid" 0x12d8
+int "connectbit" 0x16fc
+int "score" 0x16f8
+glob "address" 0x1701 37
+int "qport" 0x12e0
+uchar "band" 0x12e4
+uint "netsrc" 0x1728
+uint "joinorder" 0x172c
+uint "dlcBits" 0x1730
+mutable 0x12e8
+element true
+xuid "xuid" 0x1738
+uchar "clientNum" 0x1740
+string "gamertag" 0x1741 32
+bool "isGuest" 0x1761
+u64 "lobbyid" 0x1768
+int "connectbit" 0x1b8c
+int "score" 0x1b88
+glob "address" 0x1b91 37
+int "qport" 0x1770
+uchar "band" 0x1774
+uint "netsrc" 0x1bb8
+uint "joinorder" 0x1bbc
+uint "dlcBits" 0x1bc0
+mutable 0x1778
+element true
+xuid "xuid" 0x1bc8
+uchar "clientNum" 0x1bd0
+string "gamertag" 0x1bd1 32
+bool "isGuest" 0x1bf1
+u64 "lobbyid" 0x1bf8
+int "connectbit" 0x201c
+int "score" 0x2018
+glob "address" 0x2021 37
+int "qport" 0x1c00
+uchar "band" 0x1c04
+uint "netsrc" 0x2048
+uint "joinorder" 0x204c
+uint "dlcBits" 0x2050
+mutable 0x1c08
+element true
+xuid "xuid" 0x2058
+uchar "clientNum" 0x2060
+string "gamertag" 0x2061 32
+bool "isGuest" 0x2081
+u64 "lobbyid" 0x2088
+int "connectbit" 0x24ac
+int "score" 0x24a8
+glob "address" 0x24b1 37
+int "qport" 0x2090
+uchar "band" 0x2094
+uint "netsrc" 0x24d8
+uint "joinorder" 0x24dc
+uint "dlcBits" 0x24e0
+mutable 0x2098
+element true
+xuid "xuid" 0x24e8
+uchar "clientNum" 0x24f0
+string "gamertag" 0x24f1 32
+bool "isGuest" 0x2511
+u64 "lobbyid" 0x2518
+int "connectbit" 0x293c
+int "score" 0x2938
+glob "address" 0x2941 37
+int "qport" 0x2520
+uchar "band" 0x2524
+uint "netsrc" 0x2968
+uint "joinorder" 0x296c
+uint "dlcBits" 0x2970
+mutable 0x2528
+element true
+xuid "xuid" 0x2978
+uchar "clientNum" 0x2980
+string "gamertag" 0x2981 32
+bool "isGuest" 0x29a1
+u64 "lobbyid" 0x29a8
+int "connectbit" 0x2dcc
+int "score" 0x2dc8
+glob "address" 0x2dd1 37
+int "qport" 0x29b0
+uchar "band" 0x29b4
+uint "netsrc" 0x2df8
+uint "joinorder" 0x2dfc
+uint "dlcBits" 0x2e00
+mutable 0x29b8
+element true
+xuid "xuid" 0x2e08
+uchar "clientNum" 0x2e10
+string "gamertag" 0x2e11 32
+bool "isGuest" 0x2e31
+u64 "lobbyid" 0x2e38
+int "connectbit" 0x325c
+int "score" 0x3258
+glob "address" 0x3261 37
+int "qport" 0x2e40
+uchar "band" 0x2e44
+uint "netsrc" 0x3288
+uint "joinorder" 0x328c
+uint "dlcBits" 0x3290
+mutable 0x2e48
+element true
+xuid "xuid" 0x3298
+uchar "clientNum" 0x32a0
+string "gamertag" 0x32a1 32
+bool "isGuest" 0x32c1
+u64 "lobbyid" 0x32c8
+int "connectbit" 0x36ec
+int "score" 0x36e8
+glob "address" 0x36f1 37
+int "qport" 0x32d0
+uchar "band" 0x32d4
+uint "netsrc" 0x3718
+uint "joinorder" 0x371c
+uint "dlcBits" 0x3720
+mutable 0x32d8
+element true
+xuid "xuid" 0x3728
+uchar "clientNum" 0x3730
+string "gamertag" 0x3731 32
+bool "isGuest" 0x3751
+u64 "lobbyid" 0x3758
+int "connectbit" 0x3b7c
+int "score" 0x3b78
+glob "address" 0x3b81 37
+int "qport" 0x3760
+uchar "band" 0x3764
+uint "netsrc" 0x3ba8
+uint "joinorder" 0x3bac
+uint "dlcBits" 0x3bb0
+mutable 0x3768
+element true
+xuid "xuid" 0x3bb8
+uchar "clientNum" 0x3bc0
+string "gamertag" 0x3bc1 32
+bool "isGuest" 0x3be1
+u64 "lobbyid" 0x3be8
+int "connectbit" 0x400c
+int "score" 0x4008
+glob "address" 0x4011 37
+int "qport" 0x3bf0
+uchar "band" 0x3bf4
+uint "netsrc" 0x4038
+uint "joinorder" 0x403c
+uint "dlcBits" 0x4040
+mutable 0x3bf8
+element true
+xuid "xuid" 0x4048
+uchar "clientNum" 0x4050
+string "gamertag" 0x4051 32
+bool "isGuest" 0x4071
+u64 "lobbyid" 0x4078
+int "connectbit" 0x449c
+int "score" 0x4498
+glob "address" 0x44a1 37
+int "qport" 0x4080
+uchar "band" 0x4084
+uint "netsrc" 0x44c8
+uint "joinorder" 0x44cc
+uint "dlcBits" 0x44d0
+mutable 0x4088
+element true
+xuid "xuid" 0x44d8
+uchar "clientNum" 0x44e0
+string "gamertag" 0x44e1 32
+bool "isGuest" 0x4501
+u64 "lobbyid" 0x4508
+int "connectbit" 0x492c
+int "score" 0x4928
+glob "address" 0x4931 37
+int "qport" 0x4510
+uchar "band" 0x4514
+uint "netsrc" 0x4958
+uint "joinorder" 0x495c
+uint "dlcBits" 0x4960
+mutable 0x4518
+element true
+xuid "xuid" 0x4968
+uchar "clientNum" 0x4970
+string "gamertag" 0x4971 32
+bool "isGuest" 0x4991
+u64 "lobbyid" 0x4998
+int "connectbit" 0x4dbc
+int "score" 0x4db8
+glob "address" 0x4dc1 37
+int "qport" 0x49a0
+uchar "band" 0x49a4
+uint "netsrc" 0x4de8
+uint "joinorder" 0x4dec
+uint "dlcBits" 0x4df0
+mutable 0x49a8
+element true
+xuid "xuid" 0x4df8
+uchar "clientNum" 0x4e00
+string "gamertag" 0x4e01 32
+bool "isGuest" 0x4e21
+u64 "lobbyid" 0x4e28
+int "connectbit" 0x524c
+int "score" 0x5248
+glob "address" 0x5251 37
+int "qport" 0x4e30
+uchar "band" 0x4e34
+uint "netsrc" 0x5278
+uint "joinorder" 0x527c
+uint "dlcBits" 0x5280
+mutable 0x4e38
+element false
+uchar "migratebits" 0x5288
+int "lasthosttimems" 0x528c
+array "nomineelist"
+element true
+xuid "xuid" 0x5290
+element true
+xuid "xuid" 0x5298
+element true
+xuid "xuid" 0x52a0
+element true
+xuid "xuid" 0x52a8
+element true
+xuid "xuid" 0x52b0
+element true
+xuid "xuid" 0x52b8
+element true
+xuid "xuid" 0x52c0
+element true
+xuid "xuid" 0x52c8
+element true
+xuid "xuid" 0x52d0
+element true
+xuid "xuid" 0x52d8
+element true
+xuid "xuid" 0x52e0
+element true
+xuid "xuid" 0x52e8
+element true
+xuid "xuid" 0x52f0
+element true
+xuid "xuid" 0x52f8
+element true
+xuid "xuid" 0x5300
+element true
+xuid "xuid" 0x5308
+element true
+xuid "xuid" 0x5310
+element true
+xuid "xuid" 0x5318
+element false
+int "serverstatus" 0x53c8
+int "launchnonce" 0x53cc
+u64 "matchhashlow" 0x53d0
+u64 "matchhashhigh" 0x53d8
+int "status" 0x5448
+int "statusvalue" 0x544c
+int "gamemode" 0x53e0
+string "gametype" 0x53e4 32
+string "map" 0x5404 32
+string "ugcName" 0x5424 32
+uint "ugcVersion" 0x5444
+string "cpqueuedlevel" 0x71f4 32
+bool "movieskipped" 0x7214
+string "demoname" 0x7215 32
+u64 "fileid" 0x7238
+int "filesize" 0x7240
+bool "isuserfile" 0x7244
+bool "islivestream" 0x7245
+int "mainmode" 0x7250
+string "demomode" 0x7254 32
+string "filecategory" 0x7274 32
+xuid "authorxuid" 0x7248
+# lobby state game, mode 3, main mode 0 -> None
+int "statenum" 0x0
+int "networkmode" 0x4
+int "mainmode" 0x8
+int "partyprivacy" 0xc
+int "lobbytype" 0x10
+int "lobbymode" 0x14
+int "sessionstatus" 0x18
+int "uiscreen" 0x1c
+uchar "leaderactivity" 0x20
+string "key" 0x24 32
+xuid "leader" 0x48
+xuid "platformsession" 0x50
+int "maxclients" 0x58
+bool "isadvertised" 0x5c
+int "clientcount" 0x60
+string "sessionid" 0x5320 64
+string "sessioninfo" 0x5360 64
+string "ugcName" 0x53a0 32
+uint "ugcVersion" 0x53c0
+array "clientlist"
+element true
+xuid "xuid" 0x68
+uchar "clientNum" 0x70
+string "gamertag" 0x71 32
+bool "isGuest" 0x91
+u64 "lobbyid" 0x98
+int "connectbit" 0x4bc
+int "score" 0x4b8
+glob "address" 0x4c1 37
+int "qport" 0xa0
+uchar "band" 0xa4
+uint "netsrc" 0x4e8
+uint "joinorder" 0x4ec
+uint "dlcBits" 0x4f0
+mutable 0xa8
+element true
+xuid "xuid" 0x4f8
+uchar "clientNum" 0x500
+string "gamertag" 0x501 32
+bool "isGuest" 0x521
+u64 "lobbyid" 0x528
+int "connectbit" 0x94c
+int "score" 0x948
+glob "address" 0x951 37
+int "qport" 0x530
+uchar "band" 0x534
+uint "netsrc" 0x978
+uint "joinorder" 0x97c
+uint "dlcBits" 0x980
+mutable 0x538
+element true
+xuid "xuid" 0x988
+uchar "clientNum" 0x990
+string "gamertag" 0x991 32
+bool "isGuest" 0x9b1
+u64 "lobbyid" 0x9b8
+int "connectbit" 0xddc
+int "score" 0xdd8
+glob "address" 0xde1 37
+int "qport" 0x9c0
+uchar "band" 0x9c4
+uint "netsrc" 0xe08
+uint "joinorder" 0xe0c
+uint "dlcBits" 0xe10
+mutable 0x9c8
+element true
+xuid "xuid" 0xe18
+uchar "clientNum" 0xe20
+string "gamertag" 0xe21 32
+bool "isGuest" 0xe41
+u64 "lobbyid" 0xe48
+int "connectbit" 0x126c
+int "score" 0x1268
+glob "address" 0x1271 37
+int "qport" 0xe50
+uchar "band" 0xe54
+uint "netsrc" 0x1298
+uint "joinorder" 0x129c
+uint "dlcBits" 0x12a0
+mutable 0xe58
+element true
+xuid "xuid" 0x12a8
+uchar "clientNum" 0x12b0
+string "gamertag" 0x12b1 32
+bool "isGuest" 0x12d1
+u64 "lobbyid" 0x12d8
+int "connectbit" 0x16fc
+int "score" 0x16f8
+glob "address" 0x1701 37
+int "qport" 0x12e0
+uchar "band" 0x12e4
+uint "netsrc" 0x1728
+uint "joinorder" 0x172c
+uint "dlcBits" 0x1730
+mutable 0x12e8
+element true
+xuid "xuid" 0x1738
+uchar "clientNum" 0x1740
+string "gamertag" 0x1741 32
+bool "isGuest" 0x1761
+u64 "lobbyid" 0x1768
+int "connectbit" 0x1b8c
+int "score" 0x1b88
+glob "address" 0x1b91 37
+int "qport" 0x1770
+uchar "band" 0x1774
+uint "netsrc" 0x1bb8
+uint "joinorder" 0x1bbc
+uint "dlcBits" 0x1bc0
+mutable 0x1778
+element true
+xuid "xuid" 0x1bc8
+uchar "clientNum" 0x1bd0
+string "gamertag" 0x1bd1 32
+bool "isGuest" 0x1bf1
+u64 "lobbyid" 0x1bf8
+int "connectbit" 0x201c
+int "score" 0x2018
+glob "address" 0x2021 37
+int "qport" 0x1c00
+uchar "band" 0x1c04
+uint "netsrc" 0x2048
+uint "joinorder" 0x204c
+uint "dlcBits" 0x2050
+mutable 0x1c08
+element true
+xuid "xuid" 0x2058
+uchar "clientNum" 0x2060
+string "gamertag" 0x2061 32
+bool "isGuest" 0x2081
+u64 "lobbyid" 0x2088
+int "connectbit" 0x24ac
+int "score" 0x24a8
+glob "address" 0x24b1 37
+int "qport" 0x2090
+uchar "band" 0x2094
+uint "netsrc" 0x24d8
+uint "joinorder" 0x24dc
+uint "dlcBits" 0x24e0
+mutable 0x2098
+element true
+xuid "xuid" 0x24e8
+uchar "clientNum" 0x24f0
+string "gamertag" 0x24f1 32
+bool "isGuest" 0x2511
+u64 "lobbyid" 0x2518
+int "connectbit" 0x293c
+int "score" 0x2938
+glob "address" 0x2941 37
+int "qport" 0x2520
+uchar "band" 0x2524
+uint "netsrc" 0x2968
+uint "joinorder" 0x296c
+uint "dlcBits" 0x2970
+mutable 0x2528
+element true
+xuid "xuid" 0x2978
+uchar "clientNum" 0x2980
+string "gamertag" 0x2981 32
+bool "isGuest" 0x29a1
+u64 "lobbyid" 0x29a8
+int "connectbit" 0x2dcc
+int "score" 0x2dc8
+glob "address" 0x2dd1 37
+int "qport" 0x29b0
+uchar "band" 0x29b4
+uint "netsrc" 0x2df8
+uint "joinorder" 0x2dfc
+uint "dlcBits" 0x2e00
+mutable 0x29b8
+element true
+xuid "xuid" 0x2e08
+uchar "clientNum" 0x2e10
+string "gamertag" 0x2e11 32
+bool "isGuest" 0x2e31
+u64 "lobbyid" 0x2e38
+int "connectbit" 0x325c
+int "score" 0x3258
+glob "address" 0x3261 37
+int "qport" 0x2e40
+uchar "band" 0x2e44
+uint "netsrc" 0x3288
+uint "joinorder" 0x328c
+uint "dlcBits" 0x3290
+mutable 0x2e48
+element true
+xuid "xuid" 0x3298
+uchar "clientNum" 0x32a0
+string "gamertag" 0x32a1 32
+bool "isGuest" 0x32c1
+u64 "lobbyid" 0x32c8
+int "connectbit" 0x36ec
+int "score" 0x36e8
+glob "address" 0x36f1 37
+int "qport" 0x32d0
+uchar "band" 0x32d4
+uint "netsrc" 0x3718
+uint "joinorder" 0x371c
+uint "dlcBits" 0x3720
+mutable 0x32d8
+element true
+xuid "xuid" 0x3728
+uchar "clientNum" 0x3730
+string "gamertag" 0x3731 32
+bool "isGuest" 0x3751
+u64 "lobbyid" 0x3758
+int "connectbit" 0x3b7c
+int "score" 0x3b78
+glob "address" 0x3b81 37
+int "qport" 0x3760
+uchar "band" 0x3764
+uint "netsrc" 0x3ba8
+uint "joinorder" 0x3bac
+uint "dlcBits" 0x3bb0
+mutable 0x3768
+element true
+xuid "xuid" 0x3bb8
+uchar "clientNum" 0x3bc0
+string "gamertag" 0x3bc1 32
+bool "isGuest" 0x3be1
+u64 "lobbyid" 0x3be8
+int "connectbit" 0x400c
+int "score" 0x4008
+glob "address" 0x4011 37
+int "qport" 0x3bf0
+uchar "band" 0x3bf4
+uint "netsrc" 0x4038
+uint "joinorder" 0x403c
+uint "dlcBits" 0x4040
+mutable 0x3bf8
+element true
+xuid "xuid" 0x4048
+uchar "clientNum" 0x4050
+string "gamertag" 0x4051 32
+bool "isGuest" 0x4071
+u64 "lobbyid" 0x4078
+int "connectbit" 0x449c
+int "score" 0x4498
+glob "address" 0x44a1 37
+int "qport" 0x4080
+uchar "band" 0x4084
+uint "netsrc" 0x44c8
+uint "joinorder" 0x44cc
+uint "dlcBits" 0x44d0
+mutable 0x4088
+element true
+xuid "xuid" 0x44d8
+uchar "clientNum" 0x44e0
+string "gamertag" 0x44e1 32
+bool "isGuest" 0x4501
+u64 "lobbyid" 0x4508
+int "connectbit" 0x492c
+int "score" 0x4928
+glob "address" 0x4931 37
+int "qport" 0x4510
+uchar "band" 0x4514
+uint "netsrc" 0x4958
+uint "joinorder" 0x495c
+uint "dlcBits" 0x4960
+mutable 0x4518
+element true
+xuid "xuid" 0x4968
+uchar "clientNum" 0x4970
+string "gamertag" 0x4971 32
+bool "isGuest" 0x4991
+u64 "lobbyid" 0x4998
+int "connectbit" 0x4dbc
+int "score" 0x4db8
+glob "address" 0x4dc1 37
+int "qport" 0x49a0
+uchar "band" 0x49a4
+uint "netsrc" 0x4de8
+uint "joinorder" 0x4dec
+uint "dlcBits" 0x4df0
+mutable 0x49a8
+element true
+xuid "xuid" 0x4df8
+uchar "clientNum" 0x4e00
+string "gamertag" 0x4e01 32
+bool "isGuest" 0x4e21
+u64 "lobbyid" 0x4e28
+int "connectbit" 0x524c
+int "score" 0x5248
+glob "address" 0x5251 37
+int "qport" 0x4e30
+uchar "band" 0x4e34
+uint "netsrc" 0x5278
+uint "joinorder" 0x527c
+uint "dlcBits" 0x5280
+mutable 0x4e38
+element false
+uchar "migratebits" 0x5288
+int "lasthosttimems" 0x528c
+array "nomineelist"
+element true
+xuid "xuid" 0x5290
+element true
+xuid "xuid" 0x5298
+element true
+xuid "xuid" 0x52a0
+element true
+xuid "xuid" 0x52a8
+element true
+xuid "xuid" 0x52b0
+element true
+xuid "xuid" 0x52b8
+element true
+xuid "xuid" 0x52c0
+element true
+xuid "xuid" 0x52c8
+element true
+xuid "xuid" 0x52d0
+element true
+xuid "xuid" 0x52d8
+element true
+xuid "xuid" 0x52e0
+element true
+xuid "xuid" 0x52e8
+element true
+xuid "xuid" 0x52f0
+element true
+xuid "xuid" 0x52f8
+element true
+xuid "xuid" 0x5300
+element true
+xuid "xuid" 0x5308
+element true
+xuid "xuid" 0x5310
+element true
+xuid "xuid" 0x5318
+element false
+int "serverstatus" 0x53c8
+int "launchnonce" 0x53cc
+u64 "matchhashlow" 0x53d0
+u64 "matchhashhigh" 0x53d8
+int "status" 0x5448
+int "statusvalue" 0x544c
+int "gamemode" 0x53e0
+string "gametype" 0x53e4 32
+string "map" 0x5404 32
+string "ugcName" 0x5424 32
+uint "ugcVersion" 0x5444
+string "cpqueuedlevel" 0x71f4 32
+bool "movieskipped" 0x7214
+int "compstate" 0x5450
+int "votecount" 0x5454
+array "votes"
+element true
+short "itemtype" 0x5460
+uint "item" 0x5464
+short "itemgroup" 0x5468
+short "attachment" 0x546c
+short "votetype" 0x5470
+xuid "votexuid" 0x5458
+element true
+short "itemtype" 0x5480
+uint "item" 0x5484
+short "itemgroup" 0x5488
+short "attachment" 0x548c
+short "votetype" 0x5490
+xuid "votexuid" 0x5478
+element true
+short "itemtype" 0x54a0
+uint "item" 0x54a4
+short "itemgroup" 0x54a8
+short "attachment" 0x54ac
+short "votetype" 0x54b0
+xuid "votexuid" 0x5498
+element true
+short "itemtype" 0x54c0
+uint "item" 0x54c4
+short "itemgroup" 0x54c8
+short "attachment" 0x54cc
+short "votetype" 0x54d0
+xuid "votexuid" 0x54b8
+element true
+short "itemtype" 0x54e0
+uint "item" 0x54e4
+short "itemgroup" 0x54e8
+short "attachment" 0x54ec
+short "votetype" 0x54f0
+xuid "votexuid" 0x54d8
+element true
+short "itemtype" 0x5500
+uint "item" 0x5504
+short "itemgroup" 0x5508
+short "attachment" 0x550c
+short "votetype" 0x5510
+xuid "votexuid" 0x54f8
+element true
+short "itemtype" 0x5520
+uint "item" 0x5524
+short "itemgroup" 0x5528
+short "attachment" 0x552c
+short "votetype" 0x5530
+xuid "votexuid" 0x5518
+element true
+short "itemtype" 0x5540
+uint "item" 0x5544
+short "itemgroup" 0x5548
+short "attachment" 0x554c
+short "votetype" 0x5550
+xuid "votexuid" 0x5538
+element true
+short "itemtype" 0x5560
+uint "item" 0x5564
+short "itemgroup" 0x5568
+short "attachment" 0x556c
+short "votetype" 0x5570
+xuid "votexuid" 0x5558
+element true
+short "itemtype" 0x5580
+uint "item" 0x5584
+short "itemgroup" 0x5588
+short "attachment" 0x558c
+short "votetype" 0x5590
+xuid "votexuid" 0x5578
+element true
+short "itemtype" 0x55a0
+uint "item" 0x55a4
+short "itemgroup" 0x55a8
+short "attachment" 0x55ac
+short "votetype" 0x55b0
+xuid "votexuid" 0x5598
+element true
+short "itemtype" 0x55c0
+uint "item" 0x55c4
+short "itemgroup" 0x55c8
+short "attachment" 0x55cc
+short "votetype" 0x55d0
+xuid "votexuid" 0x55b8
+element true
+short "itemtype" 0x55e0
+uint "item" 0x55e4
+short "itemgroup" 0x55e8
+short "attachment" 0x55ec
+short "votetype" 0x55f0
+xuid "votexuid" 0x55d8
+element true
+short "itemtype" 0x5600
+uint "item" 0x5604
+short "itemgroup" 0x5608
+short "attachment" 0x560c
+short "votetype" 0x5610
+xuid "votexuid" 0x55f8
+element true
+short "itemtype" 0x5620
+uint "item" 0x5624
+short "itemgroup" 0x5628
+short "attachment" 0x562c
+short "votetype" 0x5630
+xuid "votexuid" 0x5618
+element true
+short "itemtype" 0x5640
+uint "item" 0x5644
+short "itemgroup" 0x5648
+short "attachment" 0x564c
+short "votetype" 0x5650
+xuid "votexuid" 0x5638
+element true
+short "itemtype" 0x5660
+uint "item" 0x5664
+short "itemgroup" 0x5668
+short "attachment" 0x566c
+short "votetype" 0x5670
+xuid "votexuid" 0x5658
+element true
+short "itemtype" 0x5680
+uint "item" 0x5684
+short "itemgroup" 0x5688
+short "attachment" 0x568c
+short "votetype" 0x5690
+xuid "votexuid" 0x5678
+element true
+short "itemtype" 0x56a0
+uint "item" 0x56a4
+short "itemgroup" 0x56a8
+short "attachment" 0x56ac
+short "votetype" 0x56b0
+xuid "votexuid" 0x5698
+element true
+short "itemtype" 0x56c0
+uint "item" 0x56c4
+short "itemgroup" 0x56c8
+short "attachment" 0x56cc
+short "votetype" 0x56d0
+xuid "votexuid" 0x56b8
+element true
+short "itemtype" 0x56e0
+uint "item" 0x56e4
+short "itemgroup" 0x56e8
+short "attachment" 0x56ec
+short "votetype" 0x56f0
+xuid "votexuid" 0x56d8
+element true
+short "itemtype" 0x5700
+uint "item" 0x5704
+short "itemgroup" 0x5708
+short "attachment" 0x570c
+short "votetype" 0x5710
+xuid "votexuid" 0x56f8
+element true
+short "itemtype" 0x5720
+uint "item" 0x5724
+short "itemgroup" 0x5728
+short "attachment" 0x572c
+short "votetype" 0x5730
+xuid "votexuid" 0x5718
+element true
+short "itemtype" 0x5740
+uint "item" 0x5744
+short "itemgroup" 0x5748
+short "attachment" 0x574c
+short "votetype" 0x5750
+xuid "votexuid" 0x5738
+element true
+short "itemtype" 0x5760
+uint "item" 0x5764
+short "itemgroup" 0x5768
+short "attachment" 0x576c
+short "votetype" 0x5770
+xuid "votexuid" 0x5758
+element true
+short "itemtype" 0x5780
+uint "item" 0x5784
+short "itemgroup" 0x5788
+short "attachment" 0x578c
+short "votetype" 0x5790
+xuid "votexuid" 0x5778
+element true
+short "itemtype" 0x57a0
+uint "item" 0x57a4
+short "itemgroup" 0x57a8
+short "attachment" 0x57ac
+short "votetype" 0x57b0
+xuid "votexuid" 0x5798
+element true
+short "itemtype" 0x57c0
+uint "item" 0x57c4
+short "itemgroup" 0x57c8
+short "attachment" 0x57cc
+short "votetype" 0x57d0
+xuid "votexuid" 0x57b8
+element true
+short "itemtype" 0x57e0
+uint "item" 0x57e4
+short "itemgroup" 0x57e8
+short "attachment" 0x57ec
+short "votetype" 0x57f0
+xuid "votexuid" 0x57d8
+element true
+short "itemtype" 0x5800
+uint "item" 0x5804
+short "itemgroup" 0x5808
+short "attachment" 0x580c
+short "votetype" 0x5810
+xuid "votexuid" 0x57f8
+element true
+short "itemtype" 0x5820
+uint "item" 0x5824
+short "itemgroup" 0x5828
+short "attachment" 0x582c
+short "votetype" 0x5830
+xuid "votexuid" 0x5818
+element true
+short "itemtype" 0x5840
+uint "item" 0x5844
+short "itemgroup" 0x5848
+short "attachment" 0x584c
+short "votetype" 0x5850
+xuid "votexuid" 0x5838
+element true
+short "itemtype" 0x5860
+uint "item" 0x5864
+short "itemgroup" 0x5868
+short "attachment" 0x586c
+short "votetype" 0x5870
+xuid "votexuid" 0x5858
+element true
+short "itemtype" 0x5880
+uint "item" 0x5884
+short "itemgroup" 0x5888
+short "attachment" 0x588c
+short "votetype" 0x5890
+xuid "votexuid" 0x5878
+element true
+short "itemtype" 0x58a0
+uint "item" 0x58a4
+short "itemgroup" 0x58a8
+short "attachment" 0x58ac
+short "votetype" 0x58b0
+xuid "votexuid" 0x5898
+element true
+short "itemtype" 0x58c0
+uint "item" 0x58c4
+short "itemgroup" 0x58c8
+short "attachment" 0x58cc
+short "votetype" 0x58d0
+xuid "votexuid" 0x58b8
+element true
+short "itemtype" 0x58e0
+uint "item" 0x58e4
+short "itemgroup" 0x58e8
+short "attachment" 0x58ec
+short "votetype" 0x58f0
+xuid "votexuid" 0x58d8
+element true
+short "itemtype" 0x5900
+uint "item" 0x5904
+short "itemgroup" 0x5908
+short "attachment" 0x590c
+short "votetype" 0x5910
+xuid "votexuid" 0x58f8
+element true
+short "itemtype" 0x5920
+uint "item" 0x5924
+short "itemgroup" 0x5928
+short "attachment" 0x592c
+short "votetype" 0x5930
+xuid "votexuid" 0x5918
+element true
+short "itemtype" 0x5940
+uint "item" 0x5944
+short "itemgroup" 0x5948
+short "attachment" 0x594c
+short "votetype" 0x5950
+xuid "votexuid" 0x5938
+element true
+short "itemtype" 0x5960
+uint "item" 0x5964
+short "itemgroup" 0x5968
+short "attachment" 0x596c
+short "votetype" 0x5970
+xuid "votexuid" 0x5958
+element true
+short "itemtype" 0x5980
+uint "item" 0x5984
+short "itemgroup" 0x5988
+short "attachment" 0x598c
+short "votetype" 0x5990
+xuid "votexuid" 0x5978
+element true
+short "itemtype" 0x59a0
+uint "item" 0x59a4
+short "itemgroup" 0x59a8
+short "attachment" 0x59ac
+short "votetype" 0x59b0
+xuid "votexuid" 0x5998
+element true
+short "itemtype" 0x59c0
+uint "item" 0x59c4
+short "itemgroup" 0x59c8
+short "attachment" 0x59cc
+short "votetype" 0x59d0
+xuid "votexuid" 0x59b8
+element true
+short "itemtype" 0x59e0
+uint "item" 0x59e4
+short "itemgroup" 0x59e8
+short "attachment" 0x59ec
+short "votetype" 0x59f0
+xuid "votexuid" 0x59d8
+element true
+short "itemtype" 0x5a00
+uint "item" 0x5a04
+short "itemgroup" 0x5a08
+short "attachment" 0x5a0c
+short "votetype" 0x5a10
+xuid "votexuid" 0x59f8
+element true
+short "itemtype" 0x5a20
+uint "item" 0x5a24
+short "itemgroup" 0x5a28
+short "attachment" 0x5a2c
+short "votetype" 0x5a30
+xuid "votexuid" 0x5a18
+element true
+short "itemtype" 0x5a40
+uint "item" 0x5a44
+short "itemgroup" 0x5a48
+short "attachment" 0x5a4c
+short "votetype" 0x5a50
+xuid "votexuid" 0x5a38
+element true
+short "itemtype" 0x5a60
+uint "item" 0x5a64
+short "itemgroup" 0x5a68
+short "attachment" 0x5a6c
+short "votetype" 0x5a70
+xuid "votexuid" 0x5a58
+element true
+short "itemtype" 0x5a80
+uint "item" 0x5a84
+short "itemgroup" 0x5a88
+short "attachment" 0x5a8c
+short "votetype" 0x5a90
+xuid "votexuid" 0x5a78
+element true
+short "itemtype" 0x5aa0
+uint "item" 0x5aa4
+short "itemgroup" 0x5aa8
+short "attachment" 0x5aac
+short "votetype" 0x5ab0
+xuid "votexuid" 0x5a98
+element true
+short "itemtype" 0x5ac0
+uint "item" 0x5ac4
+short "itemgroup" 0x5ac8
+short "attachment" 0x5acc
+short "votetype" 0x5ad0
+xuid "votexuid" 0x5ab8
+element true
+short "itemtype" 0x5ae0
+uint "item" 0x5ae4
+short "itemgroup" 0x5ae8
+short "attachment" 0x5aec
+short "votetype" 0x5af0
+xuid "votexuid" 0x5ad8
+element true
+short "itemtype" 0x5b00
+uint "item" 0x5b04
+short "itemgroup" 0x5b08
+short "attachment" 0x5b0c
+short "votetype" 0x5b10
+xuid "votexuid" 0x5af8
+element true
+short "itemtype" 0x5b20
+uint "item" 0x5b24
+short "itemgroup" 0x5b28
+short "attachment" 0x5b2c
+short "votetype" 0x5b30
+xuid "votexuid" 0x5b18
+element true
+short "itemtype" 0x5b40
+uint "item" 0x5b44
+short "itemgroup" 0x5b48
+short "attachment" 0x5b4c
+short "votetype" 0x5b50
+xuid "votexuid" 0x5b38
+element true
+short "itemtype" 0x5b60
+uint "item" 0x5b64
+short "itemgroup" 0x5b68
+short "attachment" 0x5b6c
+short "votetype" 0x5b70
+xuid "votexuid" 0x5b58
+element true
+short "itemtype" 0x5b80
+uint "item" 0x5b84
+short "itemgroup" 0x5b88
+short "attachment" 0x5b8c
+short "votetype" 0x5b90
+xuid "votexuid" 0x5b78
+element true
+short "itemtype" 0x5ba0
+uint "item" 0x5ba4
+short "itemgroup" 0x5ba8
+short "attachment" 0x5bac
+short "votetype" 0x5bb0
+xuid "votexuid" 0x5b98
+element true
+short "itemtype" 0x5bc0
+uint "item" 0x5bc4
+short "itemgroup" 0x5bc8
+short "attachment" 0x5bcc
+short "votetype" 0x5bd0
+xuid "votexuid" 0x5bb8
+element true
+short "itemtype" 0x5be0
+uint "item" 0x5be4
+short "itemgroup" 0x5be8
+short "attachment" 0x5bec
+short "votetype" 0x5bf0
+xuid "votexuid" 0x5bd8
+element true
+short "itemtype" 0x5c00
+uint "item" 0x5c04
+short "itemgroup" 0x5c08
+short "attachment" 0x5c0c
+short "votetype" 0x5c10
+xuid "votexuid" 0x5bf8
+element true
+short "itemtype" 0x5c20
+uint "item" 0x5c24
+short "itemgroup" 0x5c28
+short "attachment" 0x5c2c
+short "votetype" 0x5c30
+xuid "votexuid" 0x5c18
+element true
+short "itemtype" 0x5c40
+uint "item" 0x5c44
+short "itemgroup" 0x5c48
+short "attachment" 0x5c4c
+short "votetype" 0x5c50
+xuid "votexuid" 0x5c38
+element true
+short "itemtype" 0x5c60
+uint "item" 0x5c64
+short "itemgroup" 0x5c68
+short "attachment" 0x5c6c
+short "votetype" 0x5c70
+xuid "votexuid" 0x5c58
+element true
+short "itemtype" 0x5c80
+uint "item" 0x5c84
+short "itemgroup" 0x5c88
+short "attachment" 0x5c8c
+short "votetype" 0x5c90
+xuid "votexuid" 0x5c78
+element true
+short "itemtype" 0x5ca0
+uint "item" 0x5ca4
+short "itemgroup" 0x5ca8
+short "attachment" 0x5cac
+short "votetype" 0x5cb0
+xuid "votexuid" 0x5c98
+element true
+short "itemtype" 0x5cc0
+uint "item" 0x5cc4
+short "itemgroup" 0x5cc8
+short "attachment" 0x5ccc
+short "votetype" 0x5cd0
+xuid "votexuid" 0x5cb8
+element true
+short "itemtype" 0x5ce0
+uint "item" 0x5ce4
+short "itemgroup" 0x5ce8
+short "attachment" 0x5cec
+short "votetype" 0x5cf0
+xuid "votexuid" 0x5cd8
+element true
+short "itemtype" 0x5d00
+uint "item" 0x5d04
+short "itemgroup" 0x5d08
+short "attachment" 0x5d0c
+short "votetype" 0x5d10
+xuid "votexuid" 0x5cf8
+element true
+short "itemtype" 0x5d20
+uint "item" 0x5d24
+short "itemgroup" 0x5d28
+short "attachment" 0x5d2c
+short "votetype" 0x5d30
+xuid "votexuid" 0x5d18
+element true
+short "itemtype" 0x5d40
+uint "item" 0x5d44
+short "itemgroup" 0x5d48
+short "attachment" 0x5d4c
+short "votetype" 0x5d50
+xuid "votexuid" 0x5d38
+element true
+short "itemtype" 0x5d60
+uint "item" 0x5d64
+short "itemgroup" 0x5d68
+short "attachment" 0x5d6c
+short "votetype" 0x5d70
+xuid "votexuid" 0x5d58
+element true
+short "itemtype" 0x5d80
+uint "item" 0x5d84
+short "itemgroup" 0x5d88
+short "attachment" 0x5d8c
+short "votetype" 0x5d90
+xuid "votexuid" 0x5d78
+element true
+short "itemtype" 0x5da0
+uint "item" 0x5da4
+short "itemgroup" 0x5da8
+short "attachment" 0x5dac
+short "votetype" 0x5db0
+xuid "votexuid" 0x5d98
+element true
+short "itemtype" 0x5dc0
+uint "item" 0x5dc4
+short "itemgroup" 0x5dc8
+short "attachment" 0x5dcc
+short "votetype" 0x5dd0
+xuid "votexuid" 0x5db8
+element true
+short "itemtype" 0x5de0
+uint "item" 0x5de4
+short "itemgroup" 0x5de8
+short "attachment" 0x5dec
+short "votetype" 0x5df0
+xuid "votexuid" 0x5dd8
+element true
+short "itemtype" 0x5e00
+uint "item" 0x5e04
+short "itemgroup" 0x5e08
+short "attachment" 0x5e0c
+short "votetype" 0x5e10
+xuid "votexuid" 0x5df8
+element true
+short "itemtype" 0x5e20
+uint "item" 0x5e24
+short "itemgroup" 0x5e28
+short "attachment" 0x5e2c
+short "votetype" 0x5e30
+xuid "votexuid" 0x5e18
+element true
+short "itemtype" 0x5e40
+uint "item" 0x5e44
+short "itemgroup" 0x5e48
+short "attachment" 0x5e4c
+short "votetype" 0x5e50
+xuid "votexuid" 0x5e38
+element true
+short "itemtype" 0x5e60
+uint "item" 0x5e64
+short "itemgroup" 0x5e68
+short "attachment" 0x5e6c
+short "votetype" 0x5e70
+xuid "votexuid" 0x5e58
+element true
+short "itemtype" 0x5e80
+uint "item" 0x5e84
+short "itemgroup" 0x5e88
+short "attachment" 0x5e8c
+short "votetype" 0x5e90
+xuid "votexuid" 0x5e78
+element true
+short "itemtype" 0x5ea0
+uint "item" 0x5ea4
+short "itemgroup" 0x5ea8
+short "attachment" 0x5eac
+short "votetype" 0x5eb0
+xuid "votexuid" 0x5e98
+element true
+short "itemtype" 0x5ec0
+uint "item" 0x5ec4
+short "itemgroup" 0x5ec8
+short "attachment" 0x5ecc
+short "votetype" 0x5ed0
+xuid "votexuid" 0x5eb8
+element true
+short "itemtype" 0x5ee0
+uint "item" 0x5ee4
+short "itemgroup" 0x5ee8
+short "attachment" 0x5eec
+short "votetype" 0x5ef0
+xuid "votexuid" 0x5ed8
+element true
+short "itemtype" 0x5f00
+uint "item" 0x5f04
+short "itemgroup" 0x5f08
+short "attachment" 0x5f0c
+short "votetype" 0x5f10
+xuid "votexuid" 0x5ef8
+element true
+short "itemtype" 0x5f20
+uint "item" 0x5f24
+short "itemgroup" 0x5f28
+short "attachment" 0x5f2c
+short "votetype" 0x5f30
+xuid "votexuid" 0x5f18
+element true
+short "itemtype" 0x5f40
+uint "item" 0x5f44
+short "itemgroup" 0x5f48
+short "attachment" 0x5f4c
+short "votetype" 0x5f50
+xuid "votexuid" 0x5f38
+element true
+short "itemtype" 0x5f60
+uint "item" 0x5f64
+short "itemgroup" 0x5f68
+short "attachment" 0x5f6c
+short "votetype" 0x5f70
+xuid "votexuid" 0x5f58
+element true
+short "itemtype" 0x5f80
+uint "item" 0x5f84
+short "itemgroup" 0x5f88
+short "attachment" 0x5f8c
+short "votetype" 0x5f90
+xuid "votexuid" 0x5f78
+element true
+short "itemtype" 0x5fa0
+uint "item" 0x5fa4
+short "itemgroup" 0x5fa8
+short "attachment" 0x5fac
+short "votetype" 0x5fb0
+xuid "votexuid" 0x5f98
+element true
+short "itemtype" 0x5fc0
+uint "item" 0x5fc4
+short "itemgroup" 0x5fc8
+short "attachment" 0x5fcc
+short "votetype" 0x5fd0
+xuid "votexuid" 0x5fb8
+element true
+short "itemtype" 0x5fe0
+uint "item" 0x5fe4
+short "itemgroup" 0x5fe8
+short "attachment" 0x5fec
+short "votetype" 0x5ff0
+xuid "votexuid" 0x5fd8
+element true
+short "itemtype" 0x6000
+uint "item" 0x6004
+short "itemgroup" 0x6008
+short "attachment" 0x600c
+short "votetype" 0x6010
+xuid "votexuid" 0x5ff8
+element true
+short "itemtype" 0x6020
+uint "item" 0x6024
+short "itemgroup" 0x6028
+short "attachment" 0x602c
+short "votetype" 0x6030
+xuid "votexuid" 0x6018
+element true
+short "itemtype" 0x6040
+uint "item" 0x6044
+short "itemgroup" 0x6048
+short "attachment" 0x604c
+short "votetype" 0x6050
+xuid "votexuid" 0x6038
+element true
+short "itemtype" 0x6060
+uint "item" 0x6064
+short "itemgroup" 0x6068
+short "attachment" 0x606c
+short "votetype" 0x6070
+xuid "votexuid" 0x6058
+element true
+short "itemtype" 0x6080
+uint "item" 0x6084
+short "itemgroup" 0x6088
+short "attachment" 0x608c
+short "votetype" 0x6090
+xuid "votexuid" 0x6078
+element true
+short "itemtype" 0x60a0
+uint "item" 0x60a4
+short "itemgroup" 0x60a8
+short "attachment" 0x60ac
+short "votetype" 0x60b0
+xuid "votexuid" 0x6098
+element true
+short "itemtype" 0x60c0
+uint "item" 0x60c4
+short "itemgroup" 0x60c8
+short "attachment" 0x60cc
+short "votetype" 0x60d0
+xuid "votexuid" 0x60b8
+element true
+short "itemtype" 0x60e0
+uint "item" 0x60e4
+short "itemgroup" 0x60e8
+short "attachment" 0x60ec
+short "votetype" 0x60f0
+xuid "votexuid" 0x60d8
+element true
+short "itemtype" 0x6100
+uint "item" 0x6104
+short "itemgroup" 0x6108
+short "attachment" 0x610c
+short "votetype" 0x6110
+xuid "votexuid" 0x60f8
+element true
+short "itemtype" 0x6120
+uint "item" 0x6124
+short "itemgroup" 0x6128
+short "attachment" 0x612c
+short "votetype" 0x6130
+xuid "votexuid" 0x6118
+element true
+short "itemtype" 0x6140
+uint "item" 0x6144
+short "itemgroup" 0x6148
+short "attachment" 0x614c
+short "votetype" 0x6150
+xuid "votexuid" 0x6138
+element true
+short "itemtype" 0x6160
+uint "item" 0x6164
+short "itemgroup" 0x6168
+short "attachment" 0x616c
+short "votetype" 0x6170
+xuid "votexuid" 0x6158
+element true
+short "itemtype" 0x6180
+uint "item" 0x6184
+short "itemgroup" 0x6188
+short "attachment" 0x618c
+short "votetype" 0x6190
+xuid "votexuid" 0x6178
+element true
+short "itemtype" 0x61a0
+uint "item" 0x61a4
+short "itemgroup" 0x61a8
+short "attachment" 0x61ac
+short "votetype" 0x61b0
+xuid "votexuid" 0x6198
+element true
+short "itemtype" 0x61c0
+uint "item" 0x61c4
+short "itemgroup" 0x61c8
+short "attachment" 0x61cc
+short "votetype" 0x61d0
+xuid "votexuid" 0x61b8
+element true
+short "itemtype" 0x61e0
+uint "item" 0x61e4
+short "itemgroup" 0x61e8
+short "attachment" 0x61ec
+short "votetype" 0x61f0
+xuid "votexuid" 0x61d8
+element true
+short "itemtype" 0x6200
+uint "item" 0x6204
+short "itemgroup" 0x6208
+short "attachment" 0x620c
+short "votetype" 0x6210
+xuid "votexuid" 0x61f8
+element true
+short "itemtype" 0x6220
+uint "item" 0x6224
+short "itemgroup" 0x6228
+short "attachment" 0x622c
+short "votetype" 0x6230
+xuid "votexuid" 0x6218
+element true
+short "itemtype" 0x6240
+uint "item" 0x6244
+short "itemgroup" 0x6248
+short "attachment" 0x624c
+short "votetype" 0x6250
+xuid "votexuid" 0x6238
+element true
+short "itemtype" 0x6260
+uint "item" 0x6264
+short "itemgroup" 0x6268
+short "attachment" 0x626c
+short "votetype" 0x6270
+xuid "votexuid" 0x6258
+element true
+short "itemtype" 0x6280
+uint "item" 0x6284
+short "itemgroup" 0x6288
+short "attachment" 0x628c
+short "votetype" 0x6290
+xuid "votexuid" 0x6278
+element true
+short "itemtype" 0x62a0
+uint "item" 0x62a4
+short "itemgroup" 0x62a8
+short "attachment" 0x62ac
+short "votetype" 0x62b0
+xuid "votexuid" 0x6298
+element true
+short "itemtype" 0x62c0
+uint "item" 0x62c4
+short "itemgroup" 0x62c8
+short "attachment" 0x62cc
+short "votetype" 0x62d0
+xuid "votexuid" 0x62b8
+element true
+short "itemtype" 0x62e0
+uint "item" 0x62e4
+short "itemgroup" 0x62e8
+short "attachment" 0x62ec
+short "votetype" 0x62f0
+xuid "votexuid" 0x62d8
+element true
+short "itemtype" 0x6300
+uint "item" 0x6304
+short "itemgroup" 0x6308
+short "attachment" 0x630c
+short "votetype" 0x6310
+xuid "votexuid" 0x62f8
+element true
+short "itemtype" 0x6320
+uint "item" 0x6324
+short "itemgroup" 0x6328
+short "attachment" 0x632c
+short "votetype" 0x6330
+xuid "votexuid" 0x6318
+element true
+short "itemtype" 0x6340
+uint "item" 0x6344
+short "itemgroup" 0x6348
+short "attachment" 0x634c
+short "votetype" 0x6350
+xuid "votexuid" 0x6338
+element true
+short "itemtype" 0x6360
+uint "item" 0x6364
+short "itemgroup" 0x6368
+short "attachment" 0x636c
+short "votetype" 0x6370
+xuid "votexuid" 0x6358
+element true
+short "itemtype" 0x6380
+uint "item" 0x6384
+short "itemgroup" 0x6388
+short "attachment" 0x638c
+short "votetype" 0x6390
+xuid "votexuid" 0x6378
+element true
+short "itemtype" 0x63a0
+uint "item" 0x63a4
+short "itemgroup" 0x63a8
+short "attachment" 0x63ac
+short "votetype" 0x63b0
+xuid "votexuid" 0x6398
+element true
+short "itemtype" 0x63c0
+uint "item" 0x63c4
+short "itemgroup" 0x63c8
+short "attachment" 0x63cc
+short "votetype" 0x63d0
+xuid "votexuid" 0x63b8
+element true
+short "itemtype" 0x63e0
+uint "item" 0x63e4
+short "itemgroup" 0x63e8
+short "attachment" 0x63ec
+short "votetype" 0x63f0
+xuid "votexuid" 0x63d8
+element true
+short "itemtype" 0x6400
+uint "item" 0x6404
+short "itemgroup" 0x6408
+short "attachment" 0x640c
+short "votetype" 0x6410
+xuid "votexuid" 0x63f8
+element true
+short "itemtype" 0x6420
+uint "item" 0x6424
+short "itemgroup" 0x6428
+short "attachment" 0x642c
+short "votetype" 0x6430
+xuid "votexuid" 0x6418
+element true
+short "itemtype" 0x6440
+uint "item" 0x6444
+short "itemgroup" 0x6448
+short "attachment" 0x644c
+short "votetype" 0x6450
+xuid "votexuid" 0x6438
+element true
+short "itemtype" 0x6460
+uint "item" 0x6464
+short "itemgroup" 0x6468
+short "attachment" 0x646c
+short "votetype" 0x6470
+xuid "votexuid" 0x6458
+element true
+short "itemtype" 0x6480
+uint "item" 0x6484
+short "itemgroup" 0x6488
+short "attachment" 0x648c
+short "votetype" 0x6490
+xuid "votexuid" 0x6478
+element true
+short "itemtype" 0x64a0
+uint "item" 0x64a4
+short "itemgroup" 0x64a8
+short "attachment" 0x64ac
+short "votetype" 0x64b0
+xuid "votexuid" 0x6498
+element true
+short "itemtype" 0x64c0
+uint "item" 0x64c4
+short "itemgroup" 0x64c8
+short "attachment" 0x64cc
+short "votetype" 0x64d0
+xuid "votexuid" 0x64b8
+element true
+short "itemtype" 0x64e0
+uint "item" 0x64e4
+short "itemgroup" 0x64e8
+short "attachment" 0x64ec
+short "votetype" 0x64f0
+xuid "votexuid" 0x64d8
+element true
+short "itemtype" 0x6500
+uint "item" 0x6504
+short "itemgroup" 0x6508
+short "attachment" 0x650c
+short "votetype" 0x6510
+xuid "votexuid" 0x64f8
+element true
+short "itemtype" 0x6520
+uint "item" 0x6524
+short "itemgroup" 0x6528
+short "attachment" 0x652c
+short "votetype" 0x6530
+xuid "votexuid" 0x6518
+element true
+short "itemtype" 0x6540
+uint "item" 0x6544
+short "itemgroup" 0x6548
+short "attachment" 0x654c
+short "votetype" 0x6550
+xuid "votexuid" 0x6538
+element true
+short "itemtype" 0x6560
+uint "item" 0x6564
+short "itemgroup" 0x6568
+short "attachment" 0x656c
+short "votetype" 0x6570
+xuid "votexuid" 0x6558
+element true
+short "itemtype" 0x6580
+uint "item" 0x6584
+short "itemgroup" 0x6588
+short "attachment" 0x658c
+short "votetype" 0x6590
+xuid "votexuid" 0x6578
+element true
+short "itemtype" 0x65a0
+uint "item" 0x65a4
+short "itemgroup" 0x65a8
+short "attachment" 0x65ac
+short "votetype" 0x65b0
+xuid "votexuid" 0x6598
+element true
+short "itemtype" 0x65c0
+uint "item" 0x65c4
+short "itemgroup" 0x65c8
+short "attachment" 0x65cc
+short "votetype" 0x65d0
+xuid "votexuid" 0x65b8
+element true
+short "itemtype" 0x65e0
+uint "item" 0x65e4
+short "itemgroup" 0x65e8
+short "attachment" 0x65ec
+short "votetype" 0x65f0
+xuid "votexuid" 0x65d8
+element true
+short "itemtype" 0x6600
+uint "item" 0x6604
+short "itemgroup" 0x6608
+short "attachment" 0x660c
+short "votetype" 0x6610
+xuid "votexuid" 0x65f8
+element true
+short "itemtype" 0x6620
+uint "item" 0x6624
+short "itemgroup" 0x6628
+short "attachment" 0x662c
+short "votetype" 0x6630
+xuid "votexuid" 0x6618
+element true
+short "itemtype" 0x6640
+uint "item" 0x6644
+short "itemgroup" 0x6648
+short "attachment" 0x664c
+short "votetype" 0x6650
+xuid "votexuid" 0x6638
+element true
+short "itemtype" 0x6660
+uint "item" 0x6664
+short "itemgroup" 0x6668
+short "attachment" 0x666c
+short "votetype" 0x6670
+xuid "votexuid" 0x6658
+element true
+short "itemtype" 0x6680
+uint "item" 0x6684
+short "itemgroup" 0x6688
+short "attachment" 0x668c
+short "votetype" 0x6690
+xuid "votexuid" 0x6678
+element true
+short "itemtype" 0x66a0
+uint "item" 0x66a4
+short "itemgroup" 0x66a8
+short "attachment" 0x66ac
+short "votetype" 0x66b0
+xuid "votexuid" 0x6698
+element true
+short "itemtype" 0x66c0
+uint "item" 0x66c4
+short "itemgroup" 0x66c8
+short "attachment" 0x66cc
+short "votetype" 0x66d0
+xuid "votexuid" 0x66b8
+element true
+short "itemtype" 0x66e0
+uint "item" 0x66e4
+short "itemgroup" 0x66e8
+short "attachment" 0x66ec
+short "votetype" 0x66f0
+xuid "votexuid" 0x66d8
+element true
+short "itemtype" 0x6700
+uint "item" 0x6704
+short "itemgroup" 0x6708
+short "attachment" 0x670c
+short "votetype" 0x6710
+xuid "votexuid" 0x66f8
+element true
+short "itemtype" 0x6720
+uint "item" 0x6724
+short "itemgroup" 0x6728
+short "attachment" 0x672c
+short "votetype" 0x6730
+xuid "votexuid" 0x6718
+element true
+short "itemtype" 0x6740
+uint "item" 0x6744
+short "itemgroup" 0x6748
+short "attachment" 0x674c
+short "votetype" 0x6750
+xuid "votexuid" 0x6738
+element true
+short "itemtype" 0x6760
+uint "item" 0x6764
+short "itemgroup" 0x6768
+short "attachment" 0x676c
+short "votetype" 0x6770
+xuid "votexuid" 0x6758
+element true
+short "itemtype" 0x6780
+uint "item" 0x6784
+short "itemgroup" 0x6788
+short "attachment" 0x678c
+short "votetype" 0x6790
+xuid "votexuid" 0x6778
+element true
+short "itemtype" 0x67a0
+uint "item" 0x67a4
+short "itemgroup" 0x67a8
+short "attachment" 0x67ac
+short "votetype" 0x67b0
+xuid "votexuid" 0x6798
+element true
+short "itemtype" 0x67c0
+uint "item" 0x67c4
+short "itemgroup" 0x67c8
+short "attachment" 0x67cc
+short "votetype" 0x67d0
+xuid "votexuid" 0x67b8
+element true
+short "itemtype" 0x67e0
+uint "item" 0x67e4
+short "itemgroup" 0x67e8
+short "attachment" 0x67ec
+short "votetype" 0x67f0
+xuid "votexuid" 0x67d8
+element true
+short "itemtype" 0x6800
+uint "item" 0x6804
+short "itemgroup" 0x6808
+short "attachment" 0x680c
+short "votetype" 0x6810
+xuid "votexuid" 0x67f8
+element true
+short "itemtype" 0x6820
+uint "item" 0x6824
+short "itemgroup" 0x6828
+short "attachment" 0x682c
+short "votetype" 0x6830
+xuid "votexuid" 0x6818
+element true
+short "itemtype" 0x6840
+uint "item" 0x6844
+short "itemgroup" 0x6848
+short "attachment" 0x684c
+short "votetype" 0x6850
+xuid "votexuid" 0x6838
+element true
+short "itemtype" 0x6860
+uint "item" 0x6864
+short "itemgroup" 0x6868
+short "attachment" 0x686c
+short "votetype" 0x6870
+xuid "votexuid" 0x6858
+element true
+short "itemtype" 0x6880
+uint "item" 0x6884
+short "itemgroup" 0x6888
+short "attachment" 0x688c
+short "votetype" 0x6890
+xuid "votexuid" 0x6878
+element true
+short "itemtype" 0x68a0
+uint "item" 0x68a4
+short "itemgroup" 0x68a8
+short "attachment" 0x68ac
+short "votetype" 0x68b0
+xuid "votexuid" 0x6898
+element true
+short "itemtype" 0x68c0
+uint "item" 0x68c4
+short "itemgroup" 0x68c8
+short "attachment" 0x68cc
+short "votetype" 0x68d0
+xuid "votexuid" 0x68b8
+element true
+short "itemtype" 0x68e0
+uint "item" 0x68e4
+short "itemgroup" 0x68e8
+short "attachment" 0x68ec
+short "votetype" 0x68f0
+xuid "votexuid" 0x68d8
+element true
+short "itemtype" 0x6900
+uint "item" 0x6904
+short "itemgroup" 0x6908
+short "attachment" 0x690c
+short "votetype" 0x6910
+xuid "votexuid" 0x68f8
+element true
+short "itemtype" 0x6920
+uint "item" 0x6924
+short "itemgroup" 0x6928
+short "attachment" 0x692c
+short "votetype" 0x6930
+xuid "votexuid" 0x6918
+element true
+short "itemtype" 0x6940
+uint "item" 0x6944
+short "itemgroup" 0x6948
+short "attachment" 0x694c
+short "votetype" 0x6950
+xuid "votexuid" 0x6938
+element true
+short "itemtype" 0x6960
+uint "item" 0x6964
+short "itemgroup" 0x6968
+short "attachment" 0x696c
+short "votetype" 0x6970
+xuid "votexuid" 0x6958
+element true
+short "itemtype" 0x6980
+uint "item" 0x6984
+short "itemgroup" 0x6988
+short "attachment" 0x698c
+short "votetype" 0x6990
+xuid "votexuid" 0x6978
+element true
+short "itemtype" 0x69a0
+uint "item" 0x69a4
+short "itemgroup" 0x69a8
+short "attachment" 0x69ac
+short "votetype" 0x69b0
+xuid "votexuid" 0x6998
+element true
+short "itemtype" 0x69c0
+uint "item" 0x69c4
+short "itemgroup" 0x69c8
+short "attachment" 0x69cc
+short "votetype" 0x69d0
+xuid "votexuid" 0x69b8
+element true
+short "itemtype" 0x69e0
+uint "item" 0x69e4
+short "itemgroup" 0x69e8
+short "attachment" 0x69ec
+short "votetype" 0x69f0
+xuid "votexuid" 0x69d8
+element true
+short "itemtype" 0x6a00
+uint "item" 0x6a04
+short "itemgroup" 0x6a08
+short "attachment" 0x6a0c
+short "votetype" 0x6a10
+xuid "votexuid" 0x69f8
+element true
+short "itemtype" 0x6a20
+uint "item" 0x6a24
+short "itemgroup" 0x6a28
+short "attachment" 0x6a2c
+short "votetype" 0x6a30
+xuid "votexuid" 0x6a18
+element true
+short "itemtype" 0x6a40
+uint "item" 0x6a44
+short "itemgroup" 0x6a48
+short "attachment" 0x6a4c
+short "votetype" 0x6a50
+xuid "votexuid" 0x6a38
+element true
+short "itemtype" 0x6a60
+uint "item" 0x6a64
+short "itemgroup" 0x6a68
+short "attachment" 0x6a6c
+short "votetype" 0x6a70
+xuid "votexuid" 0x6a58
+element true
+short "itemtype" 0x6a80
+uint "item" 0x6a84
+short "itemgroup" 0x6a88
+short "attachment" 0x6a8c
+short "votetype" 0x6a90
+xuid "votexuid" 0x6a78
+element true
+short "itemtype" 0x6aa0
+uint "item" 0x6aa4
+short "itemgroup" 0x6aa8
+short "attachment" 0x6aac
+short "votetype" 0x6ab0
+xuid "votexuid" 0x6a98
+element true
+short "itemtype" 0x6ac0
+uint "item" 0x6ac4
+short "itemgroup" 0x6ac8
+short "attachment" 0x6acc
+short "votetype" 0x6ad0
+xuid "votexuid" 0x6ab8
+element true
+short "itemtype" 0x6ae0
+uint "item" 0x6ae4
+short "itemgroup" 0x6ae8
+short "attachment" 0x6aec
+short "votetype" 0x6af0
+xuid "votexuid" 0x6ad8
+element true
+short "itemtype" 0x6b00
+uint "item" 0x6b04
+short "itemgroup" 0x6b08
+short "attachment" 0x6b0c
+short "votetype" 0x6b10
+xuid "votexuid" 0x6af8
+element true
+short "itemtype" 0x6b20
+uint "item" 0x6b24
+short "itemgroup" 0x6b28
+short "attachment" 0x6b2c
+short "votetype" 0x6b30
+xuid "votexuid" 0x6b18
+element true
+short "itemtype" 0x6b40
+uint "item" 0x6b44
+short "itemgroup" 0x6b48
+short "attachment" 0x6b4c
+short "votetype" 0x6b50
+xuid "votexuid" 0x6b38
+element true
+short "itemtype" 0x6b60
+uint "item" 0x6b64
+short "itemgroup" 0x6b68
+short "attachment" 0x6b6c
+short "votetype" 0x6b70
+xuid "votexuid" 0x6b58
+element true
+short "itemtype" 0x6b80
+uint "item" 0x6b84
+short "itemgroup" 0x6b88
+short "attachment" 0x6b8c
+short "votetype" 0x6b90
+xuid "votexuid" 0x6b78
+element true
+short "itemtype" 0x6ba0
+uint "item" 0x6ba4
+short "itemgroup" 0x6ba8
+short "attachment" 0x6bac
+short "votetype" 0x6bb0
+xuid "votexuid" 0x6b98
+element true
+short "itemtype" 0x6bc0
+uint "item" 0x6bc4
+short "itemgroup" 0x6bc8
+short "attachment" 0x6bcc
+short "votetype" 0x6bd0
+xuid "votexuid" 0x6bb8
+element true
+short "itemtype" 0x6be0
+uint "item" 0x6be4
+short "itemgroup" 0x6be8
+short "attachment" 0x6bec
+short "votetype" 0x6bf0
+xuid "votexuid" 0x6bd8
+element true
+short "itemtype" 0x6c00
+uint "item" 0x6c04
+short "itemgroup" 0x6c08
+short "attachment" 0x6c0c
+short "votetype" 0x6c10
+xuid "votexuid" 0x6bf8
+element true
+short "itemtype" 0x6c20
+uint "item" 0x6c24
+short "itemgroup" 0x6c28
+short "attachment" 0x6c2c
+short "votetype" 0x6c30
+xuid "votexuid" 0x6c18
+element true
+short "itemtype" 0x6c40
+uint "item" 0x6c44
+short "itemgroup" 0x6c48
+short "attachment" 0x6c4c
+short "votetype" 0x6c50
+xuid "votexuid" 0x6c38
+element true
+short "itemtype" 0x6c60
+uint "item" 0x6c64
+short "itemgroup" 0x6c68
+short "attachment" 0x6c6c
+short "votetype" 0x6c70
+xuid "votexuid" 0x6c58
+element true
+short "itemtype" 0x6c80
+uint "item" 0x6c84
+short "itemgroup" 0x6c88
+short "attachment" 0x6c8c
+short "votetype" 0x6c90
+xuid "votexuid" 0x6c78
+element true
+short "itemtype" 0x6ca0
+uint "item" 0x6ca4
+short "itemgroup" 0x6ca8
+short "attachment" 0x6cac
+short "votetype" 0x6cb0
+xuid "votexuid" 0x6c98
+element true
+short "itemtype" 0x6cc0
+uint "item" 0x6cc4
+short "itemgroup" 0x6cc8
+short "attachment" 0x6ccc
+short "votetype" 0x6cd0
+xuid "votexuid" 0x6cb8
+element true
+short "itemtype" 0x6ce0
+uint "item" 0x6ce4
+short "itemgroup" 0x6ce8
+short "attachment" 0x6cec
+short "votetype" 0x6cf0
+xuid "votexuid" 0x6cd8
+element true
+short "itemtype" 0x6d00
+uint "item" 0x6d04
+short "itemgroup" 0x6d08
+short "attachment" 0x6d0c
+short "votetype" 0x6d10
+xuid "votexuid" 0x6cf8
+element true
+short "itemtype" 0x6d20
+uint "item" 0x6d24
+short "itemgroup" 0x6d28
+short "attachment" 0x6d2c
+short "votetype" 0x6d30
+xuid "votexuid" 0x6d18
+element true
+short "itemtype" 0x6d40
+uint "item" 0x6d44
+short "itemgroup" 0x6d48
+short "attachment" 0x6d4c
+short "votetype" 0x6d50
+xuid "votexuid" 0x6d38
+element true
+short "itemtype" 0x6d60
+uint "item" 0x6d64
+short "itemgroup" 0x6d68
+short "attachment" 0x6d6c
+short "votetype" 0x6d70
+xuid "votexuid" 0x6d58
+element true
+short "itemtype" 0x6d80
+uint "item" 0x6d84
+short "itemgroup" 0x6d88
+short "attachment" 0x6d8c
+short "votetype" 0x6d90
+xuid "votexuid" 0x6d78
+element true
+short "itemtype" 0x6da0
+uint "item" 0x6da4
+short "itemgroup" 0x6da8
+short "attachment" 0x6dac
+short "votetype" 0x6db0
+xuid "votexuid" 0x6d98
+element true
+short "itemtype" 0x6dc0
+uint "item" 0x6dc4
+short "itemgroup" 0x6dc8
+short "attachment" 0x6dcc
+short "votetype" 0x6dd0
+xuid "votexuid" 0x6db8
+element true
+short "itemtype" 0x6de0
+uint "item" 0x6de4
+short "itemgroup" 0x6de8
+short "attachment" 0x6dec
+short "votetype" 0x6df0
+xuid "votexuid" 0x6dd8
+element true
+short "itemtype" 0x6e00
+uint "item" 0x6e04
+short "itemgroup" 0x6e08
+short "attachment" 0x6e0c
+short "votetype" 0x6e10
+xuid "votexuid" 0x6df8
+element true
+short "itemtype" 0x6e20
+uint "item" 0x6e24
+short "itemgroup" 0x6e28
+short "attachment" 0x6e2c
+short "votetype" 0x6e30
+xuid "votexuid" 0x6e18
+element true
+short "itemtype" 0x6e40
+uint "item" 0x6e44
+short "itemgroup" 0x6e48
+short "attachment" 0x6e4c
+short "votetype" 0x6e50
+xuid "votexuid" 0x6e38
+element true
+short "itemtype" 0x6e60
+uint "item" 0x6e64
+short "itemgroup" 0x6e68
+short "attachment" 0x6e6c
+short "votetype" 0x6e70
+xuid "votexuid" 0x6e58
+element true
+short "itemtype" 0x6e80
+uint "item" 0x6e84
+short "itemgroup" 0x6e88
+short "attachment" 0x6e8c
+short "votetype" 0x6e90
+xuid "votexuid" 0x6e78
+element true
+short "itemtype" 0x6ea0
+uint "item" 0x6ea4
+short "itemgroup" 0x6ea8
+short "attachment" 0x6eac
+short "votetype" 0x6eb0
+xuid "votexuid" 0x6e98
+element true
+short "itemtype" 0x6ec0
+uint "item" 0x6ec4
+short "itemgroup" 0x6ec8
+short "attachment" 0x6ecc
+short "votetype" 0x6ed0
+xuid "votexuid" 0x6eb8
+element true
+short "itemtype" 0x6ee0
+uint "item" 0x6ee4
+short "itemgroup" 0x6ee8
+short "attachment" 0x6eec
+short "votetype" 0x6ef0
+xuid "votexuid" 0x6ed8
+element true
+short "itemtype" 0x6f00
+uint "item" 0x6f04
+short "itemgroup" 0x6f08
+short "attachment" 0x6f0c
+short "votetype" 0x6f10
+xuid "votexuid" 0x6ef8
+element true
+short "itemtype" 0x6f20
+uint "item" 0x6f24
+short "itemgroup" 0x6f28
+short "attachment" 0x6f2c
+short "votetype" 0x6f30
+xuid "votexuid" 0x6f18
+element true
+short "itemtype" 0x6f40
+uint "item" 0x6f44
+short "itemgroup" 0x6f48
+short "attachment" 0x6f4c
+short "votetype" 0x6f50
+xuid "votexuid" 0x6f38
+element false
+array "clientlist"
+element true
+int "team" 0x6f6c
+int "mapvote" 0x6f70
+int "pregamepos" 0x6f7c
+int "pregamestate" 0x6f78
+uint "clvotecount" 0x6f84
+uint "character" 0x6f88
+uint "loadout" 0x6f8c
+element true
+int "team" 0x6f90
+int "mapvote" 0x6f94
+int "pregamepos" 0x6fa0
+int "pregamestate" 0x6f9c
+uint "clvotecount" 0x6fa8
+uint "character" 0x6fac
+uint "loadout" 0x6fb0
+element true
+int "team" 0x6fb4
+int "mapvote" 0x6fb8
+int "pregamepos" 0x6fc4
+int "pregamestate" 0x6fc0
+uint "clvotecount" 0x6fcc
+uint "character" 0x6fd0
+uint "loadout" 0x6fd4
+element true
+int "team" 0x6fd8
+int "mapvote" 0x6fdc
+int "pregamepos" 0x6fe8
+int "pregamestate" 0x6fe4
+uint "clvotecount" 0x6ff0
+uint "character" 0x6ff4
+uint "loadout" 0x6ff8
+element true
+int "team" 0x6ffc
+int "mapvote" 0x7000
+int "pregamepos" 0x700c
+int "pregamestate" 0x7008
+uint "clvotecount" 0x7014
+uint "character" 0x7018
+uint "loadout" 0x701c
+element true
+int "team" 0x7020
+int "mapvote" 0x7024
+int "pregamepos" 0x7030
+int "pregamestate" 0x702c
+uint "clvotecount" 0x7038
+uint "character" 0x703c
+uint "loadout" 0x7040
+element true
+int "team" 0x7044
+int "mapvote" 0x7048
+int "pregamepos" 0x7054
+int "pregamestate" 0x7050
+uint "clvotecount" 0x705c
+uint "character" 0x7060
+uint "loadout" 0x7064
+element true
+int "team" 0x7068
+int "mapvote" 0x706c
+int "pregamepos" 0x7078
+int "pregamestate" 0x7074
+uint "clvotecount" 0x7080
+uint "character" 0x7084
+uint "loadout" 0x7088
+element true
+int "team" 0x708c
+int "mapvote" 0x7090
+int "pregamepos" 0x709c
+int "pregamestate" 0x7098
+uint "clvotecount" 0x70a4
+uint "character" 0x70a8
+uint "loadout" 0x70ac
+element true
+int "team" 0x70b0
+int "mapvote" 0x70b4
+int "pregamepos" 0x70c0
+int "pregamestate" 0x70bc
+uint "clvotecount" 0x70c8
+uint "character" 0x70cc
+uint "loadout" 0x70d0
+element true
+int "team" 0x70d4
+int "mapvote" 0x70d8
+int "pregamepos" 0x70e4
+int "pregamestate" 0x70e0
+uint "clvotecount" 0x70ec
+uint "character" 0x70f0
+uint "loadout" 0x70f4
+element true
+int "team" 0x70f8
+int "mapvote" 0x70fc
+int "pregamepos" 0x7108
+int "pregamestate" 0x7104
+uint "clvotecount" 0x7110
+uint "character" 0x7114
+uint "loadout" 0x7118
+element true
+int "team" 0x711c
+int "mapvote" 0x7120
+int "pregamepos" 0x712c
+int "pregamestate" 0x7128
+uint "clvotecount" 0x7134
+uint "character" 0x7138
+uint "loadout" 0x713c
+element true
+int "team" 0x7140
+int "mapvote" 0x7144
+int "pregamepos" 0x7150
+int "pregamestate" 0x714c
+uint "clvotecount" 0x7158
+uint "character" 0x715c
+uint "loadout" 0x7160
+element true
+int "team" 0x7164
+int "mapvote" 0x7168
+int "pregamepos" 0x7174
+int "pregamestate" 0x7170
+uint "clvotecount" 0x717c
+uint "character" 0x7180
+uint "loadout" 0x7184
+element true
+int "team" 0x7188
+int "mapvote" 0x718c
+int "pregamepos" 0x7198
+int "pregamestate" 0x7194
+uint "clvotecount" 0x71a0
+uint "character" 0x71a4
+uint "loadout" 0x71a8
+element true
+int "team" 0x71ac
+int "mapvote" 0x71b0
+int "pregamepos" 0x71bc
+int "pregamestate" 0x71b8
+uint "clvotecount" 0x71c4
+uint "character" 0x71c8
+uint "loadout" 0x71cc
+element true
+int "team" 0x71d0
+int "mapvote" 0x71d4
+int "pregamepos" 0x71e0
+int "pregamestate" 0x71dc
+uint "clvotecount" 0x71e8
+uint "character" 0x71ec
+uint "loadout" 0x71f0
+element false
+int "plistid" 0x6f58
+int "plistcurr" 0x6f5c
+glob "plistentries" 0x6f60 8
+# info response, two lobbies -> 0
+uint "nonce" 0x0
+int "uiscreen" 0x4
+uchar "nattype" 0x8
+array "lobbies"
+element true
+array "lobbies"
+element true
+bool "valid" 0x10
+xuid "hostxuid" 0x18
+string "hostname" 0x20 32
+int "networkmode" 0x80
+int "mainmode" 0x84
+glob "secid" 0x40 8
+glob "seckey" 0x48 16
+glob "addrbuff" 0x59 37
+string "ugcName" 0x88 32
+uint "ugcVersion" 0xa8
+element true
+bool "valid" 0x10
+xuid "hostxuid" 0x18
+string "hostname" 0x20 32
+int "networkmode" 0x80
+int "mainmode" 0x84
+glob "secid" 0x40 8
+glob "seckey" 0x48 16
+glob "addrbuff" 0x59 37
+string "ugcName" 0x88 32
+uint "ugcVersion" 0xa8
+element true
+element true
+array "lobbies"
+element true
+bool "valid" 0xb0
+xuid "hostxuid" 0xb8
+string "hostname" 0xc0 32
+int "networkmode" 0x120
+int "mainmode" 0x124
+glob "secid" 0xe0 8
+glob "seckey" 0xe8 16
+glob "addrbuff" 0xf9 37
+string "ugcName" 0x128 32
+uint "ugcVersion" 0x148
+element true
+bool "valid" 0xb0
+xuid "hostxuid" 0xb8
+string "hostname" 0xc0 32
+int "networkmode" 0x120
+int "mainmode" 0x124
+glob "secid" 0xe0 8
+glob "seckey" 0xe8 16
+glob "addrbuff" 0xf9 37
+string "ugcName" 0x128 32
+uint "ugcVersion" 0x148
+element true
+element true
+# peer info -> Some((0, 0))
+int "lobbytype" 0x0
+int "connectbit" 0x4
+xuid "xuid" 0x8
+# reliable data -> Some((0, 0))
+uint "datamask" 0x0
+int "lobbytype" 0x4
+# content relay -> Some(0)
+uint "datamask" 0x0
+int "lobbytype" 0x4
+# host disconnect -> Some((0, 0))
+int "lobbytype" 0x0
+xuid "xuid" 0x8
+# agreement response -> Some(0)
+xuid "xuid" 0x0
+bool "agree" 0x8
+# migrate test -> Some((0, 0))
+int "lobbytype" 0x0
+xuid "xuid" 0x8
+bool "isack" 0x10
+int "timems" 0x14
+uchar "seqorcount" 0x11
+# migrate start -> Some((0, 0))
+int "lobbytype" 0x0
+xuid "migrateTo" 0x8

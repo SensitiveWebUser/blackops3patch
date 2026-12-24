@@ -1,0 +1,80 @@
+# BlackOps3Patch for developers
+
+A Rust security patch for the Steam version of Black Ops III, with its installer and website. Players
+want the [top-level README](../README.md).
+
+## What ships
+
+| File | What it is |
+|---|---|
+| `blackops3patch.dll` | The patch. Loaded into the game, it hooks the functions that read untrusted input |
+| `dsound.dll` | The loader. Windows loads it from the game folder; it forwards DirectSound to the system DLL and starts the patch |
+| `BlackOps3Patch` | The installer for Windows and Linux, with both DLLs embedded |
+
+The patch supports one game build, the latest. On any other it shows a message and changes nothing.
+
+Everything except the two DLLs lives in a `blackops3patch` folder beside them: the settings
+(`blackops3patch.conf`, read again every second), the logs and the player's answers about mods.
+
+## Build
+
+You need Docker or Podman:
+
+```bash
+./build              # DLLs and installers, into out/
+./build --check      # lints and source rules
+./build --test       # every test
+```
+
+Everything else is in [BUILD.md](BUILD.md).
+
+## Documentation
+
+| Document | Read it for |
+|---|---|
+| [PROTECTIONS.md](PROTECTIONS.md) | Every protection, the modes, the logs and the known limits |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | How the parts fit together, and the rules every change follows |
+| [PEER-AUTH.md](PEER-AUTH.md) | The protocol that authenticates players to each other |
+| [BUILD.md](BUILD.md) | Building, testing, CI and releases |
+| [ADDING-A-PROTECTION.md](ADDING-A-PROTECTION.md) | Adding a protection, step by step |
+| [protections/README.md](../protections/README.md) | The manifest that lists every protection |
+| [i18n/README.md](../installer/ui/src/i18n/README.md) | Adding an installer language |
+| [SECURITY.md](../SECURITY.md) | Reporting a vulnerability |
+
+## Repository layout
+
+| Path | What it holds |
+|---|---|
+| `crates/blackops3patch` | `blackops3patch.dll` |
+| `crates/dsound-proxy` | `dsound.dll` |
+| `crates/contracts` | Names, file formats and values the DLLs and the installer share |
+| `crates/game-data` | Game knowledge as data: addresses, struct layouts, limits, build detection |
+| `crates/netauth`, `crates/netauth-engine` | Peer authentication: the protocol, and the engine around it |
+| `crates/pe`, `crates/logging` | PE file reader, trace log |
+| `crates/fuzz` | Fuzz targets. Never shipped |
+| `installer/core`, `installer/src-tauri`, `installer/ui` | The installer's logic, Tauri shell and React interface |
+| `protections/` | One manifest per area, listing every protection with its code and tests |
+| `website/` | The public website |
+| `xtask/` | `cargo xtask`: build, check, test and packaging commands |
+| `docker/` | The build container |
+
+Inside `crates/blackops3patch/src`:
+
+| Module | What it does |
+|---|---|
+| `exports.rs`, `lifecycle/` | Entry point, install order, startup checklist |
+| `hooks/` | MinHook binding and the table of hooks |
+| `arxan.rs` | Keeps the game's integrity checks from undoing the patch |
+| `net/` | Lobby and packet checks; `net/auth/` connects peer authentication to the game |
+| `steam/` | Replaced Steam interface functions, friends list, chat filter |
+| `lua/` | Limits on what game scripts can load, open and start |
+| `game/` | Everything else: menus, cinematics, campaign fixes, text |
+| `exceptions/` | Crash recovery and `crashes.log` |
+| `protections/` | Switchable protections: checks, modes, counters |
+| `attacks/` | Tests that feed each protection hostile input |
+| `config_watch.rs`, `settings.rs` | Live settings |
+
+## Licence
+
+AGPL-3.0-or-later: [LICENSE](../LICENSE), [NOTICE](../NOTICE) and
+[THIRD-PARTY-NOTICES.txt](../THIRD-PARTY-NOTICES.txt).

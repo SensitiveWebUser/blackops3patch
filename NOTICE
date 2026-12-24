@@ -1,0 +1,31 @@
+blackops3patch
+Copyright (C) 2026 The BlackOps3Patch Authors
+
+This project is licensed under the GNU Affero General Public License, version 3 or (at your
+option) any later version (AGPL-3.0-or-later). The full licence text is in the LICENSE file.
+
+Source
+------
+The complete corresponding source of this project, and of every release, is published at
+https://github.com/SensitiveWebUser/blackops3patch. Anyone who receives a release is entitled to
+it under the licence; ask there if a release is missing.
+
+Origin of the ported parts
+--------------------------
+The behaviour of this project was ported from T7Patch (Scroptss and contributors), which is
+published without a licence. The AGPL-3.0-or-later licence above covers this project's own work
+only. It does not affect the rights of T7Patch's authors in their code, and it grants nothing
+beyond what those authors have themselves permitted.
+
+Third-party components
+----------------------
+THIRD-PARTY-NOTICES.txt lists every third-party package whose code ships in the release files,
+with its licence and the licence and copyright notices it carries. These arrive outside the package
+managers:
+
+- MinHook (blackops3patch.dll): C sources compiled by the minhook crate. BSD 2-Clause; its text is
+  in the notices under minhook.
+- WebView2 loader (the Windows installer): Microsoft's static library, bundled by webview2-com-sys
+  and linked in. The WebView2 SDK's licence; its text is in the notices.
+- C runtime (the Windows files): Microsoft's static C runtime, under the Visual Studio licence terms.
+- Rust standard library (every file): MIT or Apache-2.0.

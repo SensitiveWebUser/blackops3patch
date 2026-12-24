@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 The BlackOps3Patch Authors
+
+use core::fmt::Arguments;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+use blackops3patch::game::sys_error_format::RESOLVER_TELEMETRY;
+use blackops3patch::protections::Telemetry as _;
+use logging::Level;
+
+struct Reached(AtomicU32);
+
+impl logging::Target for Reached {
+    fn emit(&self, _: Level, _: &'static str, _: Arguments<'_>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+    fn try_emit(&self, _: Level, _: &'static str, _: Arguments<'_>) -> bool {
+        self.0.fetch_add(1, Relaxed);
+        true
+    }
+    fn close(&self) {}
+    fn reopen_if_missing(&self) {}
+}
+
+#[test]
+fn resolver_telemetry_counts_but_never_logs() {
+    static REACHED: Reached = Reached(AtomicU32::new(0));
+    logging::install(&REACHED);
+    logging::set_enabled(true);
+    logging::info!("the log works");
+    assert_eq!(REACHED.0.load(Relaxed), 1);
+    assert!(RESOLVER_TELEMETRY.may_log());
+    RESOLVER_TELEMETRY.log(Level::Error, format_args!("dropped"));
+    assert_eq!(REACHED.0.load(Relaxed), 1);
+}

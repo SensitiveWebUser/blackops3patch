@@ -1,0 +1,26 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 The BlackOps3Patch Authors */
+.panel-row {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr);
+  grid-template-areas: "label ctl";
+  align-items: center;
+  column-gap: 10px;
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--line);
+}
+.panel-head + .panel-row { border-top: 0; }
+.panel-row > .field-label { grid-area: label; }
+.row-label { min-width: 0; color: var(--text-2); }
+.row-body { grid-area: ctl; min-width: 0; }
+.row-ctl { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.row-ctl > .ui-input { flex: 1; min-width: 0; }
+.row-ctl > .row-spacer { flex: 1; }
+
+.panel-sub { padding: 0 var(--sp-3) var(--sp-2); }
+.panel-error { margin: 0; font-size: var(--fs-xs); color: var(--danger-text); }
+
+@media (max-width: 480px) {
+  .panel-row { grid-template-columns: minmax(0, 1fr); grid-template-areas: "label" "ctl"; row-gap: var(--sp-1); }
+  .row-ctl { flex-wrap: wrap; }
+}

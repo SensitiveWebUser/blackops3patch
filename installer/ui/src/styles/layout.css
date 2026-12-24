@@ -1,0 +1,62 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 The BlackOps3Patch Authors */
+
+.app { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+.app-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+.tabs-root { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.tabs { flex: none; padding: 6px var(--sp-3) 0; background: var(--surface); }
+.tabs > :not([data-active]) { color: var(--text-2); }
+.tabs > :hover { color: var(--text); }
+
+.tabpanel {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: var(--sp-3);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.tabpanel > * { width: 100%; max-width: 760px; margin-inline: auto; }
+
+.field-counter { font-variant-numeric: tabular-nums; }
+.password-note { margin-top: 6px; }
+
+.error-pane { padding: var(--sp-4); }
+
+.footbar {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px var(--sp-3);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  font-size: var(--fs-hint);
+  color: var(--text-2);
+}
+.foot-status { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--text); white-space: nowrap; }
+.foot-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
+.foot-status[data-tone="ok"] > .foot-dot { background: var(--ok-text); }
+.foot-status[data-tone="warn"] > .foot-dot { background: var(--warn-text); }
+.foot-status[data-tone="danger"] > .foot-dot { background: var(--danger-text); }
+.foot-status[data-tone="checking"] > .foot-dot { background: var(--info-text); }
+.foot-icon { flex: none; color: var(--warn-text); }
+.foot-fix { flex: none; }
+.foot-version { margin-left: auto; flex: none; color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 480px) {
+  .tabs-root > .tabs { padding-left: var(--sp-2); padding-right: var(--sp-2); }
+  .footbar { gap: var(--sp-2); padding-left: var(--sp-2); padding-right: var(--sp-2); }
+  .footbar:has(.foot-fix) > .foot-version { display: none; }
+}
+
+@media (max-height: 480px) {
+  .tabpanel { padding-top: var(--sp-2); padding-bottom: var(--sp-2); }
+}

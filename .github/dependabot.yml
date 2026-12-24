@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+version: 2
+updates:
+  - package-ecosystem: bun
+    directory: /installer/ui
+    target-branch: deps
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    ignore:
+      - dependency-name: "@tauri-apps/*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      mantine:
+        patterns: ["@mantine/*"]
+      tauri:
+        patterns: ["@tauri-apps/*"]
+      react:
+        patterns: ["react", "react-dom", "@types/react*", "babel-plugin-react-compiler"]
+      testing:
+        patterns: ["@testing-library/*", "happy-dom", "@happy-dom/*"]
+      tooling:
+        patterns: ["vite", "@vitejs/*", "@rolldown/*", "@babel/*", "typescript", "@types/bun"]
+
+  - package-ecosystem: bun
+    directory: /website
+    target-branch: deps
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    groups:
+      website:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: deps
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    ignore:
+      - dependency-name: "tauri*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      installer:
+        patterns: ["tauri*", "wry", "tao", "specta*", "tauri-specta"]
+
+  - package-ecosystem: rust-toolchain
+    directory: /
+    target-branch: deps
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: deps
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /docker
+    target-branch: deps
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7

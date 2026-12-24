@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+[package]
+name = "blackops3patch-netauth"
+description = "Peer authentication for online games: size limits, the CPace handshake, session keys and the per-packet MAC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "netauth"
+
+[features]
+test-support = []
+
+[dependencies]
+siphasher = { workspace = true }
+curve25519-dalek = { workspace = true, features = ["zeroize"] }
+sha2 = { workspace = true }
+blake2 = { workspace = true }
+subtle = { workspace = true }
+zeroize = { workspace = true }
+game-data = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

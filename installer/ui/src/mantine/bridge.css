@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 The BlackOps3Patch Authors */
+
+:root,
+html:root[data-mantine-color-scheme] {
+  --mantine-color-body: var(--bg);
+  --mantine-color-text: var(--text);
+  --mantine-color-dimmed: var(--text-3);
+  --mantine-color-placeholder: var(--text-3);
+  --mantine-color-error: var(--danger-text);
+  --mantine-color-default-border: var(--line-strong);
+  --mantine-primary-color-contrast: var(--accent-ink);
+  --mantine-color-default: var(--surface);
+  --mantine-color-default-hover: var(--surface-2);
+  --mantine-primary-color-filled-hover: var(--accent-hi);
+  --mantine-color-default-color: var(--text);
+}
+
+.ui-input[data-variant="default"]:not([data-error]) { --input-bd: var(--line-strong); }
+.ui-input > input[readonly] { --input-bg: var(--surface-2); }
+.ui-secret-box:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.ui-switch-input:not(:checked) + .ui-switch-track { --switch-bg: var(--switch-track); }
+.ui-switch-thumb { --switch-thumb-bg: var(--switch-knob); }
+.ui-switch-input:checked + .ui-switch-track > .ui-switch-thumb { --switch-thumb-bg: var(--accent-ink); }
+
+.ui-button {
+  --button-height-sm: var(--control-h);
+  --button-padding-x-sm: var(--sp-3);
+  --button-height-xs: 24px;
+  --button-padding-x-xs: var(--sp-2);
+}
+.ui-button::before { filter: none; }
+
+.ui-tabs { --tab-border-color: var(--line); --tab-hover-color: transparent; --tab-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+.ui-tab { padding: var(--sp-2) 14px; font-size: var(--fs-md); line-height: var(--lh); }
+.ui-tab[data-active] { font-weight: 600; }
+
+.ui-segments { --sc-label-color: var(--accent-ink); }
+.ui-radio:not(:checked) { border-color: var(--line-strong); }
+
+.ui-alert { overflow: visible; }
+.ui-alert-title { font-size: inherit; font-weight: 600; }
+.ui-alert-message { color: inherit; font-size: inherit; overflow: visible; }
+
+.ui-disclosure { border: 0; }
+.ui-disclosure + .ui-disclosure { margin-top: var(--sp-1); }
+.ui-disclosure-control { padding: 0; font-size: inherit; color: inherit; cursor: pointer; }
+.ui-disclosure-control:hover { background: none; }
+.ui-disclosure-control:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+.ui-disclosure-chevron { width: auto; min-width: 0; margin: 0 var(--sp-1) 0 0; }
+.ui-disclosure-label { padding: 0; }
+.ui-disclosure-content { padding: var(--sp-1) 0 0; }

@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 The BlackOps3Patch Authors
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use netauth_engine::testkit::fixture::{Glue, TestEnv};
+
+use super::dedicated::{self, Record};
+
+pub(super) const DLL_GLUE: Glue = Glue {
+    session_nick: super::story::nick_for_session,
+    retire: super::story::retire,
+    forget_exempt: dedicated::forget_if_peer,
+};
+
+pub(super) fn test_env(local: u64) -> TestEnv {
+    let mut env = TestEnv::new(local);
+    env.glue = DLL_GLUE;
+    env
+}
+
+pub(super) struct GlobalDedicated {
+    _serial: MutexGuard<'static, ()>,
+}
+
+pub(super) fn global_dedicated() -> GlobalDedicated {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    GlobalDedicated {
+        _serial: SERIAL.lock().unwrap_or_else(PoisonError::into_inner),
+    }
+}
+
+impl GlobalDedicated {
+    pub(super) fn arm(&self, text: &[u8], now_ms: u64) -> bool {
+        dedicated::DEDICATED.install(&["connect"], |_| true);
+        dedicated::set_enabled(true);
+        dedicated::on_connect_text(text, |_| false, None, now_ms) == Record::Set
+    }
+
+    pub(super) fn retry(&self, mut attempt: impl FnMut() -> bool) {
+        assert!((0..200).any(|_| attempt()), "the record never stayed armed");
+    }
+}
+
+impl Drop for GlobalDedicated {
+    fn drop(&mut self) {
+        dedicated::set_enabled(false);
+    }
+}

@@ -1,0 +1,1019 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+
+[[protection]]
+id = "STEAM-001"
+title = "Steam vtable swap engine: originals recorded before any swap, never overwritten; no silent unprotected run"
+guards = "Steam filters that are missing or misplaced"
+rust = [
+  "crates/blackops3patch/src/steam/swap.rs#install_swaps",
+  "crates/blackops3patch/src/steam/swap.rs#validate_order",
+  "crates/blackops3patch/src/steam/sys.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/steam/swap.rs#install_records_then_swaps_in_order",
+  "crates/blackops3patch/src/steam/swap.rs#originals_are_never_overwritten",
+  "crates/blackops3patch/src/steam/swap.rs#a_protect_failure_does_not_stop_the_other_swaps",
+  "crates/blackops3patch/src/steam/swap.rs#null_interface_stops_install_before_any_write",
+  "crates/blackops3patch/src/steam/swap.rs#the_real_swap_order_matches_the_replacements",
+]
+activity = "startup"
+
+[[protection]]
+id = "STEAM-002"
+title = "ReadP2PPacket drops join-request and cbuf packets, and lobby messages from non-friends under friends-only"
+guards = "Raw P2P packets of refused kinds, read through Steam"
+rust = [
+  "crates/blackops3patch/src/net/p2p.rs#classify_and_report_p2p",
+  "crates/blackops3patch/src/steam/sys.rs#read_p2p_packet",
+]
+tests = [
+  "crates/blackops3patch/src/net/p2p.rs#p2p_record_rows",
+  "crates/blackops3patch/src/net/p2p.rs#friends_are_consulted_only_for_lobby_messages_with_friends_only",
+  "crates/blackops3patch/src/net/p2p.rs#never_panics",
+  "crates/blackops3patch/src/net/p2p.rs#p2p_reports_activity",
+  "crates/blackops3patch/src/attacks/net.rs#net_011_p2p_command_and_join_records_are_dropped",
+  "crates/blackops3patch/src/attacks/net.rs#net_012_lobby_message_from_a_stranger_is_dropped",
+]
+activity = "summary"
+
+[[protection]]
+id = "STEAM-003"
+title = "Friends set behind friends-only: refreshed at most every 30 s, swapped in whole"
+guards = "An out-of-date friends list"
+rust = [
+  "crates/blackops3patch/src/steam/friends.rs#is_friend",
+  "crates/blackops3patch/src/steam/friends.rs#contains",
+  "crates/blackops3patch/src/steam/sys.rs#is_friend",
+]
+tests = [
+  "crates/blackops3patch/src/steam/friends.rs#refresh_schedule_ui_gate_and_null_interface",
+  "crates/blackops3patch/src/steam/friends.rs#first_call_outside_the_ui_rejects_everyone",
+  "crates/blackops3patch/src/steam/friends.rs#negative_count_is_an_empty_successful_refresh",
+  "crates/blackops3patch/src/steam/friends.rs#next_refresh_is_scheduled_from_the_tick_after_steam_returns",
+]
+activity = "none"
+activity_reason = "a friends-list lookup with no verdict of its own; the friends-only gates that ask it count the answer"
+
+[[protection]]
+id = "STEAM-004"
+title = "Lobby chat: only lobby members, line terminated and sanitised in place"
+guards = "Lobby chat from outsiders, or with hostile text"
+rust = [
+  "crates/blackops3patch/src/steam/chat.rs#filter_chat_entry",
+  "crates/blackops3patch/src/steam/chat.rs#sender_in_lobby",
+  "crates/blackops3patch/src/steam/chat.rs#sanitize_chat",
+  "crates/blackops3patch/src/steam/replace.rs#client_xuid",
+  "crates/blackops3patch/src/steam/sys.rs#get_lobby_chat_entry",
+]
+tests = [
+  "crates/blackops3patch/src/steam/chat.rs#sanitize_chat_vectors",
+  "crates/blackops3patch/src/steam/chat.rs#unterminated_full_buffer_drops_the_last_byte",
+  "crates/blackops3patch/src/steam/chat.rs#result_larger_than_cub_is_bounded_by_cub",
+  "crates/blackops3patch/src/steam/chat.rs#cub_beyond_the_slice_is_clamped_to_the_slice",
+  "crates/blackops3patch/src/steam/chat.rs#only_the_bytes_steam_wrote_are_borrowed",
+  "crates/blackops3patch/src/steam/chat.rs#sanitiser_stays_in_bounds",
+  "crates/blackops3patch/src/steam/chat.rs#sanitiser_borrows_only_written_bytes",
+  "crates/blackops3patch/src/steam/chat.rs#sender_not_in_lobby_returns_zero_and_leaves_the_buffer",
+  "crates/blackops3patch/src/steam/chat.rs#sender_in_lobby_is_sanitised_and_keeps_result",
+  "crates/blackops3patch/src/steam/chat.rs#controlling_session_selects_the_game_lobby_else_private",
+  "crates/blackops3patch/src/steam/chat.rs#null_session_counts_as_not_found",
+  "crates/blackops3patch/src/steam/chat.rs#a_client_past_slot_17_is_not_seen",
+  "crates/blackops3patch/src/steam/replace.rs#client_xuid_follows_the_layout",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_004_chat_from_outside_the_lobby_is_dropped",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_004_lying_chat_lengths_stay_in_the_buffer",
+]
+activity = "each"
+
+[[protection]]
+id = "STEAM-005"
+title = "Every Steam lobby the game creates is friends-only"
+guards = "Lobbies open to the public"
+rust = [
+  "crates/blackops3patch/src/steam/replace.rs#create_lobby_type",
+  "crates/blackops3patch/src/steam/sys.rs#create_lobby",
+]
+tests = ["crates/blackops3patch/src/steam/replace.rs#create_lobby_is_always_friends_only"]
+activity = "each"
+
+[[protection]]
+id = "STEAM-006"
+title = "CRT fast-fail turned into a fault the crash path logs (IsProcessorFeaturePresent IAT hook)"
+guards = "Bad input ending the game without a crash record"
+rust = [
+  "crates/blackops3patch/src/steam/iat.rs#must_fault",
+  "crates/blackops3patch/src/steam/iat.rs#detour_iat_ptr",
+  "crates/blackops3patch/src/steam/sys.rs#is_processor_feature_present",
+  "crates/blackops3patch/src/steam/sys.rs#install_iat",
+  "crates/pe/src/lib.rs#iat_slot",
+]
+tests = [
+  "crates/blackops3patch/src/steam/iat.rs#only_fastfail_faults",
+  "crates/blackops3patch/src/steam/iat.rs#detour_swaps_and_returns_the_previous_value",
+  "crates/blackops3patch/src/steam/iat.rs#detour_refuses_null_missing_and_unprotectable_slots",
+  "crates/blackops3patch/src/lifecycle/tests.rs#protection_install_without_exception_hook_skips_iat_and_warns",
+  "crates/blackops3patch/src/lifecycle/tests.rs#protection_install_with_exception_hook_installs_iat",
+  "crates/blackops3patch/src/mem.rs#raise_av_decision_aborts_when_no_handler",
+  "crates/pe/src/tests.rs#iat_slot_is_the_first_matching_name_in_any_dll",
+  "crates/pe/src/tests.rs#iat_slot_skips_a_descriptor_without_an_int",
+]
+activity = "startup"
+
+[[protection]]
+id = "STEAM-007"
+title = "SEH_ReplaceDirectiveInStringWithBinding: over-long strings refused, broken ^ escapes and [{ bindings neutralised"
+guards = "Broken, missing or over-long on-screen text"
+rust = [
+  "crates/blackops3patch/src/game/misc_hooks/strings.rs#replace_directive_changed",
+  "crates/blackops3patch/src/game/misc_hooks/strings.rs#escape_pass",
+  "crates/blackops3patch/src/game/misc_hooks/strings.rs#replace_directive_text",
+  "crates/blackops3patch/src/game/misc_hooks/sys.rs#hk_replace_directive",
+]
+tests = [
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#replace_directive_vectors",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#replace_directive_length_limit",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#replace_directive_stops_at_an_embedded_nul_like_strlen",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#the_reader_model_fails_on_known_bad_text",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#a_mispaired_caret_does_not_hide_a_broken_button",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#well_formed_escapes_are_untouched",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#whole_escapes_are_never_changed",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#an_expanded_binding_that_breaks_a_button_is_neutralised",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#no_text_breaks_the_games_readers",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#brace_pass_matches_the_reference",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#worst_case_inputs_match_the_reference",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_007_over_long_and_deeply_nested_strings",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_007_any_string_is_bounded",
+]
+activity = "summary"
+
+[[protection]]
+id = "STEAM-008"
+title = "UI_DoModelStringReplacement: truncating copy, unterminated $( and broken ^ escapes neutralised"
+guards = "Broken, missing or over-long menu model text"
+rust = [
+  "crates/blackops3patch/src/game/misc_hooks/strings.rs#model_string_replacement",
+  "crates/blackops3patch/src/game/misc_hooks/strings.rs#copy_truncated",
+  "crates/blackops3patch/src/game/misc_hooks/strings.rs#model_string_text",
+  "crates/blackops3patch/src/game/misc_hooks/sys.rs#hk_do_model_string",
+]
+tests = [
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#model_string_vectors",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#model_string_truncates_long_sources_to_4095",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#copy_truncated_matches_strncpy_s_truncate",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#copy_truncated_writes_into_uninitialised_buffers",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#an_expanded_model_value_cannot_carry_a_broken_button",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#text_without_a_model_string_is_still_checked_before_it_is_drawn",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#no_text_breaks_the_games_readers",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#model_string_matches_the_reference",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_008_over_long_and_unterminated_model_strings",
+]
+activity = "summary"
+
+[[protection]]
+id = "STEAM-009"
+title = "UI model path lookups refuse null paths and path keys of 64 bytes or more"
+guards = "Over-long menu model paths"
+rust = [
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#model_path_allowed",
+  "crates/blackops3patch/src/game/misc_hooks/sys.rs#model_path",
+]
+tests = [
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#model_path_vectors",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_009_010_over_long_model_paths_are_refused",
+]
+activity = "summary"
+
+[[protection]]
+id = "STEAM-010"
+title = "UI_Model_AllocateNode refuses null or over-long paths and an empty or out-of-range node free list"
+guards = "Reads past the menu node pool"
+rust = [
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#allocate_node_verdict",
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#model_pool_exhausted",
+  "crates/blackops3patch/src/game/misc_hooks/sys.rs#hk_allocate_node",
+]
+tests = [
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#allocate_node_vectors",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#model_pool_exhausted_at_zero_and_past_the_pool",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_009_010_over_long_model_paths_are_refused",
+]
+activity = "summary"
+
+[[protection]]
+id = "STEAM-011"
+title = "Character-index crash guard"
+guards = "Character index outside its table"
+rust = [
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#character_index",
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#character_index_slot",
+  "crates/blackops3patch/src/game/misc_hooks/sys.rs#hk_character_index",
+]
+tests = [
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#character_index_slot_vectors",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#character_index_decisions",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#character_index_slot_unreadable_after_the_probe_is_rejected",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_011_hostile_character_indices_get_the_hooks_refusal",
+]
+activity = "summary"
+
+[[protection]]
+id = "STEAM-012"
+title = "qmemcpy refuses a negative or over-int size"
+guards = "A negative or huge size reaching a memory copy"
+rust = [
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#qmemcpy_rejects",
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#qmemcpy_action",
+  "crates/blackops3patch/src/game/misc_hooks/sys.rs#hk_qmemcpy",
+]
+tests = [
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#qmemcpy_rejects_sizes_outside_an_int",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#qmemcpy_action_faults_only_on_a_null_destination",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#qmemcpy_refusal_zeroes_only_the_first_destination_byte",
+]
+activity = "summary"
+
+[[protection]]
+id = "STEAM-013"
+title = "Workshop auto-subscribe only with autoinstallmods on"
+guards = "A server subscribing you to Workshop items"
+rust = [
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#subscribe_ugc_allowed",
+  "crates/blackops3patch/src/game/misc_hooks/sys.rs#hk_subscribe_ugc",
+]
+tests = ["crates/blackops3patch/src/game/misc_hooks/tests.rs#subscribe_ugc_follows_the_auto_install_flag"]
+activity = "each"
+
+[[protection]]
+id = "STEAM-014"
+title = "ExecLuaCMD neutralised"
+guards = "A server running Lua commands on your PC"
+rust = ["crates/blackops3patch/src/game/misc_hooks/mod.rs#hk_exec_lua_cmd"]
+tests = ["crates/blackops3patch/src/game/misc_hooks/tests.rs#browser_and_lua_command_neutralisers_never_reach_the_game"]
+activity = "each"
+
+[[protection]]
+id = "STEAM-015"
+title = "UI_BrowserOpen neutralised"
+guards = "A server opening your browser"
+rust = ["crates/blackops3patch/src/game/misc_hooks/mod.rs#hk_browser_open"]
+tests = ["crates/blackops3patch/src/game/misc_hooks/tests.rs#browser_and_lua_command_neutralisers_never_reach_the_game"]
+activity = "each"
+
+[[protection]]
+id = "STEAM-016"
+title = "Live_SystemInfo version text: null/short buffer refused, truncating copy"
+guards = "Version text that overflows its buffer"
+rust = [
+  "crates/blackops3patch/src/game/misc_hooks/mod.rs#system_info_copy",
+  "crates/blackops3patch/src/game/misc_hooks/sys.rs#hk_system_info",
+]
+tests = [
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#system_info_copy_vectors",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#copy_truncated_writes_into_uninitialised_buffers",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_016_short_version_buffers_are_never_overrun",
+]
+activity = "summary"
+
+[[protection]]
+id = "STEAM-018"
+title = "Host message-command text bounded to its destination buffer"
+guards = "Host message text that overflows its buffer"
+rust = [
+  "crates/blackops3patch/src/game/server_command_text.rs#servercmd_text_bound",
+  "crates/blackops3patch/src/game/server_command_text.rs#needs_truncation",
+  "crates/blackops3patch/src/game/server_command_text.rs#hk_localize_message_formatter",
+  "crates/blackops3patch/src/protections/mod.rs#sanitized",
+]
+tests = [
+  "crates/blackops3patch/src/game/server_command_text.rs#worst_case_expansion_fits_scratch_and_is_bounded_to_dest",
+  "crates/blackops3patch/src/game/server_command_text.rs#needs_truncation_agrees_with_the_bound",
+  "crates/blackops3patch/src/game/server_command_text.rs#truncates_to_destination_size_minus_one_nul_terminated",
+  "crates/blackops3patch/src/game/server_command_text.rs#text_with_no_tokens_is_unchanged",
+  "crates/blackops3patch/src/game/server_command_text.rs#exact_fit_is_not_truncated",
+  "crates/blackops3patch/src/game/server_command_text.rs#empty_destination_is_a_no_op",
+  "crates/blackops3patch/src/game/server_command_text.rs#the_switch_stays_locked_to_enforce",
+  "crates/blackops3patch/src/protections/tests.rs#sanitize_enforce_applies_and_logs_sanitized",
+  "crates/blackops3patch/src/protections/tests.rs#sanitize_observe_does_not_apply_and_logs_would_sanitize",
+  "crates/blackops3patch/src/protections/tests.rs#sanitize_unaltered_output_applies_without_counting",
+  "crates/blackops3patch/src/protections/tests.rs#sanitize_off_applies_no_bound_and_reports_nothing",
+  "crates/blackops3patch/src/protections/tests.rs#sanitize_locked_switch_always_applies",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_018_any_expansion_is_bounded_to_the_destination",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-019"
+title = "Observe the host's LUI-notify command for an argument count the game never sends"
+guards = "Host menu events with an impossible argument count"
+rust = [
+  "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#inspect",
+  "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#arg_count_ok",
+  "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#shape_class",
+  "crates/blackops3patch/src/protections/sites.rs#lui_notify",
+  "crates/blackops3patch/src/game/lui_notify.rs#hk_cg_parse_lui_notify",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#steam_019_passes_what_the_game_sends",
+  "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#steam_019_passes_a_truncated_legitimate_shape",
+  "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#steam_019_passes_spaced_and_empty_string_arguments",
+  "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#steam_019_flags_a_shape_the_sender_cannot_build",
+  "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#steam_019_ignores_the_rate_verdict",
+  "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#steam_019_class_names_are_fixed",
+  "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#steam_019_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#steam_019_inspect_never_panics",
+  "crates/blackops3patch/src/protections/sites.rs#lui_notify_observes_without_blocking",
+  "crates/blackops3patch/src/protections/sites.rs#lui_notify_chains_the_shape_before_the_rate",
+  "crates/blackops3patch/src/hooks/mod.rs#a_shared_gate_skips_only_when_every_switch_is_off",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-020"
+title = "Refuse video_start from a remote client and a cinematic URL from any caller that did not ask to stream"
+guards = "Videos and cinematics started from a network address"
+rust = [
+  "crates/blackops3patch/src/protections/steam/remote_video_url.rs#inspect",
+  "crates/blackops3patch/src/protections/steam/remote_video_url.rs#is_remote_url",
+  "crates/blackops3patch/src/protections/steam/remote_video_url.rs#is_video_start",
+  "crates/blackops3patch/src/protections/sites.rs#remote_video",
+  "crates/blackops3patch/src/game/cinematic.rs#hk_client_command",
+  "crates/blackops3patch/src/game/cinematic.rs#hk_cinematic_start_playback",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/remote_video_url.rs#is_remote_url_table",
+  "crates/blackops3patch/src/protections/steam/remote_video_url.rs#is_video_start_matches_both_commands_in_any_case",
+  "crates/blackops3patch/src/protections/steam/remote_video_url.rs#steam_020_refuses_video_start_from_a_remote_client_only",
+  "crates/blackops3patch/src/protections/steam/remote_video_url.rs#steam_020_refuses_a_url_unless_the_caller_streams",
+  "crates/blackops3patch/src/protections/steam/remote_video_url.rs#class_names_are_fixed",
+  "crates/blackops3patch/src/protections/steam/remote_video_url.rs#steam_020_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/remote_video_url.rs#steam_020_inspect_never_panics",
+  "crates/blackops3patch/src/protections/sites.rs#remote_video_blocks_a_remote_video_start_and_a_url",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_020_remote_video_requests_are_refused",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "each"
+
+[[protection]]
+id = "STEAM-021"
+title = "Skip a demo XAnim append past the list's 2048 records"
+guards = "The demo recorder's animation list overflowing"
+rust = [
+  "crates/blackops3patch/src/protections/steam/demo_xanim_cap.rs#xanim_add_fits",
+  "crates/blackops3patch/src/protections/steam/demo_xanim_cap.rs#inspect",
+  "crates/blackops3patch/src/protections/steam/demo_xanim_cap.rs#DEMO_MAX_XANIMS",
+  "crates/blackops3patch/src/game/demo_xanim.rs#demo_xanim_filter",
+  "crates/blackops3patch/src/game/demo_xanim.rs#hk_demo_add_xanim",
+  "crates/blackops3patch/src/protections/mod.rs#sanitized",
+  "crates/blackops3patch/src/hooks/mod.rs#game_ptr",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/demo_xanim_cap.rs#cap_minus_one_adds",
+  "crates/blackops3patch/src/protections/steam/demo_xanim_cap.rs#cap_skips",
+  "crates/blackops3patch/src/protections/steam/demo_xanim_cap.rs#a_negative_count_skips",
+  "crates/blackops3patch/src/protections/steam/demo_xanim_cap.rs#class_name_is_demo_xanim_list_full",
+  "crates/blackops3patch/src/protections/steam/demo_xanim_cap.rs#steam_021_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/demo_xanim_cap.rs#steam_021_inspect_never_panics",
+  "crates/blackops3patch/src/game/demo_xanim.rs#below_the_cap_the_original_adds",
+  "crates/blackops3patch/src/game/demo_xanim.rs#at_the_cap_the_add_is_skipped",
+  "crates/blackops3patch/src/game/demo_xanim.rs#off_and_observe_call_the_original_at_the_cap",
+  "crates/blackops3patch/src/game/demo_xanim.rs#an_unreadable_count_calls_the_original",
+  "crates/blackops3patch/src/game/demo_xanim.rs#the_registered_switch_skips_at_the_cap",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_021_xanim_appends_past_the_list_are_skipped",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-030"
+title = "Server-supplied error text never reaches Sys_Error's format parameter"
+guards = "Server error text used as a format string"
+rust = [
+  "crates/blackops3patch/src/game/sys_error_format.rs#is_global_error_message",
+  "crates/blackops3patch/src/game/sys_error_format.rs#reissue_as_literal",
+  "crates/blackops3patch/src/game/sys_error_format.rs#sys_error_route",
+  "crates/blackops3patch/src/game/sys_error_format.rs#hk_sys_error",
+  "crates/blackops3patch/src/game/sys_error_format.rs#sys_error_resolve",
+  "crates/blackops3patch/src/game/sys_error_format.rs#RESOLVER_TELEMETRY",
+  "crates/blackops3patch/src/protections/mod.rs#sanitized",
+  "crates/blackops3patch/src/hooks/mod.rs#game_ptr",
+]
+tests = [
+  "crates/blackops3patch/src/game/sys_error_format.rs#is_global_error_message_table",
+  "crates/blackops3patch/src/game/sys_error_format.rs#reissue_moves_the_text_to_the_first_argument",
+  "crates/blackops3patch/src/game/sys_error_format.rs#the_global_as_format_is_reissued_under_enforce",
+  "crates/blackops3patch/src/game/sys_error_format.rs#the_off_thread_re_raise_is_reissued_too",
+  "xtask/src/locate/real_image.rs#sys_error_format_buffers_are_the_games",
+  "crates/blackops3patch/src/game/sys_error_format.rs#any_other_format_is_forwarded_unchanged",
+  "crates/blackops3patch/src/game/sys_error_format.rs#an_unresolved_global_forwards_unchanged",
+  "crates/blackops3patch/src/game/sys_error_format.rs#off_and_observe_forward_unchanged",
+  "crates/blackops3patch/src/game/sys_error_format.rs#evidence_is_given_only_for_the_global",
+  "crates/blackops3patch/src/game/sys_error_format.rs#literal_format_is_one_string_conversion",
+  "crates/blackops3patch/tests/resolver_telemetry.rs#resolver_telemetry_counts_but_never_logs",
+  "crates/blackops3patch/src/game/sys_error_format.rs#class_name_is_error_text_as_format",
+  "crates/blackops3patch/src/game/sys_error_format.rs#steam_030_switch_matches_id",
+  "crates/blackops3patch/src/game/sys_error_format.rs#the_registered_switch_reissues_the_global",
+  "crates/blackops3patch/src/game/sys_error_format.rs#steam_030_route_never_panics",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_030_server_error_text_never_becomes_the_format",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-024"
+title = "Replace the Havok Visual Debugger serve routine with a no-op so the host never opens TCP 25001"
+guards = "The game's debug server, reachable from the network"
+rust = [
+  "crates/blackops3patch/src/game/havok.rs#HAVOK_VDB_SERVE",
+  "crates/blackops3patch/src/game/havok.rs#hk_havok_vdb_serve",
+  "crates/blackops3patch/src/game/havok.rs#report_serve",
+]
+tests = [
+  "crates/blackops3patch/src/game/havok.rs#havok_vdb_switch_matches_id",
+  "crates/blackops3patch/src/game/havok.rs#havok_reports_activity",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "each"
+
+[[protection]]
+id = "STEAM-025"
+title = "Refuse a paragon icon id outside the icon table before either icon wrapper reads through the lookup's result"
+guards = "Player icon IDs outside their table"
+rust = [
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#icon_id_in_table",
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#record_index",
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#inspect",
+  "crates/blackops3patch/src/protections/sites.rs#paragon_icon",
+  "crates/blackops3patch/src/game/paragon_icon.rs#paragon_icon_input",
+  "crates/blackops3patch/src/game/paragon_icon.rs#hk_paragon_icon_get_image",
+  "crates/blackops3patch/src/game/paragon_icon.rs#hk_paragon_icon_get_name",
+  "crates/blackops3patch/src/hooks/mod.rs#game_fn",
+  "crates/blackops3patch/src/hooks/mod.rs#game_ptr",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#id_boundary_table",
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#steam_025_refuses_an_id_outside_the_table_whatever_the_lookup_said",
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#steam_025_passes_a_found_record",
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#steam_025_refuses_a_null_lookup_and_the_one_past_the_end",
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#record_index_maps_the_lookup_result",
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#class_names_are_fixed",
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#steam_025_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#steam_025_inspect_never_panics",
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#steam_025_passes_only_an_in_range_id_with_its_record",
+  "crates/blackops3patch/src/protections/steam/paragon_icon_index.rs#record_index_never_panics",
+  "crates/blackops3patch/src/game/paragon_icon.rs#an_out_of_range_id_never_reaches_the_lookup",
+  "crates/blackops3patch/src/game/paragon_icon.rs#an_in_range_id_reports_the_record_the_lookup_found",
+  "crates/blackops3patch/src/game/paragon_icon.rs#an_unresolved_table_accepts_no_record",
+  "crates/blackops3patch/src/protections/sites.rs#paragon_icon_blocks_an_id_or_record_outside_the_table",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_025_paragon_ids_outside_the_table_are_refused",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-027"
+title = "Ask the player before a game script loads a native library they have not approved"
+guards = "Mods and maps loading a DLL without asking"
+rust = [
+  "crates/blackops3patch/src/protections/steam/native_load.rs#decide",
+  "crates/blackops3patch/src/protections/steam/native_load.rs#inspect",
+  "crates/blackops3patch/src/protections/sites.rs#native_load",
+  "crates/blackops3patch/src/protections/steam/native_load.rs#unidentified",
+  "crates/blackops3patch/src/lua/consent/mod.rs#screen",
+  "crates/blackops3patch/src/lua/consent/mod.rs#screen_require",
+  "crates/blackops3patch/src/lua/consent/candidates.rs#rewrite_cpath",
+  "crates/blackops3patch/src/lua/consent/mod.rs#library_paths",
+  "crates/blackops3patch/src/lua/consent/candidates.rs#require_candidates",
+  "crates/blackops3patch/src/lua/consent/prompt.rs#ask",
+  "crates/blackops3patch/src/lua/consent/prompt.rs#prompt_text",
+  "crates/blackops3patch/src/lua/consent/mod.rs#reload_tick",
+  "crates/blackops3patch/src/lua/consent/mod.rs#save_answer",
+  "crates/blackops3patch/src/lua/consent/mod.rs#reloaded",
+  "crates/blackops3patch/src/lua/loadlib.rs#hk_hks_package_loadlib",
+  "crates/blackops3patch/src/lua/loadlib.rs#hk_hks_require_c_loader",
+  "crates/contracts/src/mods_answers.rs#parse",
+  "crates/contracts/src/mods_answers/io.rs#hash_capped",
+  "crates/contracts/src/mods_answers/io.rs#read_file",
+  "crates/contracts/src/mods_answers/io.rs#write_file",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/native_load.rs#decide_table",
+  "crates/blackops3patch/src/protections/steam/native_load.rs#the_gate_blocks_exactly_what_enforce_refuses",
+  "crates/blackops3patch/src/protections/steam/native_load.rs#inspect_flags_unanswered_and_denied_only",
+  "crates/blackops3patch/src/protections/steam/native_load.rs#class_names_are_fixed",
+  "crates/blackops3patch/src/protections/steam/native_load.rs#steam_027_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/native_load.rs#observe_logs_would_block_with_the_class_only",
+  "crates/blackops3patch/src/protections/steam/native_load.rs#an_unidentified_candidate_is_refused_and_logged_with_its_class",
+  "crates/blackops3patch/src/protections/sites.rs#native_load_observes_without_blocking",
+  "crates/blackops3patch/src/lua/consent/tests.rs#require_candidates_follow_the_game_s_expansion",
+  "crates/blackops3patch/src/lua/consent/tests.rs#require_candidates_never_panic_and_always_end",
+  "crates/blackops3patch/src/lua/consent/tests.rs#library_paths_table",
+  "crates/blackops3patch/src/lua/consent/tests.rs#prompt_text_names_the_file_and_content_but_no_path_or_hash",
+  "crates/blackops3patch/src/lua/consent/tests.rs#prompt_text_escapes_and_bounds_what_a_script_chose",
+  "crates/blackops3patch/src/lua/consent/tests.rs#off_locates_nothing_and_asks_nothing",
+  "crates/blackops3patch/src/lua/consent/tests.rs#observe_only_reports_and_touches_no_file",
+  "crates/blackops3patch/src/lua/consent/tests.rs#enforce_asks_once_then_loads_the_hashed_file_by_its_own_path",
+  "crates/blackops3patch/src/lua/consent/tests.rs#an_allowed_file_that_cannot_be_named_is_refused",
+  "crates/blackops3patch/src/lua/consent/tests.rs#enforce_no_refuses_and_a_remembered_no_refuses_without_asking",
+  "crates/blackops3patch/src/lua/consent/tests.rs#a_timeout_refuses_and_repeats_are_refused_without_asking",
+  "crates/blackops3patch/src/lua/consent/tests.rs#an_unidentified_loadlib_is_asked_once_per_session",
+  "crates/blackops3patch/src/lua/consent/tests.rs#require_skips_missing_and_unopenable_candidates_without_asking",
+  "crates/blackops3patch/src/lua/consent/tests.rs#require_refuses_an_unpinnable_candidate_unasked",
+  "crates/blackops3patch/src/lua/consent/tests.rs#require_still_asks_about_an_identified_candidate",
+  "crates/blackops3patch/src/lua/consent/tests.rs#rewrite_cpath_makes_the_loader_try_exactly_the_given_files",
+  "crates/blackops3patch/src/lua/consent/tests.rs#rewrite_cpath_refuses_what_it_cannot_express",
+  "crates/blackops3patch/src/lua/consent/tests.rs#session_answers_keep_set_replace_and_bound",
+  "crates/blackops3patch/src/lua/consent/tests.rs#screen_require_off_and_observe_pass_through",
+  "crates/blackops3patch/src/lua/consent/tests.rs#screen_require_rewrites_to_the_allowed_files",
+  "crates/blackops3patch/src/lua/consent/tests.rs#screen_require_refuses_when_any_candidate_is_refused",
+  "crates/blackops3patch/src/lua/consent/tests.rs#screen_require_with_nothing_found_returns_nothing_loaded",
+  "crates/blackops3patch/src/lua/consent/tests.rs#screen_require_skips_an_unpinnable_candidate_unasked",
+  "crates/blackops3patch/src/lua/consent/tests.rs#an_unopenable_require_candidate_is_never_loaded_but_package_loadlib_still_asks",
+  "crates/blackops3patch/src/lua/consent/tests.rs#a_session_yes_never_approves_a_hashed_file",
+  "crates/blackops3patch/src/lua/consent/tests.rs#a_session_no_still_refuses_a_hashed_file",
+  "crates/blackops3patch/src/lua/consent/tests.rs#a_load_that_never_got_a_box_is_asked_after_the_other_box_closes",
+  "crates/blackops3patch/src/lua/consent/tests.rs#not_asked_entries_are_replaced_by_answers_and_cleared_on_close",
+  "crates/blackops3patch/src/lua/consent/tests.rs#narrow_flags_avoid_what_a_utf8_code_page_rejects",
+  "crates/blackops3patch/src/lua/consent/tests.rs#round_trips_only_when_the_text_comes_back_the_same",
+  "crates/blackops3patch/src/lua/consent/tests.rs#the_answer_follows_the_content_not_the_name",
+  "crates/blackops3patch/src/lua/consent/tests.rs#one_prompt_returns_the_box_s_answer_and_frees_the_slot",
+  "crates/blackops3patch/src/lua/consent/tests.rs#one_prompt_uses_an_answer_found_on_recheck_without_a_box",
+  "crates/blackops3patch/src/lua/consent/tests.rs#a_timeout_is_no_answer_and_the_next_load_waits_then_rechecks",
+  "crates/blackops3patch/src/lua/consent/tests.rs#a_load_waiting_on_a_box_gives_up_as_not_asked_and_the_close_comes_after",
+  "crates/blackops3patch/src/lua/consent/tests.rs#only_one_box_is_up_at_a_time",
+  "crates/blackops3patch/src/lua/consent/tests.rs#reload_tick_loads_on_change_and_retries_an_unreadable_file",
+  "crates/blackops3patch/src/lua/consent/tests.rs#an_answer_joins_the_file_s_and_never_overwrites_a_file_it_could_not_read",
+  "crates/blackops3patch/src/lua/consent/tests.rs#an_unsaved_answer_outlives_a_reload_and_is_saved_with_the_next",
+  "crates/blackops3patch/src/lua/consent/tests.rs#clearing_answers_in_the_file_also_drops_the_unsaved_ones",
+  "crates/blackops3patch/src/lua/consent/tests.rs#a_newer_deny_in_the_file_replaces_an_unsaved_yes",
+  "crates/blackops3patch/src/lua/consent/tests.rs#an_unsaved_no_outlasts_an_allow_in_the_file",
+  "crates/blackops3patch/src/lua/consent/tests.rs#an_answers_file_past_the_read_cap_is_never_rewritten",
+  "crates/blackops3patch/src/lua/consent/tests.rs#an_answers_file_past_the_read_cap_answers_nothing",
+  "crates/blackops3patch/src/config_watch.rs#mod_answers_and_password_are_checked_every_tick",
+  "crates/contracts/src/mods_answers.rs#parse_reads_both_answers_with_names_and_skips_comments_and_blanks",
+  "crates/contracts/src/mods_answers.rs#lf_and_crlf_read_the_same",
+  "crates/contracts/src/mods_answers.rs#a_byte_order_mark_does_not_hide_the_first_answer",
+  "crates/contracts/src/mods_answers.rs#bad_lines_are_counted_and_skipped",
+  "crates/contracts/src/mods_answers.rs#the_last_line_for_a_hash_wins",
+  "crates/contracts/src/mods_answers.rs#render_round_trips",
+  "crates/contracts/src/mods_answers.rs#set_keeps_a_name_on_one_line_and_bounded",
+  "crates/contracts/src/mods_answers/io.rs#hash_capped_streams_and_stops_past_the_cap",
+  "crates/contracts/src/mods_answers/io.rs#a_file_past_the_read_cap_is_an_error",
+  "crates/contracts/src/mods_answers/io.rs#write_file_then_read_file_round_trips_and_leaves_no_temp_file",
+  "crates/contracts/src/sha256.rs#streamed_equals_one_shot_for_every_split",
+  "installer/core/src/mods.rs#clear_one_forgets_only_that_answer",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/lua/consent/tests.rs#waiting_behind_a_box_and_for_one_s_own_share_one_deadline",
+  "crates/blackops3patch/src/lua/consent/tests.rs#no_time_left_is_not_asked_without_a_box",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "each"
+
+[[protection]]
+id = "STEAM-031"
+title = "Refuse an over-long module name or path template before require writes it into a fixed stack buffer"
+guards = "Over-long script module names and paths"
+rust = [
+  "crates/blackops3patch/src/protections/steam/require_path.rs#fits_require_buffer",
+  "crates/blackops3patch/src/protections/steam/require_path.rs#inspect",
+  "crates/blackops3patch/src/protections/sites.rs#require_path",
+  "crates/blackops3patch/src/lua/require_loaders.rs#copied_len",
+  "crates/blackops3patch/src/lua/require_loaders.rs#longest_candidate",
+  "crates/blackops3patch/src/lua/require_loaders.rs#candidate_len_at",
+  "crates/blackops3patch/src/lua/require_loaders.rs#name_refused",
+  "crates/blackops3patch/src/lua/require_loaders.rs#candidate_refused",
+  "crates/blackops3patch/src/lua/require_loaders.rs#require_c_loader_plan",
+  "crates/blackops3patch/src/lua/require_loaders.rs#bound_rewrite",
+  "crates/blackops3patch/src/lua/require_loaders.rs#hk_hks_package_lua_loader",
+  "crates/blackops3patch/src/lua/require_loaders.rs#hk_hks_package_c_loader",
+  "crates/blackops3patch/src/lua/require_loaders.rs#hk_hks_package_c_root_loader",
+  "crates/blackops3patch/src/lua/require_loaders.rs#hk_hks_expand_path_template",
+  "crates/blackops3patch/src/lua/loadlib.rs#hk_hks_require_c_loader",
+  "crates/blackops3patch/src/lua/consent/candidates.rs#require_candidates_at",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/require_path.rs#length_boundary_table",
+  "crates/blackops3patch/src/protections/steam/require_path.rs#class_name_is_fixed",
+  "crates/blackops3patch/src/protections/steam/require_path.rs#steam_031_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/require_path.rs#steam_031_flags_exactly_what_does_not_fit",
+  "crates/blackops3patch/src/protections/sites.rs#require_path_blocks_what_does_not_fit",
+  "crates/blackops3patch/src/lua/require_loaders.rs#name_copy_boundary_table",
+  "crates/blackops3patch/src/lua/require_loaders.rs#copied_len_table",
+  "crates/blackops3patch/src/lua/require_loaders.rs#candidate_boundary_table",
+  "crates/blackops3patch/src/lua/require_loaders.rs#candidate_len_at_follows_the_walk",
+  "crates/blackops3patch/src/lua/require_loaders.rs#a_later_overlong_template_refuses_the_whole_call",
+  "crates/blackops3patch/src/lua/require_loaders.rs#steam_027_off_still_bounds_and_otherwise_calls_the_original",
+  "crates/blackops3patch/src/lua/require_loaders.rs#an_empty_root_is_bounded_by_the_templates_alone",
+  "crates/blackops3patch/src/lua/require_loaders.rs#a_rewritten_cpath_is_bounded",
+  "crates/blackops3patch/src/lua/require_loaders.rs#helpers_never_panic_on_any_bytes",
+  "crates/blackops3patch/src/lua/require_loaders.rs#failure_values_are_the_routines_own",
+  "crates/blackops3patch/src/lua/consent/tests.rs#require_candidates_follow_the_game_s_expansion",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_031_require_names_past_the_stack_buffer_are_refused",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-032"
+title = "The game server's Steam P2P pump drains a packet too large for its buffer instead of spinning on it"
+guards = "Oversized P2P packets that freeze a host"
+rust = [
+  "crates/blackops3patch/src/protections/steam/gs_p2p_oversize.rs#fits_gs_p2p_buffer",
+  "crates/blackops3patch/src/protections/steam/gs_p2p_oversize.rs#inspect",
+  "crates/blackops3patch/src/protections/sites.rs#gs_p2p_pending",
+  "crates/blackops3patch/src/net/gs_p2p.rs#pump",
+  "crates/blackops3patch/src/net/gs_p2p.rs#dispatchable",
+  "crates/blackops3patch/src/steam/sys.rs#classify_peer_packet",
+  "crates/blackops3patch/src/net/gs_p2p.rs#hk_gs_p2p_pump",
+  "crates/blackops3patch/src/net/gs_p2p.rs#pump_or_refuse",
+  "crates/blackops3patch/src/net/gs_p2p.rs#require_context",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/gs_p2p_oversize.rs#size_boundary_table",
+  "crates/blackops3patch/src/protections/steam/gs_p2p_oversize.rs#class_name_is_fixed",
+  "crates/blackops3patch/src/protections/steam/gs_p2p_oversize.rs#steam_032_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/gs_p2p_oversize.rs#steam_032_flags_exactly_what_the_pump_cannot_read",
+  "crates/blackops3patch/src/protections/sites.rs#gs_p2p_pending_blocks_what_the_pump_cannot_read",
+  "crates/blackops3patch/src/net/gs_p2p.rs#small_packets_are_handled_as_the_stock_pump_does",
+  "crates/blackops3patch/src/net/gs_p2p.rs#boundary_sizes_are_read_or_drained",
+  "crates/blackops3patch/src/net/gs_p2p.rs#drains_are_capped_per_call",
+  "crates/blackops3patch/src/net/gs_p2p.rs#a_drain_that_dequeues_nothing_still_returns",
+  "crates/blackops3patch/src/net/gs_p2p.rs#the_stock_exits_and_an_ungated_oversize_packet_return",
+  "crates/blackops3patch/src/net/gs_p2p.rs#the_gate_sees_only_oversize_packets",
+  "crates/blackops3patch/src/net/gs_p2p.rs#dispatchable_table",
+  "crates/blackops3patch/src/net/gs_p2p.rs#a_read_reporting_more_than_requested_is_dropped",
+  "crates/blackops3patch/src/net/gs_p2p.rs#a_read_reporting_more_than_the_buffer_is_dropped",
+  "crates/blackops3patch/src/net/gs_p2p.rs#a_packet_shorter_than_a_dword_is_dropped",
+  "crates/blackops3patch/src/net/gs_p2p.rs#dropped_reads_count_against_the_drain_cap",
+  "crates/blackops3patch/src/net/gs_p2p.rs#packets_the_client_filter_drops_are_dropped_here_too",
+  "crates/blackops3patch/src/net/gs_p2p.rs#friends_only_from_a_stranger_keeps_only_the_ordinary_type",
+  "crates/blackops3patch/src/net/gs_p2p.rs#an_accepted_packet_is_dispatched_unchanged",
+  "crates/blackops3patch/src/net/gs_p2p.rs#filter_drops_count_against_the_drain_cap",
+  "crates/blackops3patch/src/net/gs_p2p.rs#an_interface_lost_before_the_read_ends_the_call",
+  "crates/blackops3patch/src/net/gs_p2p.rs#always_makes_progress_and_never_overruns_the_buffer",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/net/gs_p2p.rs#no_context_pumps_nothing",
+  "crates/blackops3patch/src/net/gs_p2p.rs#an_unresolved_context_counts_the_hook_as_missing",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_gs_pump_without_context_marks_unavailable",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_032_p2p_packets_past_the_pump_buffer_are_refused",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-033"
+title = "Open only web links from Engine.OpenURL, and only after the player says Yes"
+guards = "Scripts opening files, shares or programs as links"
+rust = [
+  "crates/blackops3patch/src/lua/open_url.rs#validate",
+  "crates/blackops3patch/src/lua/open_url.rs#is_url_byte",
+  "crates/blackops3patch/src/lua/open_url.rs#is_plain_host",
+  "crates/blackops3patch/src/lua/open_url.rs#handle",
+  "crates/blackops3patch/src/lua/open_url.rs#inspect",
+  "crates/blackops3patch/src/lua/open_url.rs#open_url_gate",
+  "crates/blackops3patch/src/lua/open_url.rs#hk_engine_open_url",
+  "crates/blackops3patch/src/lua/open_url.rs#prompt_text",
+]
+tests = [
+  "crates/blackops3patch/src/lua/open_url.rs#accepts_web_links_and_upgrades_http",
+  "crates/blackops3patch/src/lua/open_url.rs#refuses_missing",
+  "crates/blackops3patch/src/lua/open_url.rs#refuses_everything_that_is_not_a_web_link",
+  "crates/blackops3patch/src/lua/open_url.rs#refuses_malformed_web_links",
+  "crates/blackops3patch/src/lua/open_url.rs#the_length_limit_applies_after_the_upgrade",
+  "crates/blackops3patch/src/lua/open_url.rs#prompt_names_only_the_host",
+  "crates/blackops3patch/src/lua/open_url.rs#class_names_are_fixed",
+  "crates/blackops3patch/src/lua/open_url.rs#steam_033_is_stable_and_locked_enforce",
+  "crates/blackops3patch/src/lua/open_url.rs#yes_opens_the_upgraded_link_after_asking_with_the_host",
+  "crates/blackops3patch/src/lua/open_url.rs#anything_but_yes_opens_nothing",
+  "crates/blackops3patch/src/lua/open_url.rs#refused_classes_are_never_asked_or_opened_in_any_mode",
+  "crates/blackops3patch/src/lua/open_url.rs#a_shell_failure_is_reported",
+  "crates/blackops3patch/src/lua/open_url.rs#the_log_line_carries_the_class_only",
+  "crates/blackops3patch/src/lua/open_url.rs#the_gate_blocks_every_refused_class",
+  "crates/blackops3patch/src/lua/open_url.rs#validate_only_returns_safe_https",
+  "crates/blackops3patch/src/lua/open_url.rs#validate_on_near_valid_links",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "each"
+
+[[protection]]
+id = "STEAM-034"
+title = "Observe the host's LUI-notify command arriving faster than legitimate traffic, weighted by its argument count"
+guards = "Floods of host menu events"
+rust = [
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#inspect",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#admit",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#lui_notify_cost",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#rate_class",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#take",
+  "crates/blackops3patch/src/protections/sites.rs#lui_notify",
+  "crates/blackops3patch/src/game/lui_notify.rs#hk_cg_parse_lui_notify",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#steam_034_flags_only_what_the_bucket_refused",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#steam_034_is_judged_apart_from_the_shape",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#cost_is_count_plus_one",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_spends_the_weighted_cost",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_passes_a_window_of_the_largest_untruncated_commands",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_limits_a_max_count_attacker_to_about_16_a_second",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#malformed_commands_spend_nothing_while_the_shape_check_enforces",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#malformed_commands_pay_the_highest_cost_when_the_shape_check_lets_them_through",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_sustains_legitimate_traffic_indefinitely",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_never_refills_past_the_burst",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_ignores_a_clock_that_goes_backwards",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_never_panics",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#admit_never_spends_for_a_failed_shape",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#admit_always_rates_when_the_shape_check_does_not_enforce",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#steam_034_class_names_are_fixed",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#steam_034_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#steam_034_inspect_never_panics",
+  "crates/blackops3patch/src/protections/sites.rs#lui_notify_observes_without_blocking",
+  "crates/blackops3patch/src/protections/sites.rs#lui_notify_chains_the_shape_before_the_rate",
+  "crates/blackops3patch/src/hooks/mod.rs#a_shared_gate_skips_only_when_every_switch_is_off",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-035"
+title = "Record files game scripts open through Lua's io library"
+guards = "Scripts opening files through Lua's `io` library"
+rust = [
+  "crates/blackops3patch/src/protections/steam/io_open.rs#inspect",
+  "crates/blackops3patch/src/protections/steam/io_open.rs#of",
+  "crates/blackops3patch/src/protections/mod.rs#record",
+  "crates/blackops3patch/src/protections/steam/io_open.rs#io_open",
+  "crates/blackops3patch/src/lua/io_open.rs#describe",
+  "crates/blackops3patch/src/lua/io_open.rs#read_c_string",
+  "crates/blackops3patch/src/lua/io_open.rs#access_of",
+  "crates/blackops3patch/src/lua/io_open.rs#place_of",
+  "crates/blackops3patch/src/lua/io_open.rs#hk_hks_io_file_open",
+  "crates/blackops3patch/src/lua/io_open.rs#describe_lines",
+  "crates/blackops3patch/src/lua/io_open.rs#hk_hks_io_lines",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/io_open.rs#every_open_is_recorded_under_its_mode_and_place",
+  "crates/blackops3patch/src/protections/steam/io_open.rs#steam_035_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/io_open.rs#steam_035_never_says_it_blocked_even_when_set_to_enforce",
+  "crates/blackops3patch/src/protections/steam/io_open.rs#steam_035_inspect_never_panics",
+  "crates/blackops3patch/src/lua/io_open.rs#access_table",
+  "crates/blackops3patch/src/lua/io_open.rs#place_table",
+  "crates/blackops3patch/src/lua/io_open.rs#a_relative_path_follows_the_working_directory_not_the_game_folder",
+  "crates/blackops3patch/src/lua/io_open.rs#a_game_on_a_share_is_recognised_in_both_spellings",
+  "crates/blackops3patch/src/lua/io_open.rs#a_string_ending_at_an_unmapped_page_is_read",
+  "crates/blackops3patch/src/lua/io_open.rs#a_string_across_a_page_is_read_whole",
+  "crates/blackops3patch/src/lua/io_open.rs#null_unmapped_and_unterminated_strings_are_refused_within_the_cap",
+  "crates/blackops3patch/src/lua/io_open.rs#describe_names_the_open_or_leaves_it_unclassified",
+  "crates/blackops3patch/src/lua/io_open.rs#the_hook_targets_the_opener_and_is_protective",
+  "crates/blackops3patch/src/lua/io_open.rs#io_lines_is_recorded_as_a_read_of_the_file_it_names",
+  "crates/blackops3patch/src/lua/io_open.rs#io_lines_that_opens_no_file_is_not_recorded",
+  "crates/blackops3patch/src/lua/io_open.rs#io_lines_with_a_number_or_an_unreadable_state_is_unclassified",
+  "crates/blackops3patch/src/lua/io_open.rs#the_lines_hook_targets_io_lines_and_is_protective",
+  "crates/blackops3patch/src/lua/io_open.rs#place_of_never_panics",
+  "crates/blackops3patch/src/lua/io_open.rs#climbing_out_is_never_the_game_or_the_patch",
+  "crates/blackops3patch/src/lua/io_open.rs#case_and_slashes_never_change_the_place",
+  "crates/blackops3patch/src/lua/io_open.rs#access_of_never_panics_and_reads_only_plain_r",
+  "crates/blackops3patch/src/lua/io_open.rs#read_c_string_returns_the_bytes_before_the_nul",
+  "crates/blackops3patch/src/protections/steam/io_open.rs#io_open_counts_every_open_as_recorded",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-036"
+title = "Stop game scripts starting programs through Lua's io.popen"
+guards = "Scripts starting programs through Lua's `io.popen`"
+rust = [
+  "crates/blackops3patch/src/protections/steam/io_popen.rs#inspect",
+  "crates/blackops3patch/src/protections/steam/io_popen.rs#io_popen",
+  "crates/blackops3patch/src/protections/mod.rs#check",
+  "crates/blackops3patch/src/lua/io_popen.rs#hk_hks_io_process_open",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/io_popen.rs#steam_036_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/io_popen.rs#only_enforce_refuses_and_the_line_carries_only_the_class",
+  "crates/blackops3patch/src/protections/steam/io_popen.rs#every_program_start_is_counted",
+  "crates/blackops3patch/src/lua/io_popen.rs#the_hook_targets_the_launcher_and_is_not_protective",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-037"
+title = "Record asset loads that do not fit their memory block"
+guards = "Map files that load more data than they asked memory for"
+rust = [
+  "crates/blackops3patch/src/protections/steam/asset_stream.rs#inspect",
+  "crates/blackops3patch/src/protections/steam/asset_stream.rs#value_name",
+  "crates/blackops3patch/src/protections/steam/asset_stream.rs#asset_load",
+  "crates/blackops3patch/src/protections/mod.rs#record",
+  "crates/blackops3patch/src/game/asset_stream.rs#describe",
+  "crates/blackops3patch/src/game/asset_stream.rs#hk_load_stream",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/asset_stream.rs#steam_037_block_boundary_table",
+  "crates/blackops3patch/src/protections/steam/asset_stream.rs#steam_037_flags_a_block_with_no_memory",
+  "crates/blackops3patch/src/protections/steam/asset_stream.rs#steam_037_flags_a_put_off_load_the_list_has_no_room_for",
+  "crates/blackops3patch/src/protections/steam/asset_stream.rs#steam_037_ignores_blocks_no_load_writes_to",
+  "crates/blackops3patch/src/protections/steam/asset_stream.rs#steam_037_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/asset_stream.rs#steam_037_never_says_it_blocked_even_when_set_to_enforce",
+  "crates/blackops3patch/src/protections/steam/asset_stream.rs#steam_037_passes_exactly_the_loads_that_fit",
+  "crates/blackops3patch/src/protections/steam/asset_stream.rs#steam_037_inspect_never_panics",
+  "crates/blackops3patch/src/game/asset_stream.rs#describe_reads_the_current_block",
+  "crates/blackops3patch/src/game/asset_stream.rs#describe_skips_calls_that_write_nothing",
+  "crates/blackops3patch/src/game/asset_stream.rs#a_missing_block_table_is_recorded_as_no_block",
+  "crates/blackops3patch/src/game/asset_stream.rs#a_load_is_judged_against_its_own_block_not_a_neighbour",
+  "crates/blackops3patch/src/game/asset_stream.rs#the_hook_targets_the_stream_loader_and_is_not_protective",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-038"
+title = "Keep game scripts from changing the patch's own files or reading its conf"
+guards = "Scripts changing the patch's files or reading its settings"
+rust = [
+  "crates/blackops3patch/src/protections/steam/own_files.rs#inspect",
+  "crates/blackops3patch/src/protections/steam/own_files.rs#own_files",
+  "crates/blackops3patch/src/protections/mod.rs#check",
+  "crates/blackops3patch/src/lua/own_files.rs#judge",
+  "crates/blackops3patch/src/lua/own_files.rs#hk_hks_profile_memory_stats",
+  "crates/blackops3patch/src/lua/own_files.rs#hk_hks_profile_graph_heap",
+  "crates/blackops3patch/src/lua/io_open.rs#access_of",
+  "crates/blackops3patch/src/lua/io_open.rs#hk_hks_io_file_open",
+  "crates/blackops3patch/src/lua/io_open.rs#hk_hks_io_lines",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/own_files.rs#steam_038_switch_matches_id_and_is_locked_on",
+  "crates/blackops3patch/src/protections/steam/own_files.rs#a_judged_open_is_refused_and_any_other_runs",
+  "crates/blackops3patch/src/lua/own_files/tests.rs#every_spelling_of_an_own_file_is_refused_for_writing",
+  "crates/blackops3patch/src/lua/own_files/tests.rs#a_link_to_an_own_file_or_folder_is_refused",
+  "crates/blackops3patch/src/lua/own_files/tests.rs#a_file_the_patch_replaces_is_still_refused_while_missing",
+  "crates/blackops3patch/src/lua/own_files/tests.rs#a_dangling_link_or_an_unreadable_path_is_refused_for_writing",
+  "crates/blackops3patch/src/lua/own_files/tests.rs#a_mode_that_is_not_understood_is_judged_as_a_write",
+  "crates/blackops3patch/src/lua/own_files/tests.rs#other_files_open_as_before",
+  "crates/blackops3patch/src/lua/own_files/tests.rs#only_the_conf_is_refused_for_reading",
+  "crates/blackops3patch/src/lua/own_files/tests.rs#a_path_splits_into_its_folder_and_name",
+  "crates/blackops3patch/src/lua/own_files/tests.rs#the_profile_hooks_target_the_report_writers_and_are_protective",
+  "crates/blackops3patch/src/lua/own_files/tests.rs#judge_never_panics",
+  "crates/blackops3patch/src/lua/own_files/tests.rs#nothing_under_the_data_folder_can_be_written",
+  "crates/blackops3patch/src/lua/io_open.rs#access_table",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-039"
+title = "Cut a map file chunk's lengths to the buffers it is read and unpacked into"
+guards = "Map file chunks larger than their buffers"
+rust = [
+  "crates/blackops3patch/src/protections/steam/chunk_length.rs#inspect",
+  "crates/blackops3patch/src/protections/steam/chunk_length.rs#cut",
+  "crates/blackops3patch/src/protections/steam/chunk_length.rs#chunk_length",
+  "crates/blackops3patch/src/protections/mod.rs#check",
+  "crates/blackops3patch/src/game/fastfile_chunk.rs#describe",
+  "crates/blackops3patch/src/game/fastfile_chunk.rs#hk_fastfile_chunk_unpack",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/chunk_length.rs#steam_039_length_boundary_table",
+  "crates/blackops3patch/src/protections/steam/chunk_length.rs#steam_039_leaves_a_packed_chunk_a_little_longer_than_the_buffer",
+  "crates/blackops3patch/src/protections/steam/chunk_length.rs#steam_039_cuts_both_lengths_and_nothing_else",
+  "crates/blackops3patch/src/protections/steam/chunk_length.rs#steam_039_cuts_a_chunk_at_the_end_of_the_ring",
+  "crates/blackops3patch/src/protections/steam/chunk_length.rs#steam_039_moves_a_chunk_that_starts_outside_the_ring_to_its_start",
+  "crates/blackops3patch/src/protections/steam/chunk_length.rs#steam_039_switch_matches_id_and_is_locked_on",
+  "crates/blackops3patch/src/protections/steam/chunk_length.rs#steam_039_what_is_unpacked_always_fits",
+  "crates/blackops3patch/src/game/fastfile_chunk.rs#describe_reads_each_length_from_its_own_place",
+  "crates/blackops3patch/src/game/fastfile_chunk.rs#the_hook_targets_the_unpacker_and_is_protective",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-040"
+title = "Record asset pointers that name no loaded memory"
+guards = "Map files that point outside the memory they loaded"
+rust = [
+  "crates/blackops3patch/src/protections/steam/asset_pointer.rs#inspect",
+  "crates/blackops3patch/src/protections/steam/asset_pointer.rs#value_name",
+  "crates/blackops3patch/src/protections/steam/asset_pointer.rs#asset_pointer",
+  "crates/blackops3patch/src/protections/mod.rs#record",
+  "crates/blackops3patch/src/game/asset_pointer.rs#describe",
+  "crates/blackops3patch/src/game/asset_pointer.rs#hk_load_resolve_address",
+  "crates/blackops3patch/src/game/asset_pointer.rs#hk_load_resolve_alias",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/asset_pointer.rs#steam_040_offset_boundary_table",
+  "crates/blackops3patch/src/protections/steam/asset_pointer.rs#steam_040_flags_a_block_number_the_table_does_not_have",
+  "crates/blackops3patch/src/protections/steam/asset_pointer.rs#steam_040_flags_a_block_with_no_memory",
+  "crates/blackops3patch/src/protections/steam/asset_pointer.rs#steam_040_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/asset_pointer.rs#steam_040_never_says_it_blocked_even_when_set_to_enforce",
+  "crates/blackops3patch/src/protections/steam/asset_pointer.rs#steam_040_passes_exactly_the_pointers_that_fit",
+  "crates/blackops3patch/src/game/asset_pointer.rs#describe_splits_the_value_as_the_game_does",
+  "crates/blackops3patch/src/game/asset_pointer.rs#a_pointer_is_judged_against_its_own_block",
+  "crates/blackops3patch/src/game/asset_pointer.rs#a_missing_block_table_is_recorded_as_no_block",
+  "crates/blackops3patch/src/game/asset_pointer.rs#the_hooks_target_the_resolvers_and_are_not_protective",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-041"
+title = "Broken ^ escapes neutralised in console text and in text whose lines are counted"
+guards = "Host messages that hang or crash the text reader"
+rust = [
+  "crates/blackops3patch/src/game/misc_hooks/strings.rs#clean_wrapped_text",
+  "crates/blackops3patch/src/game/misc_hooks/strings.rs#icon_pass",
+  "crates/blackops3patch/src/game/misc_hooks/strings.rs#escape_pass",
+  "crates/blackops3patch/src/game/misc_hooks/sys.rs#hk_con_print_text",
+  "crates/blackops3patch/src/game/misc_hooks/sys.rs#hk_count_text_lines",
+  "crates/blackops3patch/src/game/misc_hooks/report.rs#report_wrapped_text",
+  "crates/blackops3patch/src/protections/mod.rs#sanitized",
+]
+tests = [
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#console_text_never_steps_back_or_past_its_end",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#no_wrapped_text_breaks_the_games_readers",
+  "crates/blackops3patch/src/game/misc_hooks/tests.rs#the_wrapped_text_switch_stays_locked_to_enforce",
+  "crates/blackops3patch/src/protections/tests.rs#sanitize_locked_switch_always_applies",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+[package]
+name = "blackops3patch-netauth-engine"
+description = "The peer-auth engine around netauth: handshake driving, sessions, queues, worker rings and auth locks; std, no game calls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "netauth_engine"
+
+[features]
+test-support = ["netauth/test-support"]
+
+[dependencies]
+netauth = { workspace = true }
+contracts = { workspace = true }
+game-data = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+netauth = { workspace = true, features = ["test-support"] }
+proptest = { workspace = true }
+
+[lints]
+workspace = true

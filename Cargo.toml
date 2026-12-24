@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+[workspace]
+resolver = "3"
+members = [
+    "crates/contracts",
+    "crates/pe",
+    "crates/logging",
+    "crates/game-data",
+    "crates/blackops3patch",
+    "crates/dsound-proxy",
+    "crates/netauth",
+    "crates/netauth-engine",
+    "crates/fuzz",
+    "installer/core",
+    "installer/src-tauri",
+    "xtask",
+]
+default-members = [
+    "crates/contracts",
+    "crates/pe",
+    "crates/logging",
+    "crates/game-data",
+    "crates/blackops3patch",
+    "crates/dsound-proxy",
+    "crates/netauth",
+    "crates/netauth-engine",
+    "crates/fuzz",
+    "installer/core",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/SensitiveWebUser/blackops3patch"
+publish = false
+
+[workspace.dependencies]
+contracts = { package = "blackops3patch-contracts", path = "crates/contracts" }
+pe        = { package = "blackops3patch-pe",        path = "crates/pe" }
+logging   = { package = "blackops3patch-logging",   path = "crates/logging" }
+game-data = { package = "blackops3patch-game-data", path = "crates/game-data" }
+installer-core = { package = "blackops3patch-installer-core", path = "installer/core" }
+netauth   = { package = "blackops3patch-netauth",   path = "crates/netauth" }
+netauth-engine = { package = "blackops3patch-netauth-engine", path = "crates/netauth-engine" }
+
+windows-sys = { version = "0.61.2", default-features = false }
+minhook     = "=0.9.0"
+zeroize     = "1"
+siphasher   = { version = "=1.0.4", default-features = false }
+curve25519-dalek = { version = "=5.1.0", default-features = false }
+sha2        = { version = "0.11", default-features = false }
+blake2      = { version = "0.11", default-features = false }
+subtle      = { version = "2.6", default-features = false }
+proptest    = "1"
+anyhow      = "1"
+toml        = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+tauri       = { version = "2", features = [] }
+tauri-build = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+tauri-plugin-opener = "2"
+specta      = { version = "2.0.0-rc.28", features = ["derive"] }
+tauri-specta = { version = "2.0.0-rc.29", features = ["typescript"] }
+specta-typescript = "0.0.15"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use        = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "allow"
+unwrap_used      = "deny"
+expect_used      = "deny"
+panic            = "deny"
+indexing_slicing = "deny"
+todo             = "deny"
+dbg_macro        = "deny"
+
+[profile.dev]
+panic = "abort"
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = "fat"
+debug = "line-tables-only"
+split-debuginfo = "packed"
+strip = "none"
+[profile.ingame-debug]
+inherits = "release"
+opt-level = 1
+debug = "full"
+overflow-checks = false
+[profile.fuzz]
+inherits = "release"
+panic = "unwind"
+codegen-units = 16
+lto = false
+overflow-checks = true
+debug-assertions = true
+[profile.fuzz.package."*"]
+overflow-checks = false
+debug-assertions = false

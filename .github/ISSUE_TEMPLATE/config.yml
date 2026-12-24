@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/SensitiveWebUser/blackops3patch/security/advisories/new
+    about: Crashes or attacks another player can cause. Please do not open a public issue for these.

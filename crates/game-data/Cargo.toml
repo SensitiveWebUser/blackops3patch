@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+[package]
+name = "blackops3patch-game-data"
+description = "Game knowledge as data: address table, build detection, Arxan patterns and scan, layouts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "game_data"
+
+[features]
+test-support = []
+
+[dependencies]
+contracts = { workspace = true }
+pe = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

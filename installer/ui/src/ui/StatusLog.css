@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 The BlackOps3Patch Authors */
+.log { flex: 0 1 auto; min-width: 0; }
+.log-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  font-size: inherit;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+.log-summary > span { white-space: nowrap; }
+.log-summary::before {
+  content: "";
+  flex: none;
+  border: 4px solid transparent;
+  border-left-color: currentColor;
+  border-right-width: 0;
+  transition: transform var(--dur) ease;
+}
+.log-summary[aria-expanded="true"]::before { transform: rotate(90deg); }
+.log-summary:hover { color: var(--text); }
+.log-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+.log-unread { color: var(--danger-text); font-size: var(--fs-xs); font-weight: 600; }
+
+.log-panel {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.log-head { display: flex; justify-content: flex-end; padding: var(--sp-1) var(--sp-3) 0; }
+
+.log-body {
+  padding: var(--sp-2) var(--sp-3);
+  max-height: 170px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.log-line { display: flex; gap: var(--sp-2); }
+.log-time { flex: none; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.log-text { min-width: 0; }
+.log-empty { color: var(--text-3); font-style: italic; }

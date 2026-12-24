@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 The BlackOps3Patch Authors */
+.basic-status-actions { flex: none; }
+.with-tip.basic-start .mantine-Switch-label { font-size: var(--fs-hint); color: var(--text-2); white-space: nowrap; }
+.basic-status > .build-warn { margin: 0 var(--sp-3) var(--sp-3); }
+
+@media (max-width: 480px) {
+  .basic-status-main { flex-wrap: wrap; }
+  .basic-status-actions { flex-basis: 100%; flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--sp-3); }
+  .basic-status-detail[data-truncate] { white-space: normal; }
+}
+
+@media (forced-colors: active) {
+  .basic-status-icon { border: 1px solid CanvasText; }
+}

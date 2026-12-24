@@ -1,0 +1,66 @@
+crates/blackops3patch/src/arxan.rs SCAN_CHUNK 0x10000 address  # read chunk
+crates/blackops3patch/src/config_watch.rs MSVC_RAND_ADD 2_531_011 address  # MSVC CRT rand()
+crates/blackops3patch/src/config_watch.rs MSVC_RAND_MUL 214_013 address  # MSVC CRT rand()
+crates/blackops3patch/src/devdump.rs PAGE_NOACCESS 0x01 layout  # Win32 page protection
+crates/blackops3patch/src/devdump.rs WRITE_BUFFER 0x10_0000 address  # file write buffer
+crates/blackops3patch/src/exceptions/crash.rs DAYS_PER_ERA 146_097 address  # calendar
+crates/blackops3patch/src/exceptions/crash.rs DAYS_TO_EPOCH 719_468 address  # calendar
+crates/blackops3patch/src/exceptions/crash.rs EXCEPTION_ACCESS_VIOLATION 0xC000_0005 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs SECS_PER_DAY 86_400 address  # calendar
+crates/blackops3patch/src/exceptions/crash.rs STATUS_ARRAY_BOUNDS_EXCEEDED 0xC000_008C address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_BREAKPOINT 0x8000_0003 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_FLOAT_DENORMAL_OPERAND 0xC000_008D address  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_FLOAT_UNDERFLOW 0xC000_0093 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_HEAP_CORRUPTION 0xC000_0374 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_ILLEGAL_INSTRUCTION 0xC000_001D address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_INTEGER_DIVIDE_BY_ZERO 0xC000_0094 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_INTEGER_OVERFLOW 0xC000_0095 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_INVALID_DISPOSITION 0xC000_0026 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_IN_PAGE_ERROR 0xC000_0006 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_NONCONTINUABLE_EXCEPTION 0xC000_0025 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_PRIVILEGED_INSTRUCTION 0xC000_0096 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_SINGLE_STEP 0x8000_0004 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_STACK_BUFFER_OVERRUN 0xC000_0409 address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/crash.rs STATUS_STACK_OVERFLOW 0xC000_00FD address,layout  # NTSTATUS
+crates/blackops3patch/src/exceptions/dispatcher.rs WINDOWS_PROLOGUE 0x058B_48FC address  # ntdll dispatcher bytes, not the game's
+crates/blackops3patch/src/exceptions/dispatcher.rs WINE_PATCH_OFFSET 0xB layout  # Wine's dispatcher prologue, not the game's
+crates/blackops3patch/src/exceptions/mod.rs CXX_THROW 0xE06D_7363 address,layout  # MSVC C++ exception code
+crates/blackops3patch/src/exceptions/mod.rs DOTNET_THROW 0xE043_4352 address  # .NET exception code
+crates/blackops3patch/src/exceptions/mod.rs PAGE 0x1000 layout  # Windows page size
+crates/blackops3patch/src/exceptions/mod.rs READABLE 0xEE layout  # Win32 page protection mask
+crates/blackops3patch/src/exceptions/sys.rs WRITER_WAIT_MS 5_000 compare  # our timeout
+crates/blackops3patch/src/hang.rs PAGE 0x1000 layout  # Windows page size
+crates/blackops3patch/src/lua/consent/live.rs SHARE_READ_ONLY 0x1 layout  # Win32 FILE_SHARE_READ
+crates/blackops3patch/src/lua/consent/mod.rs CP_UTF8 65001 compare  # Win32 code page
+crates/blackops3patch/src/lua/consent/session.rs SESSION_CAP 1024 compare  # our consent-answer cache size
+crates/blackops3patch/src/lua/io_open.rs PAGE 0x1000 layout  # Windows page size
+crates/blackops3patch/src/net/auth/dedicated.rs LOBBY_MS 600_000 address  # our timeout
+crates/blackops3patch/src/net/info.rs XUID_INDIVIDUAL 0x0110_0000_0000_0000 address,layout  # Steam ID format
+crates/blackops3patch/src/net/info.rs XUID_TYPE_MASK 0x0FFF_F000_0000_0000 address,layout  # Steam ID format
+crates/blackops3patch/src/paths.rs LONG_PATH_MAX 32_768 compare  # Windows long-path limit
+crates/blackops3patch/src/protections/mod.rs LOG_PERIOD_MS 5_000 compare  # our log rate limit
+crates/blackops3patch/src/protections/mod.rs SUMMARY_PERIOD_MS 60_000 compare  # our summary interval
+crates/blackops3patch/src/steam/dlc.rs DOWNLOAD_PROGRESS_TTL_MS 300_000 address  # our timeout
+crates/contracts/src/mods_answers.rs HASH_CAP 0x400_0000 address  # our file cap
+crates/contracts/src/mods_answers/io.rs READ_CAP 0x40_0000 address  # our file cap
+crates/contracts/src/mods_answers/io.rs READ_CHUNK 0x10000 address  # read chunk
+crates/contracts/src/sha256.rs H0 table address  # SHA-256 initial state
+crates/contracts/src/sha256.rs K table address  # SHA-256 round constants
+crates/dsound-proxy/src/activation.rs MAX_WAIT_MS 120_000 address,compare  # our timeout
+crates/dsound-proxy/src/forwarders.rs E_FAIL 0x8000_4005 address,layout  # HRESULT
+crates/dsound-proxy/src/lib.rs MAX_LOG_BYTES 0x10000 address  # our log cap
+crates/logging/src/lib.rs MAX_BYTES 0x100_0000 address  # our log cap
+crates/netauth-engine/src/engine/mod.rs HS_IM_TYPE 0x7B layout  # our handshake's instant-message type
+crates/netauth/src/limits.rs CONFIRM_FAIL_LONG_PERIOD_MS 600_000 address  # our timeout
+crates/netauth/src/limits.rs COUNTER_MAX 0x7FFF_FFFF address,layout  # our wire counter
+crates/netauth/src/limits.rs FLAG 0x8000_0000 address  # our wire counter flag bit
+crates/netauth/src/limits.rs LOCKOUT_ESCALATE_WINDOW_MS 600_000 address  # our timeout
+crates/netauth/src/limits.rs LOCKOUT_MAX_MS 900_000 address  # our timeout
+crates/netauth/src/limits.rs REKEY_AT 0x7000_0000 address,layout  # our rekey point
+crates/netauth/src/limits.rs SCRATCH_GRAIN 0x800 layout  # our assembly buffer's rounding
+crates/netauth/src/limits.rs SESSION_IDLE_MS 600_000 address  # our timeout
+crates/pe/src/lib.rs MAX_ENTRIES 65_536 address  # PE parser sanity cap
+installer/core/src/crash_log.rs READ_BYTES 0x4_0000 address  # our read cap
+installer/core/src/last_session.rs CONFIRM_MAX_AGE_SECS 2_592_000 address  # 30 days
+installer/core/src/prefs.rs PREFS_MAX_BYTES 0x10000 address  # our file cap
+installer/core/src/safe_write.rs O_NOFOLLOW 0o400_000 address  # Linux open(2) flag

@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 The BlackOps3Patch Authors */
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  line-height: var(--lh);
+  -webkit-font-smoothing: antialiased;
+}
+
+@layer reset { button, input, select, textarea { font: inherit; color: inherit; } }
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+::selection { background: var(--accent); color: var(--accent-ink); }
+:root { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 1ms !important;
+    animation-duration: 1ms !important;
+    animation-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :focus-visible { outline: 2px solid Highlight; }
+  .infotip-pop { border: 1px solid CanvasText; }
+
+  .ui-switch-track { border: 1px solid CanvasText; background: Canvas; forced-color-adjust: none; }
+  .ui-switch-thumb { background: CanvasText; }
+  .ui-switch-input:checked + .ui-switch-track { background: Highlight; }
+  .ui-switch-input:checked + .ui-switch-track > .ui-switch-thumb { background: HighlightText; }
+  .ui-tab[aria-selected="true"] { border-bottom: 3px solid Highlight; font-weight: 700; }
+  .ui-tab:not([aria-selected="true"]) { border-bottom-color: Canvas; }
+  :disabled, [data-disabled] { color: GrayText; border-color: GrayText; }
+  .ui-button[data-variant="filled"]:not(:disabled, [data-disabled]) { color: ButtonText; background-color: ButtonFace; }
+  .ui-switch-input:disabled + .ui-switch-track { border-color: GrayText; }
+  .ui-switch-input:disabled + .ui-switch-track > .ui-switch-thumb { background: GrayText; }
+  .ui-loader { --loader-color: currentColor; }
+  .ui-notification, .ui-paper { border: 1px solid CanvasText; }
+  .ui-notification[data-tone="error"] { border-inline-start-width: 6px; }
+  .foot-dot { border: 1px solid CanvasText; }
+}

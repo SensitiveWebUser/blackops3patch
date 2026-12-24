@@ -1,0 +1,360 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+out="$root/out"
+docker_dir="$root/docker"
+cache_rel="target/container"
+
+msvc_triple="x86_64-pc-windows-msvc"
+
+want_dll=0 want_installer=0 want_check=0 want_test=0
+want_shell=0 want_clean=0 native=0 debug=0 print_plan=0 devdump=0 zip=0
+installer_from=""
+
+die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+step() { printf '\n\033[36m==>\033[0m %s\n' "$*"; }
+note() { printf '    \033[90m%s\033[0m\n' "$*"; }
+
+usage() { sed -n '/^# usage:$/,/^#$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+sha256_stdin() {
+    if   command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1
+    elif command -v shasum    >/dev/null 2>&1; then shasum -a 256 | cut -d' ' -f1
+    elif command -v openssl   >/dev/null 2>&1; then openssl dgst -sha256 | sed 's/.*= *//'
+    else die "need one of sha256sum, shasum or openssl on PATH"
+    fi
+}
+
+args=("$@")
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --all)       want_dll=1; want_installer=1; installer_from="${installer_from:-all}" ;;
+        --dll)       want_dll=1 ;;
+        --installer) want_installer=1; installer_from=flag ;;
+        --check)     want_check=1 ;;
+        --test)      want_test=1 ;;
+        --debug)     debug=1 ;;
+        --release)   debug=0 ;;
+        --devdump)   devdump=1 ;;
+        --zip)       zip=1 ;;
+        --native)    native=1 ;;
+        --shell)     want_shell=1 ;;
+        --clean)     want_clean=1 ;;
+        --print-plan) print_plan=1 ;;
+        -h|--help)   usage; exit 0 ;;
+        *)           die "unknown option: $1 (try --help)" ;;
+    esac
+    shift
+done
+
+if [ "$want_clean" = 1 ]; then
+    [ "${#args[@]}" -eq $((1 + print_plan)) ] || die "--clean takes no other option; run the build separately"
+    if [ "$print_plan" = 1 ]; then echo "clean=1"; exit 0; fi
+    rm -rf "${out:?}" "${root:?}/${cache_rel:?}" "$root/target/build-shim" "$root/installer/ui/dist" "$root/dist"
+    rm -f "$root/installer/core/assets/"*.dll
+    echo "cleaned (run 'cargo clean' to remove the host build cache in target/ as well)"
+    exit 0
+fi
+
+if [ "$devdump" = 1 ]; then
+    [ "$want_installer" = 0 ] || die "--devdump builds dev-only DLLs that are never put in an installer; drop --installer/--all"
+    [ "$want_shell" = 0 ] || die "--devdump is a build option; drop it from --shell"
+    want_dll=1
+fi
+
+if [ "$zip" = 1 ]; then
+    [ "$devdump" = 0 ] || die "--zip packs release DLLs; drop --devdump"
+    [ "$debug" = 0 ] || die "--zip packs release DLLs; drop --debug"
+    [ "$want_shell" = 0 ] || die "--zip is a build option; drop it from --shell"
+fi
+
+if [ "$want_shell" = 0 ] && [ $((want_dll + want_installer + want_check + want_test)) -eq 0 ]; then
+    want_dll=1; want_installer=1; installer_from=bare
+fi
+[ "$want_shell" = 0 ] || [ "$native" = 0 ] || die "--shell needs a container; drop --native"
+
+: "${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER:=x86_64-w64-mingw32-gcc-posix}"
+: "${CC_x86_64_pc_windows_gnu:=x86_64-w64-mingw32-gcc-posix}"
+: "${AR_x86_64_pc_windows_gnu:=x86_64-w64-mingw32-ar}"
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER CC_x86_64_pc_windows_gnu AR_x86_64_pc_windows_gnu
+
+profile=release
+[ "$debug" = 1 ] && profile=ingame-debug
+
+stage=base
+[ "$want_installer" = 1 ] && stage=installer
+
+platform=linux/amd64
+
+cmd_check=(cargo xtask check)
+cmd_test=(cargo xtask test)
+cmd_dll=(cargo xtask build)
+[ "$debug" = 1 ] && cmd_dll+=(--debug)
+[ "$devdump" = 1 ] && cmd_dll+=(--devdump)
+dll_out="$out"
+[ "$devdump" = 1 ] && dll_out="$out/devdump"
+installer_symbols="$out/symbols/installer"
+cmd_dist=(cargo xtask dist)
+cmd_zip=()
+if [ "$zip" = 1 ]; then
+    if [ "$want_installer" = 1 ]; then cmd_dist+=(--zip)
+    else cmd_zip=(cargo xtask dist --no-installer --zip); want_dll=1
+    fi
+fi
+
+update_repo_env=()
+[ -z "${BLACKOPS3PATCH_UPDATE_REPO:-}" ] \
+    || update_repo_env=(-e "BLACKOPS3PATCH_UPDATE_REPO=$BLACKOPS3PATCH_UPDATE_REPO")
+build_commit() {
+    local id state
+    if [ -z "$(git -C "$root" rev-parse --show-prefix 2>/dev/null || echo none)" ] \
+       && id="$(git -C "$root" rev-parse --verify --quiet HEAD)" \
+       && state="$(git --no-optional-locks -C "$root" status --porcelain 2>/dev/null)"; then
+        printf '%s%s\n' "$(printf '%s' "$id" | cut -c1-12)" "${state:+-dirty}"
+    else
+        echo unknown
+    fi
+}
+export BLACKOPS3PATCH_BUILD_ID="${BLACKOPS3PATCH_BUILD_ID:-$(build_commit)}"
+
+need_tools=() need_why=()
+needs() { need_tools+=("$1"); need_why+=("$2"); }
+needs cargo "Rust via rustup; rust-toolchain.toml pins the version"
+if [ "$want_check" = 1 ]; then
+    needs "$CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER" "the mingw-w64 linker, for the windows-gnu lints"
+    needs "$CC_x86_64_pc_windows_gnu" "the mingw-w64 C compiler, for the windows-gnu lints"
+fi
+if [ "$want_dll" = 1 ] || [ "$want_installer" = 1 ]; then
+    needs cargo-xwin "fetches Microsoft's CRT and SDK and writes the MSVC cross environment"
+    needs clang-cl "the MSVC-compatible C compiler that builds MinHook"
+    needs lld-link "the MSVC-compatible linker"
+    needs llvm-lib "the MSVC-compatible archiver"
+fi
+if [ "$want_check" = 1 ] || [ "$want_test" = 1 ] || [ "$want_installer" = 1 ]; then
+    needs bun "the installer UI's typecheck, tests and build"
+fi
+if [ "$want_installer" = 1 ]; then
+    needs llvm-rc "the win-x64 installer's resources"
+    needs pkg-config "finding WebKitGTK"
+fi
+
+if [ "$print_plan" = 1 ]; then
+    if [ "$native" = 1 ]; then
+        echo "mode=native"
+    else
+        echo "mode=container"; echo "stage=$stage"; echo "platform=$platform"
+        [ "${#update_repo_env[@]}" = 0 ] || echo "update_repo=${update_repo_env[*]}"
+    fi
+    echo "shell=$want_shell"
+    echo "check=$want_check"
+    echo "test=$want_test"
+    echo "dll=$want_dll"
+    echo "installer=$want_installer"
+    echo "profile=$profile"
+    echo "build_id=$BLACKOPS3PATCH_BUILD_ID"
+    echo "devdump=$devdump"
+    echo "zip=$zip"
+    echo "dll_out=${dll_out#"$root"/}"
+    echo "installer_symbols=${installer_symbols#"$root"/}"
+    echo "needs=${need_tools[*]}"
+    if [ "$want_shell" = 0 ]; then
+        [ "$want_check" = 0 ]     || echo "step=${cmd_check[*]}"
+        [ "$want_test" = 0 ]      || echo "step=${cmd_test[*]}"
+        [ "$want_dll" = 0 ]       || echo "step=${cmd_dll[*]}"
+        [ "$want_installer" = 0 ] || echo "step=${cmd_dist[*]}"
+        [ "${#cmd_zip[@]}" = 0 ]  || echo "step=${cmd_zip[*]}"
+    fi
+    exit 0
+fi
+
+if [ "$native" = 0 ] && [ -z "${BLACKOPS3PATCH_IN_CONTAINER:-}" ]; then
+    engine=""
+    for c in docker podman; do
+        if command -v "$c" >/dev/null 2>&1; then engine="$c"; break; fi
+    done
+    [ -n "$engine" ] || die "neither docker nor podman found. Install one of them, or run
+       ./build --native with the host toolchain (Rust, LLVM, cargo-xwin, bun; mingw-w64 for --check;
+       WebKitGTK for the installer)."
+    [ -f "$docker_dir/Dockerfile" ] || die "missing $docker_dir/Dockerfile"
+
+    hash="$( (cd "$docker_dir" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+                 printf '%s\n' "$f"; cat "$f"; done
+             printf 'rust-toolchain.toml\n'; cat "$root/rust-toolchain.toml") \
+           | sha256_stdin | cut -c1-12)"
+    image="blackops3patch-build:$stage-$hash"
+
+    case "$(uname -m)" in
+        x86_64|amd64) ;;
+        *) note "host is $(uname -m): the $platform image runs under emulation (Docker Desktop has it;
+       on Linux it needs binfmt_misc + qemu-user-static), and is much slower" ;;
+    esac
+
+    if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
+        step "Building image $image (first run: several minutes)"
+        ctx="$(mktemp -d "${TMPDIR:-/tmp}/blackops3patch.XXXXXX")"
+        cp -R "$docker_dir/." "$ctx/"
+        cp "$root/rust-toolchain.toml" "$ctx/"
+        rc=0
+        "$engine" build --platform "$platform" --target "$stage" -t "$image" -f "$ctx/Dockerfile" "$ctx" || rc=$?
+        rm -rf "$ctx"
+        [ "$rc" = 0 ] || die "image build failed"
+    fi
+
+    mkdir -p "$out" "$root/$cache_rel/cargo-home" "$root/$cache_rel/bun-cache" "$root/$cache_rel/home"
+
+    tty=(-i); if [ -t 0 ] && [ -t 1 ]; then tty=(-i -t); fi
+
+    asuser=(--user "$(id -u):$(id -g)")
+    if [ "$engine" = podman ] \
+       && [ "$("$engine" info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" = "true" ]; then
+        asuser=()
+    fi
+
+    run=("$engine" run --rm --platform "$platform" "${tty[@]}" -v "$root:/work" -w /work
+         ${asuser[@]+"${asuser[@]}"}
+         -e HOME="/work/$cache_rel/home"
+         -e CARGO_HOME="/work/$cache_rel/cargo-home"
+         -e CARGO_TARGET_DIR="/work/$cache_rel/target"
+         -e BUN_INSTALL_CACHE_DIR="/work/$cache_rel/bun-cache"
+         -e BLACKOPS3PATCH_BUILD_ID="$BLACKOPS3PATCH_BUILD_ID"
+         -e CI="${CI:-}")
+    run+=(${update_repo_env[@]+"${update_repo_env[@]}"})
+    if [ "$want_shell" = 1 ]; then
+        exec "${run[@]}" "$image" bash
+    fi
+    exec "${run[@]}" "$image" ./build ${args[@]+"${args[@]}"}
+fi
+
+[ "$(uname -s)" = Linux ] || die "--native supports Linux only. On Windows run cargo xtask directly."
+
+cd "$root"
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
+case "$target_dir" in /*) ;; *) target_dir="$root/$target_dir" ;; esac
+
+for i in "${!need_tools[@]}"; do
+    command -v "${need_tools[$i]}" >/dev/null 2>&1 \
+        || die "${need_tools[$i]} not found on PATH (${need_why[$i]}). Install it and run again."
+done
+if [ "$want_installer" = 1 ]; then
+    if ! pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
+        if [ -n "${BLACKOPS3PATCH_IN_CONTAINER:-}" ]; then
+            die "WebKitGTK 4.1 is missing from the build image; it should have come from docker/Dockerfile's installer stage"
+        fi
+        case "$installer_from" in
+            bare) skip="a bare ./build implies --installer; pass --dll (and/or --check, --test) to skip it" ;;
+            all)  skip="--all includes --installer; pass --dll instead to skip it" ;;
+            *)    skip="leave out --installer" ;;
+        esac
+        die "the linux-x64 installer cannot be built on this host: WebKitGTK 4.1 development files
+       are missing (pkg-config cannot find webkit2gtk-4.1). The Tauri shell links them at build
+       time. Install libwebkit2gtk-4.1-dev and the GTK stack, or run ./build
+       without --native to use the container. Or: $skip."
+    fi
+fi
+
+if [ "$want_check" = 1 ]; then
+    if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+        shim="$root/target/build-shim"
+        mkdir -p "$shim"
+        cc_path="$(command -v "$CC_x86_64_pc_windows_gnu")" \
+            || die "C compiler $CC_x86_64_pc_windows_gnu not found on PATH"
+        ln -sfn "$cc_path" "$shim/x86_64-w64-mingw32-gcc"
+        export PATH="$shim:$PATH"
+        note "using $shim/x86_64-w64-mingw32-gcc -> $CC_x86_64_pc_windows_gnu"
+    fi
+fi
+
+if [ "$want_dll" = 1 ] || [ "$want_installer" = 1 ]; then
+    if [ -n "${BLACKOPS3PATCH_IN_CONTAINER:-}" ]; then
+        msvc_env=/opt/msvc/env.sh
+        [ -f "$msvc_env" ] || die "$msvc_env is missing from the build image; docker/Dockerfile writes it"
+    else
+        msvc_env="$root/target/msvc/env.sh"
+        if [ ! -f "$msvc_env" ] || [ "$docker_dir/msvc.env" -nt "$msvc_env" ] \
+           || [ "$docker_dir/msvc-env.sh" -nt "$msvc_env" ]; then
+            step "MSVC cross environment (first run downloads Microsoft's CRT and Windows SDK)"
+            mkdir -p "$root/target/msvc"
+            "$docker_dir/msvc-env.sh" "$root/target/msvc/xwin" "$msvc_env.tmp"
+            mv "$msvc_env.tmp" "$msvc_env"
+        fi
+        note "--native: host LLVM $(clang-cl --version 2>/dev/null | sed -n '1s/.*version \([^ ]*\).*/\1/p'), pinned $(sed -n 's/^LLVM_VERSION=//p' "$docker_dir/msvc.env"); a release is built in the container"
+    fi
+    # shellcheck source=/dev/null
+    . "$msvc_env"
+fi
+
+if [ "$want_check" = 1 ]; then
+    step "Checks (cargo xtask check)"
+    "${cmd_check[@]}"
+fi
+
+if [ "$want_test" = 1 ]; then
+    step "Tests (cargo xtask test)"
+    "${cmd_test[@]}"
+fi
+
+mkdir -p "$out"
+[ "$zip" = 0 ] || rm -f "$root"/dist/BlackOps3Patch-*-dlls.zip "$out"/BlackOps3Patch-*-dlls.zip
+
+if [ "$want_dll" = 1 ]; then
+    step "DLLs ($msvc_triple, profile $profile)"
+    mkdir -p "$dll_out"
+    rm -rf "$dll_out/blackops3patch.dll" "$dll_out/dsound.dll" "$dll_out/symbols"
+    "${cmd_dll[@]}"
+    mkdir -p "$dll_out/symbols"
+    for f in blackops3patch dsound; do
+        cp "$target_dir/$msvc_triple/$profile/$f.dll" "$dll_out/$f.dll"
+        cp "$target_dir/$msvc_triple/$profile/$f.pdb" "$dll_out/symbols/$f.pdb"
+    done
+    note "symbols/ holds the PDBs of the DLLs beside it"
+    if [ "$devdump" = 1 ]; then
+        printf '\033[33mwarning:\033[0m %s\n' "out/devdump/ holds DEVDUMP DLLs: they dump the game's
+         decrypted image. Keep them on this machine; never distribute them." >&2
+    fi
+fi
+
+if [ "$want_installer" = 1 ]; then
+    [ "$debug" = 0 ] || note "--debug applies to the DLLs only: an installer always embeds release DLLs"
+    rm -rf "$out/linux-x64" "$out/win-x64" "$installer_symbols"
+
+    step "Payload + linux-x64 and win-x64 installers (cargo xtask dist)"
+    "${cmd_dist[@]}"
+
+    mkdir -p "$out/linux-x64" "$out/win-x64" "$installer_symbols"
+    cp "$target_dir/release/BlackOps3Patch" "$out/linux-x64/BlackOps3Patch"
+    cp "$target_dir/$msvc_triple/release/BlackOps3Patch.exe" "$out/win-x64/BlackOps3Patch.exe"
+    cp "$target_dir/$msvc_triple/release/BlackOps3Patch.pdb" "$installer_symbols/BlackOps3Patch.pdb"
+    strip --strip-all "$out/linux-x64/BlackOps3Patch" 2>/dev/null \
+        || note "no host strip: out/linux-x64/BlackOps3Patch keeps its debug info"
+    note "the Linux installer needs WebKitGTK 4.1 at run time; it fails in the loader without it"
+fi
+
+if [ "$zip" = 1 ]; then
+    if [ "${#cmd_zip[@]}" != 0 ]; then
+        step "Beta zip (cargo xtask dist --no-installer --zip)"
+        "${cmd_zip[@]}"
+    fi
+    zips=("$root"/dist/BlackOps3Patch-*-dlls.zip)
+    [ -f "${zips[0]}" ] || die "xtask dist --zip wrote no zip into dist/"
+    cp "${zips[@]}" "$out/"
+fi
+
+step "Done (commit $BLACKOPS3PATCH_BUILD_ID)"
+if [ -d "$out" ]; then
+    (cd "$out" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+        printf '    %-28s %10s bytes  %s\n' "${f#./}" "$(wc -c < "$f" | tr -d ' ')" \
+            "$(sha256_stdin < "$f" | cut -c1-16)"
+    done)
+fi
+if [ "$want_dll" = 1 ] || [ "$want_installer" = 1 ]; then
+    echo
+    if [ -n "${BLACKOPS3PATCH_IN_CONTAINER:-}" ]; then
+        echo "    Built in the release container: the same toolchain and steps as a release."
+    else
+        echo "    --native build: the host's LLVM and Rust, not the pinned release container."
+    fi
+fi

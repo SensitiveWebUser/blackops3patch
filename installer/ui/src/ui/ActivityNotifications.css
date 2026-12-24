@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 The BlackOps3Patch Authors */
+.notify-root[data-position^="bottom"] { bottom: calc(var(--footbar-h) + var(--sp-2)); }
+.notify-repeat {
+  margin-left: var(--sp-2);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.notify-details { display: flex; margin-top: var(--sp-1); }
+
+@media (max-width: 48em) {
+  .notify-root[data-position^="bottom"] { right: var(--sp-2); width: calc(100% - 2 * var(--sp-2)); max-width: none; }
+  .notify-root .ui-notification { padding-block: var(--sp-1); }
+  .notify-root .ui-notification-description { display: flex; align-items: center; gap: var(--sp-2); }
+  .notify-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .notify-repeat { flex: none; margin-left: 0; }
+  .notify-details { flex: none; margin-top: 0; }
+  body:has(.notify-root .ui-notification) .tabpanel { padding-bottom: calc(var(--sp-3) + 56px); }
+}
+
+@media (max-width: 480px) {
+  .notify-root[data-position="top-center"] { top: calc(var(--tabbar-h) + var(--sp-1)); width: calc(100% - 2 * var(--sp-2)); max-width: none; }
+  body:has(.setup-frame) .notify-root[data-position="top-center"] { top: var(--sp-1); }
+  body:has(.notify-root .ui-notification) .tabpanel { padding-bottom: var(--sp-3); }
+  body:has(.notify-root .ui-notification) :is(.tabpanel, .setup-frame) { margin-top: calc(var(--notify-h) + 2 * var(--sp-1)); }
+}

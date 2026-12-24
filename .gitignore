@@ -1,0 +1,14 @@
+/target/
+node_modules/
+installer/ui/dist/
+website/dist/
+/tools/local/
+/game/
+installer/src-tauri/gen/
+installer/core/assets/*.dll
+/out/
+/dist/
+/CLAUDE.md
+/AGENTS.md
+/.claude/
+/.superpowers/

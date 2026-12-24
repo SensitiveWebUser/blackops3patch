@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+[package]
+name = "blackops3patch-fuzz"
+description = "Fuzz targets for the code that parses bytes from peers and files; `cargo xtask fuzz` runs them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "bo3p-fuzz"
+path = "src/main.rs"
+
+[features]
+coverage = []
+
+[dependencies]
+blackops3patch = { path = "../blackops3patch" }
+contracts = { workspace = true }
+game-data = { workspace = true }
+installer-core = { workspace = true }
+netauth = { workspace = true }
+netauth-engine = { workspace = true, features = ["test-support"] }
+logging = { workspace = true }
+pe = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

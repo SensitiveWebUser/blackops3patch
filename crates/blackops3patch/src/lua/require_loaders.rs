@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 The BlackOps3Patch Authors
+
+use core::ffi::{c_char, c_void};
+use std::fs::File;
+
+use crate::hooks::Hook;
+use crate::lua::consent::{ConsentEnv, RequirePlan, require_candidates, screen_require};
+use crate::protections::sites::{self, RequirePathInput};
+use crate::protections::{Decision, Telemetry};
+
+pub type HksLoaderFn = unsafe extern "system" fn(*mut c_void) -> i32;
+
+pub type HksExpandPathTemplateFn =
+    unsafe extern "system" fn(*const c_char, *mut c_char, *const c_char, u64) -> i64;
+
+pub type ObjectToStringFn = unsafe extern "system" fn(*mut i64, i64, *mut usize) -> *const c_char;
+
+pub const NOTHING_FOUND: i32 = 0;
+
+pub const END_OF_TEMPLATE: i64 = -1;
+
+pub static LOADER_LUA: Hook<HksLoaderFn> =
+    Hook::new("hkHks_PackageLuaLoader", game_data::addr::HKS_LOADER_LUA).protective();
+
+pub static LOADER_C: Hook<HksLoaderFn> =
+    Hook::new("hkHks_PackageCLoader", game_data::addr::HKS_LOADER_C).protective();
+
+pub static LOADER_C_ROOT: Hook<HksLoaderFn> = Hook::new(
+    "hkHks_PackageCRootLoader",
+    game_data::addr::HKS_LOADER_C_ROOT,
+)
+.protective();
+
+pub static EXPAND_PATH_TEMPLATE: Hook<HksExpandPathTemplateFn> = Hook::new(
+    "hkHks_ExpandPathTemplate",
+    game_data::addr::HKS_EXPAND_PATH_TEMPLATE,
+)
+.protective();
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NameCopy {
+    Whole,
+    Root,
+}
+
+pub fn copied_len(name: &[u8], copy: NameCopy) -> usize {
+    match copy {
+        NameCopy::Whole => name.len(),
+        NameCopy::Root => name.iter().position(|&b| b == b'.').unwrap_or(name.len()),
+    }
+}
+
+pub fn longest_candidate(template: &[u8], name: &[u8]) -> usize {
+    require_candidates(template, name)
+        .map(|c| c.len())
+        .max()
+        .unwrap_or(0)
+}
+
+pub fn candidate_len_at(template: &[u8], name: &[u8], index: u64) -> Option<usize> {
+    let index = usize::try_from(index).ok()?;
+    crate::lua::consent::require_candidates_at(template, name, index)
+        .next()
+        .map(|c| c.len())
+}
+
+fn blocked(len: usize, t: &impl Telemetry) -> bool {
+    sites::require_path(&RequirePathInput { len }, t) == Decision::Block
+}
+
+pub fn name_refused(name: &[u8], copy: NameCopy, t: &impl Telemetry) -> bool {
+    blocked(copied_len(name, copy), t)
+}
+
+pub fn candidate_refused(template: &[u8], name: &[u8], index: u64, t: &impl Telemetry) -> bool {
+    candidate_len_at(template, name, index).is_some_and(|len| blocked(len, t))
+}
+
+/// `require`'s C loader: bound the game's own `cpath`/`root`, screen with consent, then bound any
+/// rewritten `cpath`. The bound ignores the consent switch.
+pub fn require_c_loader_plan(
+    cpath: &[u8],
+    root: &[u8],
+    env: &impl ConsentEnv,
+    held: &mut Vec<File>,
+    t: &impl Telemetry,
+) -> RequirePlan {
+    if blocked(longest_candidate(cpath, root), t) {
+        return RequirePlan::Refuse;
+    }
+    bound_rewrite(screen_require(cpath, root, env, held), t)
+}
+
+pub fn bound_rewrite(plan: RequirePlan, t: &impl Telemetry) -> RequirePlan {
+    match plan {
+        RequirePlan::Rewrite(cpath) if blocked(longest_candidate(&cpath, b""), t) => {
+            RequirePlan::Refuse
+        }
+        plan => plan,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use sys::first_argument;
+#[cfg(windows)]
+pub use sys::{
+    hk_hks_expand_path_template, hk_hks_package_c_loader, hk_hks_package_c_root_loader,
+    hk_hks_package_lua_loader,
+};
+
+#[cfg(windows)]
+mod sys {
+    use super::*;
+    use core::ffi::CStr;
+
+    use crate::hooks::game_fn;
+    use crate::protections::LiveTelemetry;
+    use game_data::addr;
+    use game_data::layout::lua;
+
+    /// # Safety
+    /// `state` is the `lua_State` the game passed to the hooked function.
+    pub(crate) unsafe fn first_argument<'a>(state: *mut c_void) -> Option<&'a CStr> {
+        if state.is_null() {
+            return None;
+        }
+        let s = state.cast::<u8>();
+        // SAFETY: the function's own first reads, of two pointer fields of its `lua_State`.
+        let (base, top) = unsafe {
+            (
+                s.add(lua::STATE_BASE).cast::<usize>().read_unaligned(),
+                s.add(lua::STATE_TOP).cast::<usize>().read_unaligned(),
+            )
+        };
+        if base >= top {
+            return None;
+        }
+        // SAFETY: HKS_OBJECT_TO_STRING is `const char*(lua_State*, i64, size_t*)`.
+        let f = unsafe { game_fn::<ObjectToStringFn>(addr::HKS_OBJECT_TO_STRING) }?;
+        // SAFETY: the function's own next call, same arguments; it converts a number in place.
+        let p = unsafe { f(state.cast::<i64>(), base as i64, core::ptr::null_mut()) };
+        if p.is_null() {
+            return None;
+        }
+        // SAFETY: a NUL-terminated Lua string held by argument 1 for the whole call.
+        Some(unsafe { CStr::from_ptr(p) })
+    }
+
+    unsafe fn loader(hook: &Hook<HksLoaderFn>, copy: NameCopy, state: *mut c_void) -> i32 {
+        let Some(original) = hook.original() else {
+            return NOTHING_FOUND;
+        };
+        // SAFETY: forwarded from this function's contract.
+        if let Some(name) = unsafe { first_argument(state) }
+            && name_refused(name.to_bytes(), copy, &LiveTelemetry)
+        {
+            return NOTHING_FOUND;
+        }
+        // SAFETY: trampoline call with the game's own argument.
+        unsafe { original(state) }
+    }
+
+    // STEAM-031: Over-long script module names and paths.
+    pub unsafe extern "system" fn hk_hks_package_lua_loader(state: *mut c_void) -> i32 {
+        // SAFETY: forwarded from this function's contract.
+        unsafe { loader(&LOADER_LUA, NameCopy::Whole, state) }
+    }
+
+    // STEAM-031: Over-long script module names and paths.
+    pub unsafe extern "system" fn hk_hks_package_c_loader(state: *mut c_void) -> i32 {
+        // SAFETY: forwarded from this function's contract.
+        unsafe { loader(&LOADER_C, NameCopy::Whole, state) }
+    }
+
+    // STEAM-031: Over-long script module names and paths.
+    pub unsafe extern "system" fn hk_hks_package_c_root_loader(state: *mut c_void) -> i32 {
+        // SAFETY: forwarded from this function's contract.
+        unsafe { loader(&LOADER_C_ROOT, NameCopy::Root, state) }
+    }
+
+    // STEAM-031: Over-long script module names and paths.
+    pub unsafe extern "system" fn hk_hks_expand_path_template(
+        template: *const c_char,
+        out: *mut c_char,
+        name: *const c_char,
+        index: u64,
+    ) -> i64 {
+        let Some(original) = EXPAND_PATH_TEMPLATE.original() else {
+            return END_OF_TEMPLATE;
+        };
+        if !template.is_null() && !name.is_null() {
+            // SAFETY: both are NUL-terminated strings the callers pass (measured with `strlen`).
+            let (t, n) = unsafe { (CStr::from_ptr(template), CStr::from_ptr(name)) };
+            if candidate_refused(t.to_bytes(), n.to_bytes(), index, &LiveTelemetry) {
+                return END_OF_TEMPLATE;
+            }
+        }
+        // SAFETY: trampoline call with the game's own arguments.
+        unsafe { original(template, out, name, index) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lua::consent::{Located, Prompted};
+    use crate::protections::{CountOnly, Mode};
+    use contracts::mods_answers::Answer;
+    use core::cell::Cell;
+
+    struct Env {
+        mode: Mode,
+        calls: Cell<u32>,
+    }
+
+    impl Env {
+        fn new(mode: Mode) -> Self {
+            Env {
+                mode,
+                calls: Cell::new(0),
+            }
+        }
+        fn touch(&self) {
+            self.calls.set(self.calls.get() + 1);
+        }
+    }
+
+    impl ConsentEnv for Env {
+        fn mode(&self) -> Mode {
+            self.mode
+        }
+        fn locate(&self, _: &[u8]) -> Located {
+            self.touch();
+            Located::NotFound
+        }
+        fn lookup(&self, _: &[u8; 32]) -> Option<Answer> {
+            self.touch();
+            None
+        }
+        fn session_get(&self, _: &[u8]) -> Option<Answer> {
+            self.touch();
+            None
+        }
+        fn session_set(&self, _: &[u8], _: Answer, _: bool) {
+            self.touch();
+        }
+        fn ask(&self, _: &[u8], _: Option<[u8; 32]>, _: &[u8]) -> Prompted {
+            self.touch();
+            Prompted::NoAnswer
+        }
+        fn gate(&self, _: Option<Answer>) -> Decision {
+            self.touch();
+            Decision::Continue
+        }
+        fn unidentified(&self) -> Decision {
+            self.touch();
+            Decision::Block
+        }
+        fn unnameable(&self) {
+            self.touch();
+        }
+    }
+
+    fn bytes(n: usize, b: u8) -> Vec<u8> {
+        vec![b; n]
+    }
+
+    fn plan(cpath: &[u8], root: &[u8], mode: Mode) -> RequirePlan {
+        require_c_loader_plan(cpath, root, &Env::new(mode), &mut Vec::new(), &CountOnly)
+    }
+
+    #[test]
+    fn name_copy_boundary_table() {
+        let t = &CountOnly;
+        for (len, refused) in [(0xFE, false), (0xFF, false), (0x100, true)] {
+            let whole = bytes(len, b'm');
+            assert_eq!(
+                name_refused(&whole, NameCopy::Whole, t),
+                refused,
+                "{len:#x}"
+            );
+            assert_eq!(name_refused(&whole, NameCopy::Root, t), refused, "{len:#x}");
+            let mut dotted = whole.clone();
+            dotted.extend_from_slice(b".sub");
+            assert_eq!(
+                name_refused(&dotted, NameCopy::Root, t),
+                refused,
+                "{len:#x}"
+            );
+            assert!(name_refused(&dotted, NameCopy::Whole, t));
+        }
+        let mut long = b"short.".to_vec();
+        long.extend(bytes(0x200, b'x'));
+        assert!(!name_refused(&long, NameCopy::Root, t));
+        assert!(name_refused(&long, NameCopy::Whole, t));
+    }
+
+    #[test]
+    fn copied_len_table() {
+        let cases: &[(&[u8], usize, usize)] = &[
+            (b"", 0, 0),
+            (b"mod", 3, 3),
+            (b"a.b.c", 5, 1),
+            (b".lead", 5, 0),
+            (b"trail.", 6, 5),
+        ];
+        for &(name, whole, root) in cases {
+            assert_eq!(copied_len(name, NameCopy::Whole), whole);
+            assert_eq!(copied_len(name, NameCopy::Root), root);
+        }
+    }
+
+    #[test]
+    fn candidate_boundary_table() {
+        let t = &CountOnly;
+        for (len, refused) in [(0xFE, false), (0xFF, false), (0x100, true)] {
+            let name = bytes(len - 4, b'n');
+            assert_eq!(candidate_len_at(b"?.dll", &name, 0), Some(len));
+            assert_eq!(
+                candidate_refused(b"?.dll", &name, 0, t),
+                refused,
+                "{len:#x}"
+            );
+            assert_eq!(longest_candidate(b"?.dll", &name), len);
+            let want = if refused {
+                RequirePlan::Refuse
+            } else {
+                RequirePlan::Original
+            };
+            assert_eq!(plan(b"?.dll", &name, Mode::Off), want, "{len:#x}");
+        }
+    }
+
+    #[test]
+    fn candidate_len_at_follows_the_walk() {
+        let template = b"a/?.dll; b/?.so ;c";
+        let name = b"mod";
+        let table: [(u64, Option<usize>); 5] = [
+            (0, Some(9)),
+            (7, Some(9)),
+            (16, Some(4)),
+            (18, None),
+            (u64::MAX, None),
+        ];
+        for (index, want) in table {
+            assert_eq!(candidate_len_at(template, name, index), want, "{index}");
+        }
+        let all: Vec<usize> = require_candidates(template, name)
+            .map(|c| c.len())
+            .collect();
+        assert_eq!(all, [9, 9, 4]);
+        assert!(!candidate_refused(template, name, u64::MAX, &CountOnly));
+    }
+
+    #[test]
+    fn a_later_overlong_template_refuses_the_whole_call() {
+        let mut cpath = b"?.dll;".to_vec();
+        cpath.extend(bytes(0x100, b'd'));
+        cpath.extend_from_slice(b"/?.dll");
+        for mode in [Mode::Off, Mode::Observe, Mode::Enforce] {
+            let env = Env::new(mode);
+            assert_eq!(
+                require_c_loader_plan(&cpath, b"m", &env, &mut Vec::new(), &CountOnly),
+                RequirePlan::Refuse,
+                "{mode:?}"
+            );
+            assert_eq!(env.calls.get(), 0, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn steam_027_off_still_bounds_and_otherwise_calls_the_original() {
+        let long_root = bytes(0x100, b'r');
+        assert_eq!(plan(b"?", &long_root, Mode::Off), RequirePlan::Refuse);
+        let env = Env::new(Mode::Off);
+        for (cpath, root) in [
+            (&b"?.dll;sub/?.dll"[..], &b"m"[..]),
+            (b"", b"m"),
+            (b";;", b""),
+            (b"noq;?", b"m"),
+        ] {
+            assert_eq!(
+                require_c_loader_plan(cpath, root, &env, &mut Vec::new(), &CountOnly),
+                RequirePlan::Original
+            );
+        }
+        assert_eq!(env.calls.get(), 0);
+    }
+
+    #[test]
+    fn an_empty_root_is_bounded_by_the_templates_alone() {
+        let mut cpath = bytes(0xFF, b'f');
+        assert_eq!(plan(&cpath, b"", Mode::Off), RequirePlan::Original);
+        cpath.push(b'f');
+        assert_eq!(plan(&cpath, b"", Mode::Off), RequirePlan::Refuse);
+    }
+
+    #[test]
+    fn a_rewritten_cpath_is_bounded() {
+        let t = &CountOnly;
+        let fits = bytes(0xFF, b'f');
+        let mut over = fits.clone();
+        over.push(b'f');
+        let mut two = fits.clone();
+        two.push(b';');
+        two.extend_from_slice(&over);
+        assert_eq!(
+            bound_rewrite(RequirePlan::Rewrite(fits.clone()), t),
+            RequirePlan::Rewrite(fits)
+        );
+        assert_eq!(
+            bound_rewrite(RequirePlan::Rewrite(over), t),
+            RequirePlan::Refuse
+        );
+        assert_eq!(
+            bound_rewrite(RequirePlan::Rewrite(two), t),
+            RequirePlan::Refuse
+        );
+        assert_eq!(
+            bound_rewrite(RequirePlan::Original, t),
+            RequirePlan::Original
+        );
+        assert_eq!(bound_rewrite(RequirePlan::Refuse, t), RequirePlan::Refuse);
+    }
+
+    #[test]
+    fn helpers_never_panic_on_any_bytes() {
+        let raw: Vec<u8> = b"?;; \t\r\n.ab\\/\xff"
+            .iter()
+            .copied()
+            .cycle()
+            .take(700)
+            .collect();
+        for n in [0, 1, 2, 0xFF, 0x100, 0x101, 700] {
+            let s = raw.get(..n).unwrap_or(&raw);
+            let _ = copied_len(s, NameCopy::Root);
+            let _ = longest_candidate(s, s);
+            for i in [0, 1, n as u64, u64::MAX] {
+                let _ = candidate_len_at(s, s, i);
+            }
+        }
+    }
+
+    #[test]
+    fn failure_values_are_the_routines_own() {
+        assert_eq!(NOTHING_FOUND, 0);
+        assert_eq!(END_OF_TEMPLATE, -1);
+        assert_eq!(crate::lua::loadlib::LOAD_FAILED, 0);
+    }
+}

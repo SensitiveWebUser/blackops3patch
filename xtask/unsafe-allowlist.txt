@@ -1,0 +1,3 @@
+crates/blackops3patch/src/exceptions/mod.rs
+crates/blackops3patch/src/net/msg.rs
+crates/blackops3patch/src/net/scratch.rs

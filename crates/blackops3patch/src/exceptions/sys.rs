@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 The BlackOps3Patch Authors
+
+use core::ffi::{CStr, c_void};
+use core::sync::atomic::Ordering;
+use std::io::Write as _;
+use std::mem::ManuallyDrop;
+use std::os::windows::io::{FromRawHandle as _, IntoRawHandle as _, RawHandle};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD, RtlPcToFileHeader, SetUnhandledExceptionFilter,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleFileNameA, GetModuleHandleA, GetProcAddress,
+};
+use windows_sys::Win32::System::Memory::{
+    MEM_COMMIT, MEM_IMAGE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, VirtualProtect, VirtualQuery,
+};
+use windows_sys::Win32::System::SystemInformation::{GetSystemWindowsDirectoryA, GetTickCount64};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessId, GetCurrentThreadId, OpenProcess, PROCESS_ALL_ACCESS, Sleep,
+};
+
+use super::dispatcher::{self, CodeMemory};
+use super::{
+    Claim, CrashEntry, CrashFns, CrashHeader, CrashLog, DebugRegs, Decision, Edits, Fault, Known,
+    LineOut, ModuleName, ModuleTable, Regs, StackReader, Statics, ZwContinueFn,
+};
+use crate::protections::CountWhileLogging;
+use crate::state::{EXC, GAME};
+
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(core::mem::size_of::<CONTEXT>() == 0x4D0);
+    assert!(core::mem::offset_of!(CONTEXT, Dr7) == 0x70);
+    assert!(core::mem::offset_of!(CONTEXT, Rip) == 0xF8);
+    assert!(core::mem::size_of::<EXCEPTION_RECORD>() == 0x98);
+};
+
+static CLIENTFIELD_MSG: &CStr = game_data::exceptions::CLIENTFIELD_DOES_NOT_EXIST;
+
+fn statics() -> Statics {
+    Statics {
+        empty_string: super::empty_string_ptr(),
+        clientfield_msg: CLIENTFIELD_MSG.as_ptr() as u64,
+        runtime_error_return: runtime_error_returned as *const () as u64,
+    }
+}
+
+/// Planted as the script-runtime-error rows' return address: reached only if the error function
+/// returns, and the frame below cannot be resumed, so it faults into the crash path.
+#[unsafe(naked)]
+extern "C" fn runtime_error_returned() -> ! {
+    core::arch::naked_asm!("xor eax, eax", "mov eax, dword ptr [rax]", "ud2")
+}
+
+fn frame(er: &EXCEPTION_RECORD, ctx: &CONTEXT) -> super::Frame {
+    let span = |p: u64, len: usize| p..p.saturating_add(len as u64);
+    super::Frame {
+        rsp: ctx.Rsp,
+        live: [
+            span(
+                core::ptr::from_ref(ctx) as u64,
+                core::mem::size_of::<CONTEXT>(),
+            ),
+            span(
+                core::ptr::from_ref(er) as u64,
+                core::mem::size_of::<EXCEPTION_RECORD>(),
+            ),
+        ],
+    }
+}
+
+fn proc_address(module: &CStr, name: &CStr) -> usize {
+    // SAFETY: NUL-terminated strings that outlive the calls; a null module fails, not faults.
+    unsafe {
+        let m = GetModuleHandleA(module.as_ptr().cast());
+        if m.is_null() {
+            return 0;
+        }
+        GetProcAddress(m, name.as_ptr().cast()).map_or(0, |f| f as usize)
+    }
+}
+
+struct LiveCode;
+
+impl CodeMemory for LiveCode {
+    fn read(&self, addr: u64, out: &mut [u8]) -> bool {
+        use game_data::Memory as _;
+        usize::try_from(addr).is_ok_and(|a| crate::mem::ProbedMemory.read(a, out).is_ok())
+    }
+
+    fn unprotect(&mut self, addr: u64, len: usize) -> Result<u32, u32> {
+        let mut old = 0u32;
+        // SAFETY: VirtualProtect validates the range and fails instead of faulting.
+        let ok =
+            unsafe { VirtualProtect(addr as *const c_void, len, PAGE_EXECUTE_READWRITE, &mut old) };
+        if ok != 0 {
+            Ok(old)
+        } else {
+            // SAFETY: no preconditions.
+            Err(unsafe { windows_sys::Win32::Foundation::GetLastError() })
+        }
+    }
+
+    fn reprotect(&mut self, addr: u64, len: usize, old: u32) {
+        let mut ignored = 0u32;
+        // SAFETY: as `unprotect`; the result is ignored.
+        let _ = unsafe { VirtualProtect(addr as *const c_void, len, old, &mut ignored) };
+    }
+
+    fn write(&mut self, addr: u64, bytes: &[u8]) {
+        // SAFETY: called only right after a successful `unprotect` of this mapped ntdll range.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()) };
+    }
+}
+
+fn open_crash_log() -> Option<CrashLog> {
+    let path = crate::paths::data_dir().join(contracts::files::CRASH_LOG);
+    match std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)
+    {
+        Ok(f) => Some(CrashLog {
+            handle: f.into_raw_handle() as usize,
+        }),
+        Err(e) => {
+            logging::warn!(
+                "crash: could not open {} ({e}) - crash entries will not be written",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+struct HandleOut(RawHandle);
+
+impl LineOut for HandleOut {
+    fn write(&mut self, bytes: &[u8]) {
+        // SAFETY: the handle from `open_crash_log` is never closed; ManuallyDrop keeps it open.
+        let mut f = ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(self.0) });
+        let _ = f.write_all(bytes);
+    }
+}
+
+fn crash_out() -> Option<HandleOut> {
+    EXC.crash_log
+        .get()
+        .map(|l| HandleOut(l.handle as RawHandle))
+}
+
+struct LiveStack;
+
+impl StackReader for LiveStack {
+    fn read_u64(&self, addr: u64) -> Option<u64> {
+        use game_data::MemoryExt as _;
+        let a = usize::try_from(addr).ok()?;
+        if crate::mem::is_bad_read_ptr(a) {
+            return None;
+        }
+        crate::mem::ProbedMemory.u64(a).ok()
+    }
+}
+
+struct LiveModules;
+
+impl ModuleTable for LiveModules {
+    fn code_image_base(&self, addr: u64) -> Option<u64> {
+        let a = usize::try_from(addr).ok()?;
+        // SAFETY: MEMORY_BASIC_INFORMATION is plain data; all-zero is a valid value.
+        let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { core::mem::zeroed() };
+        let want = core::mem::size_of::<MEMORY_BASIC_INFORMATION>();
+        // SAFETY: VirtualQuery fails for addresses it cannot describe; `mbi` is a valid out-buffer.
+        let got = unsafe { VirtualQuery(a as *const c_void, &mut mbi, want) };
+        let exec =
+            PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        (got == want && mbi.State == MEM_COMMIT && mbi.Type == MEM_IMAGE && mbi.Protect & exec != 0)
+            .then_some(mbi.AllocationBase as u64)
+    }
+
+    fn file_name(&self, base: u64, out: &mut ModuleName) -> bool {
+        module_file_name(base as *mut c_void, out)
+    }
+}
+
+fn module_file_name(base: *mut c_void, out: &mut ModuleName) -> bool {
+    let cap = u32::try_from(out.bytes.len()).unwrap_or(0);
+    // SAFETY: the buffer is `cap` bytes; a non-module address makes the call return 0.
+    let n = unsafe { GetModuleFileNameA(base, out.bytes.as_mut_ptr(), cap) };
+    let n = usize::try_from(n).unwrap_or(0).min(out.bytes.len());
+    let got = out.bytes.get(..n).unwrap_or(&[]);
+    out.len = got.iter().position(|&b| b == 0).unwrap_or(n);
+    out.len != 0
+}
+
+struct KnownModules {
+    bases: [u64; 3],
+    windows_dir: ModuleName,
+}
+
+static KNOWN: std::sync::OnceLock<KnownModules> = std::sync::OnceLock::new();
+
+fn capture_known_modules() -> KnownModules {
+    static ANCHOR: u8 = 0;
+    let mut own: windows_sys::Win32::Foundation::HMODULE = core::ptr::null_mut();
+    // SAFETY: FROM_ADDRESS takes our own static; UNCHANGED_REFCOUNT needs no release.
+    unsafe {
+        windows_sys::Win32::System::LibraryLoader::GetModuleHandleExA(
+            windows_sys::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                | windows_sys::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            (&raw const ANCHOR).cast(),
+            &mut own,
+        )
+    };
+    // SAFETY: NUL-terminated names; GetModuleHandleA(NULL) is the process image.
+    let (game, proxy) = unsafe {
+        (
+            GetModuleHandleA(core::ptr::null()) as u64,
+            GetModuleHandleA(c"dsound.dll".as_ptr().cast()) as u64,
+        )
+    };
+    let mut windows_dir = ModuleName::default();
+    let cap = u32::try_from(windows_dir.bytes.len()).unwrap_or(0);
+    // SAFETY: the buffer is `cap` bytes; failure or overflow leaves the folder unknown.
+    let n = unsafe { GetSystemWindowsDirectoryA(windows_dir.bytes.as_mut_ptr(), cap) };
+    if n < cap {
+        windows_dir.len = usize::try_from(n).unwrap_or(0);
+    }
+    KnownModules {
+        bases: [game, own as u64, proxy],
+        windows_dir,
+    }
+}
+
+fn unix_time() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn header() -> CrashHeader {
+    CrashHeader {
+        version: contracts::version::VERSION_COMMIT,
+        time: unix_time(),
+    }
+}
+
+pub fn open_log() {
+    if EXC.crash_log.get().is_none()
+        && let Some(log) = open_crash_log()
+    {
+        let _ = EXC.crash_log.set(log);
+    }
+}
+
+pub fn install_hook() -> bool {
+    let _ = KNOWN.get_or_init(capture_known_modules);
+    open_log();
+    let _ = EXC.crash_fns.set(CrashFns {
+        nt_suspend_process: proc_address(c"ntdll", c"NtSuspendProcess"),
+    });
+    let zw = proc_address(c"ntdll.dll", c"ZwContinue");
+    if zw == 0 {
+        logging::error!("exceptions: ntdll!ZwContinue not found, exception hook NOT installed");
+        return false;
+    }
+    // SAFETY: `zw` is ntdll's ZwContinue export, whose ABI is `NTSTATUS(PCONTEXT, BOOLEAN)`.
+    let zw: ZwContinueFn = unsafe { core::mem::transmute::<usize, ZwContinueFn>(zw) };
+    let _ = EXC.zw_continue.set(zw);
+
+    let d = proc_address(c"ntdll.dll", c"KiUserExceptionDispatcher") as u64;
+    let hook = except_hook as *const () as usize as u64;
+    let ok = dispatcher::install(&mut LiveCode, d, hook, &mut |a| logging::info!("{a}"));
+    if ok {
+        install_unhandled_filter();
+    }
+    ok
+}
+
+fn install_unhandled_filter() {
+    EXC.previous_filter.get_or_init(|| {
+        // SAFETY: a filter of the right signature in this never-unloaded module.
+        unsafe { SetUnhandledExceptionFilter(Some(unhandled_filter)) }.map_or(0, |f| f as usize)
+    });
+}
+
+unsafe extern "system" fn unhandled_filter(info: *const EXCEPTION_POINTERS) -> i32 {
+    type Filter = unsafe extern "system" fn(*const EXCEPTION_POINTERS) -> i32;
+    const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+    // SAFETY: null or the system's live pointers, valid for this call.
+    if let Some(p) = unsafe { info.as_ref() }
+        && !p.ExceptionRecord.is_null()
+        && !p.ContextRecord.is_null()
+    {
+        // SAFETY: just checked; nothing else uses them during the call.
+        let (er, ctx) = unsafe { (&*p.ExceptionRecord, &mut *p.ContextRecord) };
+        if super::log_when_unhandled(er.ExceptionFlags) {
+            crash_branch(
+                er,
+                ctx,
+                super::crash::stack_len_for(er.ExceptionCode as u32),
+                false,
+            );
+        }
+    }
+    match EXC.previous_filter.get() {
+        Some(&f) if f != 0 => {
+            // SAFETY: the filter the system returned at install, with this signature.
+            unsafe { core::mem::transmute::<usize, Filter>(f)(info) }
+        }
+        _ => EXCEPTION_CONTINUE_SEARCH,
+    }
+}
+
+fn resume(ctx: &mut CONTEXT) {
+    if let Some(zw) = EXC.zw_continue.get() {
+        // SAFETY: `ctx` is the faulting thread's context handed to us by the dispatcher.
+        let _ = unsafe { zw((ctx as *mut CONTEXT).cast(), 0) };
+    }
+}
+
+fn apply(ctx: &mut CONTEXT, e: Edits) {
+    let set = |reg: &mut u64, v: Option<u64>| {
+        if let Some(v) = v {
+            *reg = v;
+        }
+    };
+    set(&mut ctx.Rax, e.rax);
+    set(&mut ctx.Rcx, e.rcx);
+    set(&mut ctx.Rdx, e.rdx);
+    set(&mut ctx.Rsi, e.rsi);
+    set(&mut ctx.R8, e.r8);
+    set(&mut ctx.Rip, e.rip);
+    set(&mut ctx.Rsp, e.rsp);
+}
+
+/// Takes no lock of ours and does not allocate.
+pub unsafe extern "system" fn except_hook(er: *mut EXCEPTION_RECORD, ctx: *mut CONTEXT) {
+    if er.is_null() || ctx.is_null() {
+        return;
+    }
+    // SAFETY: the dispatcher's live record and context, valid and unaliased for this call.
+    let (er, ctx) = unsafe { (&*er, &mut *ctx) };
+    let fault = Fault {
+        address: er.ExceptionAddress as u64,
+        code: er.ExceptionCode as u32,
+        flags: er.ExceptionFlags,
+    };
+    let game = GAME.get();
+    match super::classify_opt(game, &fault) {
+        Decision::NotHandled => {}
+        Decision::Redirect(row) => {
+            if let Some(g) = game {
+                redirect_branch(g, row, er, ctx);
+            }
+        }
+        Decision::ScriptError => {
+            if let Some(g) = game {
+                script_branch(g, er, ctx);
+            }
+        }
+        Decision::Dump { stack_len, fatal } => crash_branch(er, ctx, stack_len, fatal),
+    }
+}
+
+fn redirect_branch(
+    game: &game_data::Game,
+    row: super::RedirectRow,
+    er: &EXCEPTION_RECORD,
+    ctx: &mut CONTEXT,
+) {
+    let edits = super::redirect_edits(game, row.redirect, &statics(), &frame(er, ctx));
+    let pushed = |e: &Edits| match (e.rsp, e.push) {
+        (Some(at), Some(value)) => {
+            super::script::EntryStore::store_u64(&mut ProbedStore, at, value)
+        }
+        _ => true,
+    };
+    let Some(edits) = edits.filter(pushed) else {
+        let (stack_len, fatal) = super::dump_for(er.ExceptionCode as u32);
+        crash_branch(er, ctx, stack_len, fatal);
+        return;
+    };
+    super::count_recovery(&super::RECOVERY_COUNTERS, row.index);
+    super::record_recovery(row.index, &CountWhileLogging);
+    apply(ctx, edits);
+    resume(ctx);
+}
+
+fn script_branch(game: &game_data::Game, er: &EXCEPTION_RECORD, ctx: &mut CONTEXT) {
+    let se =
+        super::script::script_error(game, &crate::mem::ProbedMemory, ctx.Rip, ctx.Rsp, ctx.Rcx);
+    if !super::script::emulate_entry_store(&se, ctx.Rbx, &mut ProbedStore) {
+        let (stack_len, fatal) = super::dump_for(er.ExceptionCode as u32);
+        crash_branch(er, ctx, stack_len, fatal);
+        return;
+    }
+    ctx.Rip = se.rip;
+    ctx.Rsp = se.rsp;
+    super::record_script_error(se.fatal, &CountWhileLogging);
+    if se.fatal {
+        if let Some(mut out) = crash_out() {
+            super::render_script_fatal(
+                &mut out,
+                &header(),
+                ctx.Rcx,
+                se.fs_value,
+                se.message.as_bytes(),
+            );
+        }
+        crate::report::show_fatal_script_error();
+        std::process::exit(0);
+    }
+    resume(ctx);
+}
+
+struct ProbedStore;
+
+impl super::script::EntryStore for ProbedStore {
+    fn store_u64(&mut self, at: u64, value: u64) -> bool {
+        let Ok(at) = usize::try_from(at) else {
+            return false;
+        };
+        let bytes = value.to_le_bytes();
+        let mut written = 0usize;
+        // SAFETY: WriteProcessMemory validates the range and fails instead of faulting.
+        let ok = unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                at as *const c_void,
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                &mut written,
+            )
+        };
+        ok != 0 && written == bytes.len()
+    }
+}
+
+const WRITER_WAIT_MS: u64 = 5_000;
+
+fn crash_branch(er: &EXCEPTION_RECORD, ctx: &CONTEXT, stack_len: usize, fatal: bool) {
+    // SAFETY: no preconditions.
+    let self_tid = unsafe { GetCurrentThreadId() };
+    // SAFETY: no preconditions; reads a shared page, no lock.
+    let begun = unsafe { GetTickCount64() };
+    let mut wait = || {
+        // SAFETY: no preconditions; takes no lock.
+        unsafe { Sleep(1) };
+        // SAFETY: as above.
+        unsafe { GetTickCount64() }.wrapping_sub(begun) < WRITER_WAIT_MS
+    };
+    if super::claim_dump(&EXC.dump_owner, self_tid, fatal, &mut wait) == Claim::Write {
+        if let Some(mut out) = crash_out() {
+            let entry = crash_entry(er, ctx, stack_len);
+            super::render_crash_entry(&mut out, &header(), &entry, &LiveStack);
+        }
+        EXC.dump_owner.store(0, Ordering::SeqCst);
+        if fatal {
+            super::let_fatal_writer_finish(&EXC.dump_owner, &mut wait);
+        }
+    }
+    if fatal {
+        suspend_process();
+    }
+}
+
+fn crash_entry(er: &EXCEPTION_RECORD, ctx: &CONTEXT, stack_len: usize) -> CrashEntry {
+    let address = er.ExceptionAddress as u64;
+    let mut module_base: *mut c_void = core::ptr::null_mut();
+    // SAFETY: RtlPcToFileHeader only walks the loader's module list; the out pointer is valid.
+    unsafe { RtlPcToFileHeader(er.ExceptionAddress, &mut module_base) };
+    let mut module = ModuleName::default();
+    if !module_base.is_null() {
+        let _ = module_file_name(module_base, &mut module);
+    }
+    let game_base = match GAME.get() {
+        Some(g) => g.base as u64,
+        // SAFETY: GetModuleHandleA(NULL) reads the process image base; no preconditions.
+        None => (unsafe { GetModuleHandleA(core::ptr::null()) }) as u64,
+    };
+    let known = match KNOWN.get() {
+        Some(k) => Known {
+            bases: k.bases,
+            windows_dir: k.windows_dir.as_bytes(),
+        },
+        None => Known {
+            bases: [game_base, 0, 0],
+            windows_dir: &[],
+        },
+    };
+    let culprit = super::find_culprit(address, ctx.Rsp, &LiveStack, &LiveModules, &known);
+    CrashEntry {
+        code: er.ExceptionCode as u32,
+        game_base,
+        culprit,
+        module,
+        module_base: module_base as u64,
+        address,
+        regs: Regs {
+            rax: ctx.Rax,
+            rbx: ctx.Rbx,
+            rcx: ctx.Rcx,
+            rdx: ctx.Rdx,
+            rsi: ctx.Rsi,
+            rdi: ctx.Rdi,
+            rbp: ctx.Rbp,
+            rsp: ctx.Rsp,
+            r8: ctx.R8,
+            r9: ctx.R9,
+            r10: ctx.R10,
+            r11: ctx.R11,
+            r12: ctx.R12,
+            r13: ctx.R13,
+            r14: ctx.R14,
+            r15: ctx.R15,
+            rip: ctx.Rip,
+        },
+        debug: DebugRegs {
+            dr0: ctx.Dr0,
+            dr1: ctx.Dr1,
+            dr2: ctx.Dr2,
+            dr3: ctx.Dr3,
+            dr7: ctx.Dr7,
+        },
+        stack_len,
+        fired: crate::protections::registry::REGISTRY,
+    }
+}
+
+fn suspend_process() {
+    type NtSuspendProcess = unsafe extern "system" fn(HANDLE) -> i32;
+    // SAFETY: no preconditions; a null handle is handled.
+    let h = unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, GetCurrentProcessId()) };
+    let f = EXC.crash_fns.get().map_or(0, |f| f.nt_suspend_process);
+    if !h.is_null() && f != 0 {
+        // SAFETY: `f` is ntdll's NtSuspendProcess export, `NTSTATUS(HANDLE)`.
+        unsafe { core::mem::transmute::<usize, NtSuspendProcess>(f)(h) };
+    }
+    if !h.is_null() {
+        // SAFETY: `h` is a handle we opened. Reached in practice only if the suspend failed.
+        unsafe { CloseHandle(h) };
+    }
+}
+
+pub fn write_log_line(line: core::fmt::Arguments<'_>) {
+    if let Some(mut out) = crash_out() {
+        out.write(format!("{line}\r\n").as_bytes());
+    }
+}
+
+pub fn write_panic_entry(file: &str, line: u32, msg: core::fmt::Arguments<'_>) {
+    if let Some(mut out) = crash_out() {
+        super::render_panic_entry(&mut out, &header(), file, line, msg);
+    }
+}
+
+#[cfg(test)]
+mod throw_tests;

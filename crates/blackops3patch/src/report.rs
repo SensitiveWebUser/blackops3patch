@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 The BlackOps3Patch Authors
+
+use core::ffi::CStr;
+use core::fmt;
+
+pub const CAPTION: &str = "BlackOps3Patch";
+pub const CAPTION_C: &CStr = c"BlackOps3Patch";
+
+pub const TEXT_MAX: usize = 1023;
+
+pub const FATAL_SCRIPT_TEXT: &CStr = c"Unfortunately, a fatal script error has occurred in Black Ops III. The error has been recorded in steamapps/common/Black Ops III/blackops3patch/crashes.log.";
+pub const FATAL_SCRIPT_CAPTION: &CStr = c"Fatal Script Error";
+
+const UNSUPPORTED_HEAD: &str = "BlackOps3Patch does not support this Black Ops III build, so it has not loaded and the game is NOT protected. Do not play online until it is.\n\nThis usually means the game was updated. Check for a new version of BlackOps3Patch - verifying your game files will not help.\n\n";
+const SUPPORTED_HEAD: &str = "BlackOps3Patch could not apply its Arxan integrity bypass, so it has not loaded and the game is running without its protections.\n\nReason: ";
+const IDS_HEAD: &str = "Please include these values in any report:\n";
+
+pub const HOOKING_FAILURE_TEXT: &str = "BlackOps3Patch is NOT protecting this game: it could not start, so nothing was changed in the game.\n\nClose the game, restart the PC and try again. If this comes back, open the BlackOps3Patch installer and choose Repair, and check whether antivirus or another game tool is blocking it. Until then, do not play online.";
+
+// EXC-029: Game builds the patch does not know.
+pub fn install_failure_text(
+    supported_build: bool,
+    reason: &str,
+    ids: Option<pe::HeaderIds>,
+) -> String {
+    let (ts, size, entry) = ids.map_or((0, 0, 0), |h| {
+        (h.time_date_stamp, h.size_of_image, h.entry_point)
+    });
+    let lines = contracts::game_build::build_report_lines(ts, size, entry);
+    let mut text = if supported_build {
+        format!("{SUPPORTED_HEAD}{reason}\n\n{IDS_HEAD}{lines}")
+    } else {
+        format!("{UNSUPPORTED_HEAD}{IDS_HEAD}{lines}")
+    };
+    truncate_bytes(&mut text, TEXT_MAX);
+    text
+}
+
+fn truncate_bytes(s: &mut String, max: usize) {
+    if s.len() <= max {
+        return;
+    }
+    let mut at = max;
+    while !s.is_char_boundary(at) {
+        at = at.saturating_sub(1);
+    }
+    s.truncate(at);
+}
+
+pub struct FailureLogLine {
+    pub supported_build: bool,
+    pub ids: Option<pe::HeaderIds>,
+}
+
+impl fmt::Display for FailureLogLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.ids {
+            Some(h) => write!(
+                f,
+                "arxan: patches NOT applied ({}). TimeDateStamp={:08X} SizeOfImage={:08X} EntryPoint={:08X}",
+                if self.supported_build {
+                    "supported build"
+                } else {
+                    "UNSUPPORTED BUILD"
+                },
+                h.time_date_stamp,
+                h.size_of_image,
+                h.entry_point
+            ),
+            None => f.write_str("arxan: patches NOT applied - no readable PE header"),
+        }
+    }
+}
+
+pub const STEAM_SWAPS_NAME: &str = "Steam interface replacements";
+pub const EXCEPTION_HOOK_NAME: &str = "exception handler";
+pub const IAT_HOOK_NAME: &str = "IsProcessorFeaturePresent fast-fail hook";
+
+pub const WATCHER_NAME: &str = "settings watcher (settings you change need a game restart)";
+
+pub const CONF_UNREADABLE_TEXT: &str = "BlackOps3Patch could not read its settings file, so it is using the default settings: there is no network password, and only Steam friends can join your lobby.\n\nIt keeps trying, and uses your settings as soon as it can read them. Another program may be using the file, or its permissions may be wrong: blackops3patch.conf, in the blackops3patch folder in the game folder.";
+
+pub const DEGRADED_HEAD: &str = "BlackOps3Patch is running, but some of its protections could not be installed, so the game is less protected than usual:\n\n";
+const DEGRADED_TAIL: &str = "\n\nThe game keeps running. If this happens every time, please report it and include crashes.log from the blackops3patch folder in the game folder.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthDown {
+    Hooks(crate::hooks::MissingHooks),
+    Filters(usize),
+    Steam,
+    Worker,
+}
+
+impl From<crate::hooks::MissingHooks> for AuthDown {
+    fn from(m: crate::hooks::MissingHooks) -> Self {
+        AuthDown::Hooks(m)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DegradedSummary {
+    names: Vec<&'static str>,
+    peer_auth: Option<AuthDown>,
+}
+
+impl DegradedSummary {
+    pub fn protective_names(&self) -> &[&'static str] {
+        &self.names
+    }
+
+    pub fn with_peer_auth_unavailable(
+        base: Option<DegradedSummary>,
+        missing: impl Into<AuthDown>,
+    ) -> DegradedSummary {
+        let mut s = base.unwrap_or(DegradedSummary {
+            names: Vec::new(),
+            peer_auth: None,
+        });
+        s.peer_auth = Some(missing.into());
+        s
+    }
+
+    pub fn with_patches_missing(
+        base: Option<DegradedSummary>,
+        patches: Vec<&'static str>,
+    ) -> Option<DegradedSummary> {
+        if patches.is_empty() {
+            return base;
+        }
+        let mut s = base.unwrap_or(DegradedSummary {
+            names: Vec::new(),
+            peer_auth: None,
+        });
+        s.names.extend(patches);
+        Some(s)
+    }
+
+    #[cfg(test)]
+    pub fn peer_auth_unavailable(&self) -> Option<AuthDown> {
+        self.peer_auth
+    }
+}
+
+pub const PEER_AUTH_UNAVAILABLE_TEXT: &str = "Online play is blocked this session, including games with other PCs on your local network. A protection that keeps other players' traffic from harming your game could not be installed, so BlackOps3Patch refuses traffic from other players instead of leaving you unprotected. Campaign, offline and split-screen play still work, and the network password is not used. If the protection that failed is the network receive filter itself, some network traffic may still reach the game. Restarting the game may help.";
+
+pub const PEER_AUTH_WORKER_TEXT: &str = "Online play is blocked this session, including games with other PCs on your local network. The handshake worker that sets up secure connections with other players failed to start, so BlackOps3Patch refuses traffic from other players instead of leaving you unprotected. Campaign, offline and split-screen play still work, and the network password is not used. Restarting the game may help.";
+
+fn peer_auth_text(why: AuthDown) -> &'static str {
+    match why {
+        AuthDown::Worker => PEER_AUTH_WORKER_TEXT,
+        AuthDown::Hooks(_) | AuthDown::Filters(_) | AuthDown::Steam => PEER_AUTH_UNAVAILABLE_TEXT,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerAuthUnavailableLine(pub AuthDown);
+
+impl fmt::Display for PeerAuthUnavailableLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "install: peer authentication unavailable ({})",
+            AuthDownReason(self.0)
+        )
+    }
+}
+
+pub struct AuthDownReason(pub AuthDown);
+
+impl fmt::Display for AuthDownReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            AuthDown::Hooks(m) => write!(
+                f,
+                "{} of {} auth hooks not running",
+                m.count(),
+                crate::hooks::AUTH_SET.len()
+            ),
+            AuthDown::Filters(n) => write!(
+                f,
+                "{n} of {} remote-input protections not running",
+                crate::hooks::ONLINE_EXTRA.len()
+            ),
+            AuthDown::Steam => f.write_str("steam interface replacements not installed"),
+            AuthDown::Worker => f.write_str("handshake worker not started"),
+        }
+    }
+}
+
+impl fmt::Display for DegradedSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "install: running without protections: {}",
+            self.names.join(", ")
+        )
+    }
+}
+
+/// `None` for a complete install. Without the exception hook the IAT hook is skipped on purpose,
+/// so only the cause is named. Cosmetic hooks never count.
+pub fn degraded_summary(
+    h: &crate::hooks::Report,
+    steam: bool,
+    iat: bool,
+    exc: bool,
+) -> Option<DegradedSummary> {
+    let mut names: Vec<&'static str> = h.not_live().collect();
+    if !steam {
+        names.push(STEAM_SWAPS_NAME);
+    }
+    if !exc {
+        names.push(EXCEPTION_HOOK_NAME);
+    } else if !iat {
+        names.push(IAT_HOOK_NAME);
+    }
+    (!names.is_empty()).then_some(DegradedSummary {
+        names,
+        peer_auth: None,
+    })
+}
+
+pub fn degraded_text(s: &DegradedSummary) -> String {
+    let mut sections = Vec::new();
+    if let Some(why) = s.peer_auth {
+        sections.push(peer_auth_text(why).to_owned());
+    }
+    if !s.names.is_empty() {
+        sections.push(format!("{DEGRADED_HEAD}{}", s.names.join(", ")));
+    }
+    format!("{}{DEGRADED_TAIL}", sections.join("\n\n"))
+}
+
+enum Notice {
+    Empty,
+    Pending(DegradedSummary),
+    Done,
+}
+
+static NOTICE: std::sync::Mutex<Notice> = std::sync::Mutex::new(Notice::Empty);
+
+fn notice() -> std::sync::MutexGuard<'static, Notice> {
+    NOTICE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Replaces one not shown yet. Only stores the summary: showing it here would hold the lifecycle lock while the box is open.
+pub fn queue_degraded_notice(s: DegradedSummary) {
+    let mut n = notice();
+    if !matches!(*n, Notice::Done) {
+        *n = Notice::Pending(s);
+    }
+}
+
+pub fn take_degraded_notice() -> Option<DegradedSummary> {
+    match core::mem::replace(&mut *notice(), Notice::Done) {
+        Notice::Pending(s) => Some(s),
+        Notice::Empty | Notice::Done => None,
+    }
+}
+
+#[cfg(windows)]
+pub fn show_degraded_notice() {
+    if let Some(s) = take_degraded_notice() {
+        spawn_warning_box(degraded_text(&s));
+    }
+}
+
+#[cfg(windows)]
+pub fn show_degraded_notice_here() {
+    if let Some(s) = take_degraded_notice() {
+        show_warning_box(&degraded_text(&s));
+    }
+}
+
+#[cfg(windows)]
+pub fn show_conf_unreadable() {
+    spawn_warning_box(CONF_UNREADABLE_TEXT.to_owned());
+}
+
+#[cfg(windows)]
+fn spawn_warning_box(text: String) {
+    let spawned = std::thread::Builder::new()
+        .name(String::from("blackops3patch-notice"))
+        .spawn(move || show_warning_box(&text));
+    if let Err(e) = spawned {
+        logging::warn!("install: a warning box was not shown ({e})");
+    }
+}
+
+#[cfg(windows)]
+pub fn show_warning_box(text: &str) {
+    show_box(text, sys::DEGRADED_FLAGS);
+}
+
+#[cfg(windows)]
+fn show_box(text: &str, flags: u32) {
+    let cut = text.split('\0').next().unwrap_or("");
+    if let Ok(c) = std::ffi::CString::new(cut) {
+        sys::message_box(&c, CAPTION_C, flags);
+    }
+}
+
+#[cfg(windows)]
+mod sys {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxA,
+    };
+
+    pub const INSTALL_FAILURE_FLAGS: u32 = MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND;
+    pub const DEGRADED_FLAGS: u32 = MB_OK | MB_ICONWARNING | MB_TOPMOST;
+
+    pub fn message_box(text: &core::ffi::CStr, caption: &core::ffi::CStr, flags: u32) {
+        // SAFETY: both strings are NUL-terminated and outlive the call; a null owner is allowed.
+        unsafe {
+            MessageBoxA(
+                core::ptr::null_mut(),
+                text.as_ptr().cast(),
+                caption.as_ptr().cast(),
+                flags,
+            )
+        };
+    }
+}
+
+#[cfg(windows)]
+pub fn report_install_failure(supported_build: bool, reason: &str) {
+    let ids =
+        game_data::build_detect::report_ids(&crate::mem::ProbedMemory, crate::paths::exe_base());
+    logging::warn!(
+        "{}",
+        FailureLogLine {
+            supported_build,
+            ids
+        }
+    );
+    show_box(
+        &install_failure_text(supported_build, reason, ids),
+        sys::INSTALL_FAILURE_FLAGS,
+    );
+}
+
+#[cfg(windows)]
+pub fn show_hooking_failure() {
+    show_box(HOOKING_FAILURE_TEXT, sys::INSTALL_FAILURE_FLAGS);
+}
+
+#[cfg(windows)]
+pub fn show_fatal_script_error() {
+    sys::message_box(
+        FATAL_SCRIPT_TEXT,
+        FATAL_SCRIPT_CAPTION,
+        windows_sys::Win32::UI::WindowsAndMessaging::MB_OK,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(ts: u32, size: u32, entry: u32) -> Option<pe::HeaderIds> {
+        Some(pe::HeaderIds {
+            time_date_stamp: ts,
+            size_of_image: size,
+            entry_point: entry,
+        })
+    }
+
+    #[test]
+    fn unsupported_text_is_byte_exact() {
+        let t = install_failure_text(false, "ignored", ids(0x1234_5678, 0x1D74_AC00, 0x02BD_334C));
+        assert_eq!(
+            t,
+            "BlackOps3Patch does not support this Black Ops III build, so it has not loaded and the game is NOT protected. Do not play online until it is.\n\nThis usually means the game was updated. Check for a new version of BlackOps3Patch - verifying your game files will not help.\n\nPlease include these values in any report:\n  TimeDateStamp: 0x12345678\n  SizeOfImage:   0x1D74AC00\n  EntryPoint:    0x02BD334C"
+        );
+    }
+
+    #[test]
+    fn supported_text_is_byte_exact() {
+        let t = install_failure_text(
+            true,
+            "Arxan checksum pattern count mismatch: expected 259, found 0",
+            ids(0x6A7B_6355, 0x1D75_BC00, 0x02BD_334C),
+        );
+        assert_eq!(
+            t,
+            "BlackOps3Patch could not apply its Arxan integrity bypass, so it has not loaded and the game is running without its protections.\n\nReason: Arxan checksum pattern count mismatch: expected 259, found 0\n\nPlease include these values in any report:\n  TimeDateStamp: 0x6A7B6355\n  SizeOfImage:   0x1D75BC00\n  EntryPoint:    0x02BD334C"
+        );
+    }
+
+    #[test]
+    fn unreadable_header_prints_zeros() {
+        let t = install_failure_text(false, "", None);
+        assert!(t.ends_with(
+            "  TimeDateStamp: 0x00000000\n  SizeOfImage:   0x00000000\n  EntryPoint:    0x00000000"
+        ));
+    }
+
+    #[test]
+    fn a_long_reason_is_truncated_to_1023_bytes() {
+        let reason = "r".repeat(2000);
+        let t = install_failure_text(true, &reason, ids(1, 2, 3));
+        assert_eq!(t.len(), 1023);
+        assert!(t.starts_with(SUPPORTED_HEAD));
+        assert!(t.ends_with('r'));
+    }
+
+    #[test]
+    fn truncation_never_splits_a_character() {
+        let reason = "\u{e9}".repeat(1000);
+        let t = install_failure_text(true, &reason, None);
+        assert!(t.len() <= 1023);
+        assert!(t.len() >= 1022);
+    }
+
+    #[test]
+    fn failure_log_lines_match_their_pinned_text() {
+        let l = FailureLogLine {
+            supported_build: false,
+            ids: ids(0x6A7B_6355, 0x1D75_BC00, 0x02BD_334C),
+        };
+        assert_eq!(
+            l.to_string(),
+            "arxan: patches NOT applied (UNSUPPORTED BUILD). TimeDateStamp=6A7B6355 SizeOfImage=1D75BC00 EntryPoint=02BD334C"
+        );
+        let l = FailureLogLine {
+            supported_build: true,
+            ids: ids(1, 2, 3),
+        };
+        assert!(
+            l.to_string()
+                .starts_with("arxan: patches NOT applied (supported build).")
+        );
+        let l = FailureLogLine {
+            supported_build: true,
+            ids: None,
+        };
+        assert_eq!(
+            l.to_string(),
+            "arxan: patches NOT applied - no readable PE header"
+        );
+    }
+
+    fn hooks_report(protective: &[(&'static str, bool)]) -> crate::hooks::Report {
+        crate::hooks::Report::with_protective(45, 0, protective)
+    }
+
+    fn all_hooks_missing() -> crate::hooks::Report {
+        let names: Vec<(&'static str, bool)> = crate::hooks::table::all()
+            .iter()
+            .map(|e| (e.name(), false))
+            .collect();
+        hooks_report(&names)
+    }
+
+    #[test]
+    fn a_healthy_install_is_not_degraded() {
+        let h = hooks_report(&[("hkA", true), ("hkB", true)]);
+        assert_eq!(degraded_summary(&h, true, true, true), None);
+    }
+
+    #[test]
+    fn missing_steam_swaps_are_named() {
+        let h = hooks_report(&[("hkA", true)]);
+        let d = degraded_summary(&h, false, true, true).unwrap();
+        assert_eq!(d.protective_names(), [STEAM_SWAPS_NAME]);
+    }
+
+    #[test]
+    fn a_missing_exception_hook_is_named_once() {
+        let h = hooks_report(&[("hkA", false)]);
+        let d = degraded_summary(&h, true, false, false).unwrap();
+        assert_eq!(d.protective_names(), ["hkA", EXCEPTION_HOOK_NAME]);
+        let d = degraded_summary(&hooks_report(&[]), true, false, true).unwrap();
+        assert_eq!(d.protective_names(), [IAT_HOOK_NAME]);
+    }
+
+    #[test]
+    fn degraded_text_names_every_missing_protection() {
+        let h = hooks_report(&[("hkA", false), ("hkB", false)]);
+        let d = degraded_summary(&h, true, true, true).unwrap();
+        let t = degraded_text(&d);
+        assert!(t.starts_with(DEGRADED_HEAD), "{t}");
+        assert!(t.contains("hkA, hkB"), "{t}");
+        let d = degraded_summary(&all_hooks_missing(), true, true, true).unwrap();
+        let t = degraded_text(&d);
+        assert!(t.len() > TEXT_MAX, "{}", t.len());
+        assert!(t.contains("hkP2PSendInstant"));
+        assert!(t.ends_with(DEGRADED_TAIL));
+    }
+
+    #[test]
+    fn degraded_log_line_lists_the_names() {
+        let h = hooks_report(&[("hkA", false)]);
+        let d = degraded_summary(&h, false, true, true).unwrap();
+        assert_eq!(
+            d.to_string(),
+            format!("install: running without protections: hkA, {STEAM_SWAPS_NAME}")
+        );
+    }
+
+    #[test]
+    fn a_queued_notice_is_taken_once() {
+        let d = degraded_summary(&hooks_report(&[("hkA", false)]), true, true, true).unwrap();
+        queue_degraded_notice(d.clone());
+        assert_eq!(take_degraded_notice(), Some(d.clone()));
+        assert_eq!(take_degraded_notice(), None);
+        queue_degraded_notice(d);
+        assert_eq!(take_degraded_notice(), None);
+    }
+
+    #[test]
+    fn peer_auth_paragraph_leads_the_box() {
+        let base = degraded_summary(&all_hooks_missing(), false, false, false);
+        let all = (1u16 << crate::hooks::AUTH_SET.len()) - 1;
+        let s = DegradedSummary::with_peer_auth_unavailable(base, crate::hooks::MissingHooks(all));
+        let text = degraded_text(&s);
+        assert!(text.starts_with(PEER_AUTH_UNAVAILABLE_TEXT));
+        assert!(PEER_AUTH_UNAVAILABLE_TEXT.is_ascii());
+        let plain =
+            degraded_summary(&hooks_report(&[("hkX", false)]), true, true, true).expect("degraded");
+        assert!(!degraded_text(&plain).contains("Online play is blocked"));
+        assert_eq!(
+            PeerAuthUnavailableLine(crate::hooks::MissingHooks(0b101).into()).to_string(),
+            format!(
+                "install: peer authentication unavailable (2 of {} auth hooks not running)",
+                crate::hooks::AUTH_SET.len()
+            )
+        );
+    }
+
+    #[test]
+    fn notice_says_online_play_is_blocked_this_session() {
+        let t = PEER_AUTH_UNAVAILABLE_TEXT;
+        assert!(t.starts_with("Online play is blocked this session"));
+        for why in [
+            AuthDown::Hooks(crate::hooks::MissingHooks(1)),
+            AuthDown::Filters(3),
+            AuthDown::Steam,
+        ] {
+            let s = DegradedSummary::with_peer_auth_unavailable(None, why);
+            assert!(degraded_text(&s).starts_with(t), "{why:?}");
+        }
+        for t in [PEER_AUTH_UNAVAILABLE_TEXT, PEER_AUTH_WORKER_TEXT] {
+            assert!(t.is_ascii());
+        }
+        let w = degraded_text(&DegradedSummary::with_peer_auth_unavailable(
+            None,
+            AuthDown::Worker,
+        ));
+        assert!(w.starts_with(PEER_AUTH_WORKER_TEXT));
+        assert!(!w.starts_with(PEER_AUTH_UNAVAILABLE_TEXT));
+    }
+
+    #[test]
+    fn peer_auth_log_lines_name_the_cause() {
+        assert_eq!(
+            PeerAuthUnavailableLine(AuthDown::Filters(3)).to_string(),
+            format!(
+                "install: peer authentication unavailable (3 of {} remote-input protections not running)",
+                crate::hooks::ONLINE_EXTRA.len()
+            )
+        );
+        assert_eq!(
+            PeerAuthUnavailableLine(AuthDown::Steam).to_string(),
+            "install: peer authentication unavailable (steam interface replacements not installed)"
+        );
+    }
+
+    #[test]
+    fn auth_only_notice_has_no_empty_list() {
+        let s = DegradedSummary::with_peer_auth_unavailable(None, crate::hooks::MissingHooks(1));
+        assert_eq!(
+            degraded_text(&s),
+            format!("{PEER_AUTH_UNAVAILABLE_TEXT}{DEGRADED_TAIL}")
+        );
+        assert!(!degraded_text(&s).contains(DEGRADED_HEAD));
+    }
+
+    #[test]
+    fn boxes_name_the_patch_folder_and_the_crash_log() {
+        use contracts::files::{CRASH_LOG, DATA_DIR};
+        let fatal = FATAL_SCRIPT_TEXT.to_str().unwrap();
+        assert!(
+            fatal.contains(&format!("/{DATA_DIR}/{CRASH_LOG}")),
+            "{fatal}"
+        );
+        assert!(
+            DEGRADED_TAIL.contains(&format!("{CRASH_LOG} from the {DATA_DIR} folder")),
+            "{DEGRADED_TAIL}"
+        );
+    }
+
+    #[test]
+    fn captions_are_kept() {
+        assert_eq!(CAPTION_C.to_str().unwrap(), CAPTION);
+        assert!(
+            FATAL_SCRIPT_TEXT
+                .to_str()
+                .unwrap()
+                .contains("has occurred in")
+        );
+    }
+}

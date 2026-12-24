@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+
+name: blackops3patch-beta
+
+on:
+  push:
+    tags: ["v*-beta.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci-green:
+    name: CI is green for the tagged commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: A successful CI run exists for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          ok="$(gh run list --workflow ci.yml --commit "$SHA" --event push --status success \
+            --json databaseId --jq length)"
+          if [ "${ok:-0}" -lt 1 ]; then
+            echo "no successful CI run for $SHA; push the commit to a branch and wait for CI first" >&2
+            exit 1
+          fi
+
+  gate:
+    name: Source checks
+    runs-on: ubuntu-24.04
+    container: debian:bookworm@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI: "true"
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-posix
+      CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc-posix
+      AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
+    steps:
+      - name: Install system packages
+        working-directory: /
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git unzip xz-utils gcc libc6-dev \
+            gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install rustup and the pinned toolchain
+        env:
+          RUSTUP_VERSION: 1.29.3
+          RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --profile minimal --default-toolchain none
+          rm "$RUNNER_TEMP/rustup-init"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" toolchain install
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: cargo xtask check
+        run: cargo xtask check
+
+  build:
+    name: Build the assets in the release container
+    needs: [ci-green, gate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI: "true"
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag matches the workspace version
+        run: |
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p}' Cargo.toml)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "tag $TAG != v$version (Cargo.toml [workspace.package])" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: The release's notes are written and filled in
+        run: |
+          notes="docs/beta-notes/${VERSION}.txt"
+          if [ ! -f "$notes" ]; then
+            echo "missing $notes (copy docs/templates/BETA-NOTES.txt and fill it in)" >&2
+            exit 1
+          fi
+          if sed 's/@VERSION@//g' "$notes" | grep -nE '@[A-Z][A-Z0-9_ ]*@'; then
+            echo "$notes still has @...@ placeholders" >&2
+            exit 1
+          fi
+      - name: ./build --test --all --zip
+        env:
+          BLACKOPS3PATCH_UPDATE_REPO: SensitiveWebUser/blackops3patch
+        run: ./build --test --all --zip
+      - name: The DLL names this commit
+        run: grep -aqF "(commit $(git rev-parse HEAD | cut -c1-12))" out/blackops3patch.dll
+      - name: Collect the assets, check sums and notes
+        run: |
+          mkdir out/release
+          cp out/win-x64/BlackOps3Patch.exe out/linux-x64/BlackOps3Patch \
+            "out/BlackOps3Patch-${VERSION}-dlls.zip" out/release/
+          (cd out/symbols && zip -q -X "../release/BlackOps3Patch-${VERSION}-symbols.zip" \
+            blackops3patch.pdb dsound.pdb installer/BlackOps3Patch.pdb)
+          cd out/release
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          sed "s/@VERSION@/${VERSION}/g" "../../docs/beta-notes/${VERSION}.txt" > BETA-NOTES.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beta-assets
+          path: out/release/
+          if-no-files-found: error
+
+  attest:
+    name: Sign the build provenance
+    needs: build
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          gh run download "$RUN_ID" --name beta-assets --dir dist
+          (cd dist && sha256sum --strict -c SHA256SUMS)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+  draft:
+    name: Create the draft pre-release
+    needs: [build, attest]
+    if: ${{ !cancelled() && needs.build.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.attest.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Draft the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          gh run download "$RUN_ID" --name beta-assets --dir dist
+          (cd dist && sha256sum --strict -c SHA256SUMS)
+          gh release create "$TAG" \
+            --draft --prerelease \
+            --title "BlackOps3Patch ${TAG#v} (beta)" \
+            --notes-file dist/BETA-NOTES.txt \
+            dist/BlackOps3Patch.exe dist/BlackOps3Patch \
+            dist/BlackOps3Patch-*-dlls.zip dist/BlackOps3Patch-*-symbols.zip \
+            dist/SHA256SUMS dist/BETA-NOTES.txt

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+[package]
+name = "blackops3patch-pe"
+description = "Bounds-checked PE32+ reader: header ids, sections, exports, imports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pe"
+
+[features]
+test-support = []
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

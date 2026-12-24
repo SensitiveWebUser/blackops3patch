@@ -1,0 +1,1355 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+
+[[protection]]
+id = "NET-003"
+title = "Packet checksum verified before the game reads the packet"
+guards = "Game packets with a bad checksum or under 2 bytes"
+rust = [
+  "crates/blackops3patch/src/net/checksum.rs#verify_packet_checksum",
+  "crates/blackops3patch/src/net/checksum.rs#hk_sys_verify_packet_checksum",
+]
+tests = [
+  "crates/blackops3patch/src/net/checksum.rs#checksum_framing_rows",
+  "crates/blackops3patch/src/net/checksum.rs#short_payloads_are_rejected_without_checksumming",
+  "crates/blackops3patch/src/net/checksum.rs#checksum_covers_the_body_and_the_word_is_little_endian",
+  "crates/blackops3patch/src/net/checksum.rs#verify_never_panics",
+  "crates/blackops3patch/src/net/checksum.rs#verify_packet_checksum_never_panics",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-005"
+title = "Signed lobby-type fields outside 0..=2 fail the package read"
+guards = "Lobby type out of range (signed fields)"
+rust = [
+  "crates/blackops3patch/src/net/package.rs#package_filter_int",
+  "crates/blackops3patch/src/net/package.rs#package_int_hook",
+  "crates/blackops3patch/src/net/package.rs#hk_package_int",
+]
+tests = [
+  "crates/blackops3patch/src/net/package.rs#package_int_filter_rows",
+  "crates/blackops3patch/src/attacks/net.rs#net_034_043_005_006_lying_counts_and_lobby_indices_fail_the_read",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-006"
+title = "Unsigned lobby-type fields above 2 fail the package read"
+guards = "Lobby type out of range (unsigned fields)"
+rust = [
+  "crates/blackops3patch/src/net/package.rs#package_filter_uint",
+  "crates/blackops3patch/src/net/package.rs#package_uint_hook",
+  "crates/blackops3patch/src/net/package.rs#hk_package_uint",
+]
+tests = [
+  "crates/blackops3patch/src/net/package.rs#package_uint_filter_rows",
+  "crates/blackops3patch/src/attacks/net.rs#net_034_043_005_006_lying_counts_and_lobby_indices_fail_the_read",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-007"
+title = "datamask field: zero always fails; bit 9 fails while the local state nibble is 0"
+guards = "Bad lobby data mask"
+rust = [
+  "crates/blackops3patch/src/net/package.rs#package_filter_uint",
+  "crates/blackops3patch/src/net/live.rs#datamask_state",
+]
+tests = [
+  "crates/blackops3patch/src/net/package.rs#package_uint_filter_rows",
+  "crates/blackops3patch/src/attacks/net.rs#net_007_datamask_lies_fail_the_read",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-008"
+title = "nattype clamped to 4 (unknown)"
+guards = "NAT type out of range"
+rust = [
+  "crates/blackops3patch/src/net/package.rs#package_filter_uchar",
+  "crates/blackops3patch/src/net/package.rs#package_uchar_hook",
+  "crates/blackops3patch/src/net/package.rs#hk_package_uchar",
+]
+tests = [
+  "crates/blackops3patch/src/net/package.rs#package_uchar_filter_rows",
+  "crates/blackops3patch/src/attacks/net.rs#net_008_nat_type_is_clamped_in_place",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-009"
+title = "Lobby-message print and debug-print routines neutralised"
+guards = "Lobby debug printers that walk peer messages"
+rust = [
+  "crates/blackops3patch/src/net/print.rs#hk_print_message",
+  "crates/blackops3patch/src/net/print.rs#hk_print_debug_message",
+]
+tests = ["crates/blackops3patch/src/net/print.rs#neutralisers_do_nothing"]
+activity = "summary"
+
+[[protection]]
+id = "NET-010"
+title = "Lobby message type name lookup bounded to -1..=0x20"
+guards = "Message type past the end of the name table"
+rust = [
+  "crates/blackops3patch/src/net/print.rs#msg_type_name_is_invalid",
+  "crates/blackops3patch/src/net/print.rs#hk_get_msg_type_name",
+]
+tests = [
+  "crates/blackops3patch/src/net/print.rs#get_msg_type_name_bounds",
+  "crates/blackops3patch/src/net/print.rs#neutralisers_do_nothing",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-011"
+title = "Steam P2P join-request and command-buffer packets dropped, type byte read only inside the buffer"
+guards = "Raw P2P join and command packets"
+rust = [
+  "crates/blackops3patch/src/net/p2p.rs#classify_and_report_p2p",
+  "crates/blackops3patch/src/steam/sys.rs#read_p2p_packet",
+]
+tests = [
+  "crates/blackops3patch/src/net/p2p.rs#p2p_record_rows",
+  "crates/blackops3patch/src/net/p2p.rs#never_panics",
+  "crates/blackops3patch/src/attacks/net.rs#net_011_p2p_command_and_join_records_are_dropped",
+  "crates/blackops3patch/src/attacks/net.rs#net_011_any_record_is_classified_without_panicking",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-012"
+title = "Steam P2P lobby messages from non-friends dropped while friends-only or privacy is on"
+guards = "Lobby messages from non-friends in friends-only mode"
+rust = [
+  "crates/blackops3patch/src/net/p2p.rs#classify_and_report_p2p",
+  "crates/blackops3patch/src/steam/sys.rs#read_p2p_packet",
+]
+tests = [
+  "crates/blackops3patch/src/net/p2p.rs#p2p_record_rows",
+  "crates/blackops3patch/src/net/p2p.rs#friends_are_consulted_only_for_lobby_messages_with_friends_only",
+  "crates/blackops3patch/src/attacks/net.rs#net_012_lobby_message_from_a_stranger_is_dropped",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-013"
+title = "Instant messages other than lobby messages (type 0x68) dropped"
+guards = "Instant messages other than lobby messages"
+rust = [
+  "crates/blackops3patch/src/net/instant.rs#classify_instant",
+  "crates/blackops3patch/src/net/instant.rs#hk_dw_instant_dispatch_message",
+]
+tests = [
+  "crates/blackops3patch/src/net/instant.rs#only_lobby_messages_reach_handle_im",
+  "crates/blackops3patch/src/net/instant.rs#join_request_is_always_dropped",
+  "crates/blackops3patch/src/net/instant.rs#handshake_type_is_consumed_before_classification",
+  "crates/blackops3patch/src/net/instant.rs#classify_reads_the_type_only_after_the_marker",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-015"
+title = "Instant-message body copied into a bounded 2048-byte buffer before the game handles it"
+guards = "Oversized instant messages"
+rust = [
+  "crates/blackops3patch/src/net/instant.rs#dispatch_instant",
+  "crates/blackops3patch/src/net/instant.rs#payload_extent",
+  "crates/blackops3patch/src/net/instant.rs#admit_payload",
+  "crates/blackops3patch/src/net/instant.rs#hk_dw_instant_dispatch_message",
+]
+tests = [
+  "crates/blackops3patch/src/net/instant.rs#size_boundary_2048",
+  "crates/blackops3patch/src/net/instant.rs#underflowed_unread_is_dropped",
+  "crates/blackops3patch/src/net/instant.rs#the_info_gate_sees_the_copy_handle_im_gets",
+  "crates/blackops3patch/src/net/instant.rs#an_info_gate_drop_never_reaches_handle_im",
+  "crates/blackops3patch/src/net/instant.rs#the_info_gate_is_not_asked_for_other_types",
+  "crates/blackops3patch/src/net/instant.rs#handle_im_gets_the_hook_controller_and_one_past_the_bound_is_dropped_unread",
+  "crates/blackops3patch/src/net/instant.rs#dispatch_instant_never_panics",
+  "crates/blackops3patch/src/net/instant.rs#a_claimed_size_past_the_capacity_is_dropped",
+  "crates/blackops3patch/src/net/instant.rs#a_claimed_size_up_to_the_capacity_is_accepted",
+  "crates/blackops3patch/src/net/instant.rs#a_null_or_empty_payload_is_empty",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-016"
+title = "Lobby-message body read by the game's own reader on the patch's copy before the info gates"
+guards = "Lobby messages the game's own reader refuses"
+rust = [
+  "crates/blackops3patch/src/net/info.rs#gate_info_messages",
+  "crates/blackops3patch/src/net/instant.rs#dispatch_instant",
+]
+tests = [
+  "crates/blackops3patch/src/net/info.rs#a_body_the_reader_refuses_is_dropped_before_any_gate",
+  "crates/blackops3patch/src/net/info.rs#the_reader_gets_the_whole_copy",
+  "crates/blackops3patch/src/net/info.rs#other_lobby_types_pass_unchecked",
+  "crates/blackops3patch/src/net/info.rs#gate_info_messages_never_panics",
+  "crates/blackops3patch/src/net/instant.rs#the_info_gate_sees_the_copy_handle_im_gets",
+  "crates/blackops3patch/src/attacks/net.rs#net_016_a_body_the_reader_refuses_never_reaches_handle_im",
+  "xtask/src/locate/real_image.rs#handle_im_prepares_its_read_first_and_branches_on_the_info_types",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-017"
+title = "Info requests from non-friends left unanswered while friends-only is on"
+guards = "Strangers reading your lobby details"
+rust = [
+  "crates/blackops3patch/src/net/info.rs#gate_info_messages",
+  "crates/blackops3patch/src/net/info.rs#is_individual_xuid",
+]
+tests = [
+  "crates/blackops3patch/src/net/info.rs#info_request_friends_only_paths",
+  "crates/blackops3patch/src/net/info.rs#info_xuid_rows",
+  "crates/blackops3patch/src/net/info.rs#info_reports_activity",
+  "crates/blackops3patch/src/attacks/net.rs#net_017_probe_real_shaped_info_request_from_a_stranger_is_unanswered",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-018"
+title = "Info responses structurally validated before the game handles them"
+guards = "Malformed lobby-list responses"
+rust = [
+  "crates/blackops3patch/src/net/info_response.rs#info_response_safe",
+  "crates/blackops3patch/src/net/info.rs#gate_info_messages",
+]
+tests = [
+  "crates/blackops3patch/src/net/info.rs#info_response_paths",
+  "crates/blackops3patch/src/attacks/net.rs#net_018_real_shaped_malformed_info_response_never_reaches_handle_im",
+  "crates/blackops3patch/src/net/info_response.rs#info_response_header_failure_is_1",
+  "crates/blackops3patch/src/net/info_response.rs#info_response_empty_outer_array_is_0_and_overflow_is_4",
+  "crates/blackops3patch/src/net/info_response.rs#info_response_writes_lobby_c_for_both_inner_iterations",
+  "crates/blackops3patch/src/net/info_response.rs#info_response_well_formed_two_lobbies_is_0",
+  "crates/blackops3patch/src/net/info_response.rs#info_response_second_lobby_slot_is_used_for_c_1",
+  "crates/blackops3patch/src/net/info_response.rs#info_response_field_failures",
+  "xtask/src/locate/real_image.rs#handle_im_prepares_its_read_first_and_branches_on_the_info_types",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-019"
+title = "Lobby object's instant-message vtable slot blocks every message"
+guards = "Instant messages sent straight to the lobby handler"
+rust = [
+  "crates/blackops3patch/src/net/vmt.rs#global_instant_message",
+  "crates/blackops3patch/src/net/vmt.rs#apply",
+  "crates/blackops3patch/src/net/vmt.rs#recheck",
+  "crates/blackops3patch/src/net/vmt.rs#vmt_slot_needs_reapply",
+  "crates/blackops3patch/src/config_watch.rs#report_vmt",
+  "crates/blackops3patch/src/net/vmt.rs#guarded_recheck",
+]
+tests = [
+  "crates/blackops3patch/src/net/vmt.rs#rebuilt_object_with_original_slot_is_reapplied",
+  "crates/blackops3patch/src/net/vmt.rs#slot_already_ours_is_left",
+  "crates/blackops3patch/src/net/vmt.rs#slot_pointing_elsewhere_is_left_alone",
+  "crates/blackops3patch/src/net/vmt.rs#recheck_never_writes_through_an_unreadable_chain_or_when_not_installed",
+  "crates/blackops3patch/src/config_watch.rs#watcher_logs_vmt_reapply_and_a_foreign_table_once",
+  "crates/blackops3patch/src/config_watch.rs#vmt_recheck_runs_every_tick_and_a_skip_logs_nothing",
+  "crates/blackops3patch/src/config_watch.rs#seen_tables_remember_the_last_four_and_evict_the_oldest",
+  "crates/blackops3patch/src/net/vmt.rs#a_single_sighting_of_the_games_table_does_not_write",
+  "crates/blackops3patch/src/net/vmt.rs#a_different_slot_or_a_gap_resets_the_count",
+  "crates/blackops3patch/src/net/vmt.rs#an_unreadable_gap_resets_the_count",
+  "crates/blackops3patch/src/net/vmt.rs#reapply_is_a_compare_and_swap_that_a_lost_race_cancels",
+  "crates/blackops3patch/src/net/vmt.rs#guarded_recheck_skips_when_the_lock_is_busy",
+  "crates/blackops3patch/src/net/vmt.rs#global_instant_message_blocks",
+  "crates/blackops3patch/src/net/vmt.rs#apply_copies_51_entries_replaces_slot_24_and_records",
+  "crates/blackops3patch/src/net/vmt.rs#apply_with_null_or_unmapped_object_errs_without_writing",
+  "crates/blackops3patch/src/net/vmt.rs#slot_24_blocks_every_demonware_im",
+  "crates/blackops3patch/src/net/vmt.rs#demonware_im_route_blocked_end_to_end",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-020"
+title = "Invites, join messages and join-info requests from non-friends dropped while friends-only is on"
+guards = "Invites and joins from non-friends"
+rust = [
+  "crates/blackops3patch/src/net/invites.rs#invite_allowed",
+  "crates/blackops3patch/src/net/invites.rs#hk_accept_invite",
+  "crates/blackops3patch/src/net/invites.rs#hk_join_message_action",
+  "crates/blackops3patch/src/net/invites.rs#hk_send_join_info",
+]
+tests = [
+  "crates/blackops3patch/src/net/invites.rs#friends_only_off_always_allows_without_asking",
+  "crates/blackops3patch/src/net/invites.rs#friends_only_on_allows_friends_and_drops_others",
+]
+activity = "each"
+
+[[protection]]
+id = "NET-021"
+title = "Connectionless commands restricted to an exact allowlist"
+guards = "Unknown out-of-band commands"
+rust = [
+  "crates/blackops3patch/src/net/connectionless.rs#connectionless_allowed",
+  "crates/blackops3patch/src/net/connectionless.rs#connectionless_cmd",
+  "crates/blackops3patch/src/net/connectionless.rs#hk_cl_connectionless_cmd",
+]
+tests = [
+  "crates/blackops3patch/src/net/connectionless.rs#connectionless_allowlist_rows",
+  "crates/blackops3patch/src/net/connectionless.rs#every_legit_packet_passes_in_any_mode_and_nothing_near_it_does",
+  "crates/blackops3patch/src/net/connectionless.rs#campaign_needs_a_mode",
+  "crates/blackops3patch/src/net/connectionless.rs#connectionless_allowed_never_panics",
+  "crates/blackops3patch/src/attacks/net.rs#net_021_lookalike_commands_are_dropped",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-022"
+title = "Server-sent preload config strings scrubbed outside campaign"
+guards = "A server forcing a content preload"
+rust = [
+  "crates/blackops3patch/src/net/connectionless.rs#get_config_string",
+  "crates/blackops3patch/src/net/connectionless.rs#mspreload_match",
+  "crates/blackops3patch/src/net/connectionless.rs#hk_cl_get_config_string",
+]
+tests = [
+  "crates/blackops3patch/src/net/connectionless.rs#mspreload_configstring_rows",
+  "crates/blackops3patch/src/net/connectionless.rs#mspreload_prefix_rule",
+  "crates/blackops3patch/src/net/connectionless.rs#get_config_string_never_panics",
+  "crates/blackops3patch/src/net/connectionless.rs#mspreload_match_never_panics",
+  "crates/blackops3patch/src/net/connectionless.rs#a_preload_string_is_emptied_before_the_returning_call",
+  "crates/blackops3patch/src/attacks/net.rs#net_022_preload_config_strings_are_scrubbed_in_any_case",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-023"
+title = "Menu-response arguments validated: argument count, server id, menu index bound, truncating copies"
+guards = "Bad menu-response arguments or IDs"
+rust = [
+  "crates/blackops3patch/src/net/menu.rs#menu_response_decision",
+  "crates/blackops3patch/src/net/menu.rs#msvc_atoi",
+]
+tests = [
+  "crates/blackops3patch/src/net/menu.rs#menu_response_rows",
+  "crates/blackops3patch/src/net/menu.rs#null_menu_name_is_empty",
+  "crates/blackops3patch/src/net/menu.rs#long_menu_names_are_truncated",
+  "crates/blackops3patch/src/net/menu.rs#msvc_atoi_semantics",
+  "crates/blackops3patch/src/net/menu.rs#menu_response_decision_never_panics",
+  "crates/blackops3patch/src/net/menu.rs#atoi_never_panics",
+  "crates/blackops3patch/src/net/menu.rs#cached_index_zero_names_the_table_entry_not_the_client_text",
+]
+activity = "each"
+
+[[protection]]
+id = "NET-024"
+title = "Cached menu-response event index bounded to the event-string table"
+guards = "Menu event index outside its table"
+rust = ["crates/blackops3patch/src/net/menu.rs#menu_response_decision"]
+tests = ["crates/blackops3patch/src/net/menu.rs#cached_menu_response_rows"]
+activity = "each"
+
+[[protection]]
+id = "NET-025"
+title = "Non-host clients ending the game or killing the server are temp-banned instead"
+guards = "A player who is not the host ending the game or killing the server"
+rust = [
+  "crates/blackops3patch/src/net/menu.rs#menu_response_decision",
+  "crates/blackops3patch/src/net/menu.rs#temp_ban_command",
+]
+tests = [
+  "crates/blackops3patch/src/net/menu.rs#menu_response_rows",
+  "crates/blackops3patch/src/net/menu.rs#host_slot_kill_while_not_host_is_temp_banned",
+  "crates/blackops3patch/src/net/menu.rs#temp_ban_command_format",
+  "xtask/src/locate/real_image/wire_pins.rs#menu_responses_are_the_strings_the_handlers_load",
+]
+activity = "each"
+
+[[protection]]
+id = "NET-026"
+title = "Presence player count clamped to 17"
+guards = "Presence data listing more players than a party holds"
+rust = [
+  "crates/blackops3patch/src/net/presence.rs#clamp_presence",
+  "crates/blackops3patch/src/net/presence.rs#presence_action",
+  "crates/blackops3patch/src/net/presence.rs#hk_live_presence_serialize",
+]
+tests = [
+  "crates/blackops3patch/src/net/presence.rs#presence_count_rows",
+  "crates/blackops3patch/src/net/presence.rs#clamp_only_touches_the_count_bits",
+  "crates/blackops3patch/src/net/presence.rs#every_clamped_count_fits_the_party_array",
+  "crates/blackops3patch/src/net/presence.rs#every_count_a_stock_peer_sends_is_unchanged",
+  "crates/blackops3patch/src/attacks/net.rs#net_026_any_presence_count_fits_the_party",
+]
+activity = "summary"
+
+[[protection]]
+id = "NET-027"
+title = "Steam game-server initialisation disabled"
+guards = "The extra Steam game-server endpoint"
+rust = ["crates/blackops3patch/src/net/presence.rs#hk_live_steam_init_server"]
+tests = ["crates/blackops3patch/src/net/presence.rs#init_server_does_nothing"]
+activity = "summary"
+
+[[protection]]
+id = "NET-034"
+title = "Refuse an oversized or negative lobby count or size on the package read path"
+guards = "Lobby counts that are too large or negative"
+rust = ["crates/blackops3patch/src/protections/net/member_count.rs#inspect"]
+tests = [
+  "crates/blackops3patch/src/protections/net/member_count.rs#member_count_19_flagged",
+  "crates/blackops3patch/src/protections/net/member_count.rs#member_count_accepts_max_legal_18",
+  "crates/blackops3patch/src/protections/net/member_count.rs#negative_count_flagged",
+  "crates/blackops3patch/src/protections/net/member_count.rs#settings_size_zero_passes",
+  "crates/blackops3patch/src/protections/net/member_count.rs#negative_settings_size_flagged",
+  "crates/blackops3patch/src/protections/net/member_count.rs#write_path_never_flagged",
+  "crates/blackops3patch/src/protections/net/member_count.rs#unrelated_key_passes",
+  "crates/blackops3patch/src/protections/net/member_count.rs#net_034_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/member_count.rs#net_034_inspect_never_panics",
+  "crates/blackops3patch/src/protections/sites.rs#package_field_gates_a_read_and_never_a_write",
+  "crates/blackops3patch/src/net/msg.rs#reading_is_true_only_for_package_type_2",
+  "crates/blackops3patch/src/attacks/net.rs#net_034_043_005_006_lying_counts_and_lobby_indices_fail_the_read",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "NET-035"
+title = "Refuse another lobby array element once a received message has overflowed"
+guards = "Reads past the end of a lobby message"
+rust = [
+  "crates/blackops3patch/src/protections/net/element_overflow.rs#inspect",
+  "crates/blackops3patch/src/net/package.rs#package_element_filter",
+  "crates/blackops3patch/src/net/package.rs#hk_package_element",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/element_overflow.rs#overflowed_read_is_refused",
+  "crates/blackops3patch/src/protections/net/element_overflow.rs#write_mode_untouched",
+  "crates/blackops3patch/src/protections/net/element_overflow.rs#read_before_overflow_passes",
+  "crates/blackops3patch/src/protections/net/element_overflow.rs#class_name_is_element_after_overflow",
+  "crates/blackops3patch/src/protections/net/element_overflow.rs#net_035_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/element_overflow.rs#net_035_inspect_never_panics",
+  "crates/blackops3patch/src/protections/sites.rs#package_element_gates_an_overflowed_read_and_never_a_write",
+  "crates/blackops3patch/src/net/package.rs#not_overflowed_calls_original",
+  "crates/blackops3patch/src/net/package.rs#overflowed_read_returns_zero_without_the_original",
+  "crates/blackops3patch/src/net/package.rs#overflowed_write_still_calls_original",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/net/msg.rs#reading_is_true_only_for_package_type_2",
+  "crates/blackops3patch/src/attacks/net.rs#net_035_overflowed_read_gets_the_readers_failure",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "NET-036"
+title = "Re-parse a received join-party message on a copy and refuse an oversized or inconsistent member list"
+guards = "Join-party messages that overfill the member list"
+rust = [
+  "crates/blackops3patch/src/protections/net/join_party.rs#inspect",
+  "crates/blackops3patch/src/protections/net/join_party.rs#package_inspect",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#inspect_input",
+  "crates/blackops3patch/src/net/prefix.rs#prep_read_msg",
+  "crates/blackops3patch/src/net/prefix.rs#hk_prep_read_msg",
+  "crates/blackops3patch/src/net/scratch.rs#with_scratch",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#uninspected",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/join_party.rs#join_party_accepts_max_legal_18_members",
+  "crates/blackops3patch/src/protections/net/join_party.rs#join_party_19_members_flagged",
+  "crates/blackops3patch/src/protections/net/join_party.rs#element_with_zero_members_flagged",
+  "crates/blackops3patch/src/protections/net/join_party.rs#extra_element_flagged",
+  "crates/blackops3patch/src/protections/net/join_party.rs#fewer_elements_than_the_count_flagged",
+  "crates/blackops3patch/src/protections/net/join_party.rs#positive_count_without_elements_flagged",
+  "crates/blackops3patch/src/protections/net/join_party.rs#array_start_result_is_ignored_as_the_reader_does",
+  "crates/blackops3patch/src/protections/net/join_party.rs#a_failed_field_is_malformed",
+  "crates/blackops3patch/src/protections/net/join_party.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/protections/net/join_party.rs#join_party_class_names_are_fixed",
+  "crates/blackops3patch/src/protections/net/join_party.rs#net_036_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/join_party.rs#join_party_inspect_never_panics",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#an_inspector_ignores_every_other_type",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#a_type_without_an_inspector_is_not_walked",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#a_borrowed_packager_is_refused_as_uninspected",
+  "crates/blackops3patch/src/net/prefix.rs#copy_is_used_real_readcount_untouched",
+  "crates/blackops3patch/src/net/scratch.rs#non_inspected_type_never_touches_the_buffer",
+  "crates/blackops3patch/src/net/scratch.rs#a_taken_or_failed_buffer_drops_the_message",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#an_uninspected_message_is_refused_by_its_owner",
+  "crates/blackops3patch/src/net/scratch.rs#the_struct_is_sized_and_cleared_per_type",
+  "crates/blackops3patch/src/net/scratch.rs#reuse_leaves_no_stale_data",
+  "crates/blackops3patch/src/net/scratch.rs#alloc_gives_a_zeroed_aligned_buffer",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#read_backs_stay_inside_the_cleared_struct",
+  "crates/blackops3patch/src/protections/sites.rs#prep_read_msg_gates_only_a_hostile_join_party",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "each"
+
+[[protection]]
+id = "NET-037"
+title = "Re-parse a received lobby-state message on a copy and refuse an oversized or inconsistent client or nominee list"
+guards = "Lobby-state messages with oversized or inconsistent lists"
+rust = [
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#inspect",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#package_inspect",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#inspect_input",
+  "crates/blackops3patch/src/net/prefix.rs#prep_read_msg",
+  "crates/blackops3patch/src/net/prefix.rs#hk_prep_read_msg",
+  "crates/blackops3patch/src/net/scratch.rs#with_scratch",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#uninspected",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#lobby_state_accepts_max_legal_18_members",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#lobby_state_game_accepts_max_legal",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#settings_size_follows_the_reader",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#member_count_19_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#vote_count_217_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#twelve_votes_per_client_pass",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#client_vote_count_above_12_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#nominee_overflow_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#element_without_member_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#element_past_the_count_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#short_client_list_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#short_vote_list_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#array_start_result_is_ignored_as_the_reader_does",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#a_failed_field_is_malformed",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#every_slot_fits_the_lobby_state_game_struct",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#class_names_are_fixed",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#switches_match_ids",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#each_protection_inspects_only_its_own_type",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#lobby_state_inspect_never_panics",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#lobby_state_types_are_dispatched",
+  "crates/blackops3patch/src/protections/sites.rs#prep_read_msg_gates_a_hostile_lobby_state_of_either_type",
+  "crates/blackops3patch/src/net/prefix.rs#copy_is_used_real_readcount_untouched",
+  "crates/blackops3patch/src/net/scratch.rs#non_inspected_type_never_touches_the_buffer",
+  "crates/blackops3patch/src/net/scratch.rs#a_taken_or_failed_buffer_drops_the_message",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#an_uninspected_message_is_refused_by_its_owner",
+  "crates/blackops3patch/src/net/scratch.rs#the_struct_is_sized_and_cleared_per_type",
+  "crates/blackops3patch/src/net/scratch.rs#reuse_leaves_no_stale_data",
+  "crates/blackops3patch/src/net/scratch.rs#alloc_gives_a_zeroed_aligned_buffer",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#read_backs_stay_inside_the_cleared_struct",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "NET-038"
+title = "Re-parse a received lobby-state-game message on a copy and refuse an oversized or inconsistent list"
+guards = "Lobby-game-state messages with oversized or inconsistent lists"
+rust = [
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#inspect",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#package_inspect",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#inspect_input",
+  "crates/blackops3patch/src/net/prefix.rs#prep_read_msg",
+  "crates/blackops3patch/src/net/prefix.rs#hk_prep_read_msg",
+  "crates/blackops3patch/src/net/scratch.rs#with_scratch",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#uninspected",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#lobby_state_accepts_max_legal_18_members",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#lobby_state_game_accepts_max_legal",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#twelve_votes_per_client_pass",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#client_vote_count_above_12_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#settings_size_follows_the_reader",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#member_count_19_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#vote_count_217_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#nominee_overflow_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#element_without_member_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#element_past_the_count_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#short_client_list_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#short_vote_list_flagged",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#array_start_result_is_ignored_as_the_reader_does",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#a_failed_field_is_malformed",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#every_slot_fits_the_lobby_state_game_struct",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#class_names_are_fixed",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#switches_match_ids",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#each_protection_inspects_only_its_own_type",
+  "crates/blackops3patch/src/protections/net/lobby_state.rs#lobby_state_inspect_never_panics",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#lobby_state_types_are_dispatched",
+  "crates/blackops3patch/src/protections/sites.rs#prep_read_msg_gates_a_hostile_lobby_state_of_either_type",
+  "crates/blackops3patch/src/net/prefix.rs#copy_is_used_real_readcount_untouched",
+  "crates/blackops3patch/src/net/scratch.rs#non_inspected_type_never_touches_the_buffer",
+  "crates/blackops3patch/src/net/scratch.rs#a_taken_or_failed_buffer_drops_the_message",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#an_uninspected_message_is_refused_by_its_owner",
+  "crates/blackops3patch/src/net/scratch.rs#the_struct_is_sized_and_cleared_per_type",
+  "crates/blackops3patch/src/net/scratch.rs#reuse_leaves_no_stale_data",
+  "crates/blackops3patch/src/net/scratch.rs#alloc_gives_a_zeroed_aligned_buffer",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#read_backs_stay_inside_the_cleared_struct",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "NET-039"
+title = "Re-parse a received host-heartbeat message on a copy and refuse a nominee list longer than 18"
+guards = "Host heartbeats with more than 18 nominees"
+rust = [
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#inspect",
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#package_inspect",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#inspect_input",
+  "crates/blackops3patch/src/net/prefix.rs#prep_read_msg",
+  "crates/blackops3patch/src/net/prefix.rs#hk_prep_read_msg",
+  "crates/blackops3patch/src/net/scratch.rs#with_scratch",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#uninspected",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#heartbeat_accepts_max_legal_18_nominees",
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#heartbeat_19_nominees_flagged",
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#array_start_result_is_ignored_as_the_reader_does",
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#a_failed_field_passes_as_the_game_drops_it_itself",
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#every_slot_fits_the_heartbeat_struct",
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#class_name_is_heartbeat_oversized_nominees",
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#net_039_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#inspects_only_its_own_type",
+  "crates/blackops3patch/src/protections/net/heartbeat_nominees.rs#heartbeat_inspect_never_panics",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#host_heartbeat_type_is_dispatched",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#an_inspector_ignores_every_other_type",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#a_type_without_an_inspector_is_not_walked",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#read_backs_stay_inside_the_cleared_struct",
+  "crates/blackops3patch/src/protections/sites.rs#prep_read_msg_gates_a_hostile_heartbeat",
+  "crates/blackops3patch/src/net/prefix.rs#copy_is_used_real_readcount_untouched",
+  "crates/blackops3patch/src/net/scratch.rs#non_inspected_type_never_touches_the_buffer",
+  "crates/blackops3patch/src/net/scratch.rs#a_taken_or_failed_buffer_drops_the_message",
+  "crates/blackops3patch/src/protections/net/lobby_inspect.rs#an_uninspected_message_is_refused_by_its_owner",
+  "crates/blackops3patch/src/net/scratch.rs#the_struct_is_sized_and_cleared_per_type",
+  "crates/blackops3patch/src/net/scratch.rs#alloc_gives_a_zeroed_aligned_buffer",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "NET-040"
+title = "Refuse a received lobby message whose type is outside the game's range (0..=0x20)"
+guards = "Lobby message types the game has no handler for"
+rust = [
+  "crates/blackops3patch/src/protections/net/msg_type_range.rs#inspect",
+  "crates/blackops3patch/src/protections/net/msg_type_range.rs#msg_type_is_known",
+  "crates/blackops3patch/src/protections/sites.rs#prep_read_msg",
+  "crates/blackops3patch/src/net/prefix.rs#prep_read_msg",
+  "crates/blackops3patch/src/net/prefix.rs#hk_prep_read_msg",
+  "crates/blackops3patch/src/net/scratch.rs#with_scratch",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/msg_type_range.rs#known_types_pass",
+  "crates/blackops3patch/src/protections/net/msg_type_range.rs#types_outside_the_table_are_flagged",
+  "crates/blackops3patch/src/protections/net/msg_type_range.rs#bound_matches_net_010_and_the_handler_tables",
+  "crates/blackops3patch/src/protections/net/msg_type_range.rs#every_inspected_type_is_in_range",
+  "crates/blackops3patch/src/protections/net/msg_type_range.rs#class_name_is_unknown_lobby_msg_type",
+  "crates/blackops3patch/src/protections/net/msg_type_range.rs#net_040_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/msg_type_range.rs#net_040_inspect_never_panics",
+  "crates/blackops3patch/src/protections/sites.rs#prep_read_msg_refuses_an_unknown_type_unwalked",
+  "crates/blackops3patch/src/protections/sites.rs#prep_read_msg_gates_a_hostile_heartbeat",
+  "crates/blackops3patch/src/net/scratch.rs#non_inspected_type_never_touches_the_buffer",
+  "crates/blackops3patch/src/net/prefix.rs#prep_read_msg_gate_block_takes_existing_drop_path",
+  "crates/blackops3patch/src/attacks/net.rs#net_040_out_of_range_message_types_are_refused",
+  "crates/blackops3patch/src/attacks/net.rs#net_040_any_type_outside_the_table_is_refused",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "NET-041"
+title = "Refuse a received host-disconnect lobby message that names the session host but was not sent by it"
+guards = "A forged \"the host left\" message"
+rust = [
+  "crates/blackops3patch/src/protections/net/host_disconnect_sender.rs#inspect",
+  "crates/blackops3patch/src/protections/net/host_disconnect_sender.rs#non_host_claims_host",
+  "crates/blackops3patch/src/protections/sites.rs#host_disconnect",
+  "crates/blackops3patch/src/net/host_disconnect.rs#host_disconnect_filter",
+  "crates/blackops3patch/src/net/host_disconnect.rs#package_parse",
+  "crates/blackops3patch/src/net/host_disconnect.rs#hk_lobby_host_disconnect",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/host_disconnect_sender.rs#host_sender_passes",
+  "crates/blackops3patch/src/protections/net/host_disconnect_sender.rs#non_host_claiming_the_host_is_flagged",
+  "crates/blackops3patch/src/protections/net/host_disconnect_sender.rs#session_host_zero_passes",
+  "crates/blackops3patch/src/protections/net/host_disconnect_sender.rs#parse_failure_passes",
+  "crates/blackops3patch/src/protections/net/host_disconnect_sender.rs#carried_xuid_not_the_host_is_left_to_the_game",
+  "crates/blackops3patch/src/protections/net/host_disconnect_sender.rs#class_name_is_host_disconnect_from_non_host",
+  "crates/blackops3patch/src/protections/net/host_disconnect_sender.rs#net_041_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/host_disconnect_sender.rs#net_041_inspect_never_panics",
+  "crates/blackops3patch/src/net/host_disconnect.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/net/host_disconnect.rs#a_failed_field_is_a_failed_parse",
+  "crates/blackops3patch/src/net/host_disconnect.rs#the_host_reaches_the_original",
+  "crates/blackops3patch/src/net/host_disconnect.rs#a_non_host_claiming_the_host_never_reaches_the_original",
+  "crates/blackops3patch/src/net/host_disconnect.rs#a_failed_parse_reaches_the_original_without_a_lookup",
+  "crates/blackops3patch/src/net/host_disconnect.rs#an_unknown_session_reaches_the_original",
+  "crates/blackops3patch/src/net/host_disconnect.rs#the_gate_sees_the_parsed_fields_and_the_live_host",
+  "crates/blackops3patch/src/net/host_disconnect.rs#package_parse_never_panics",
+  "crates/blackops3patch/src/protections/sites.rs#host_disconnect_gates_only_a_non_host_sender",
+  "crates/blackops3patch/src/hooks/mod.rs#hook_is_created_at_the_base_plus_its_rva",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/attacks/net.rs#net_041_member_spoofing_the_host_is_refused",
+  "crates/blackops3patch/src/attacks/net.rs#net_041_any_non_host_sender_naming_the_host_is_refused",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "each"
+
+[[protection]]
+id = "NET-042"
+title = "Observe three lobby message types with flat or self-bounded readers"
+guards = "Rare lobby message types: stats upload, server-list info, voice"
+rust = ["crates/blackops3patch/src/protections/net/unvalidated_lobby_types.rs#inspect"]
+tests = [
+  "crates/blackops3patch/src/protections/net/unvalidated_lobby_types.rs#each_unvalidated_type_flagged",
+  "crates/blackops3patch/src/protections/net/unvalidated_lobby_types.rs#other_types_pass",
+  "crates/blackops3patch/src/protections/net/unvalidated_lobby_types.rs#peer_connectivity_types_are_not_flagged",
+  "crates/blackops3patch/src/protections/net/unvalidated_lobby_types.rs#class_name_is_unvalidated_lobby_msg_type",
+  "crates/blackops3patch/src/protections/net/unvalidated_lobby_types.rs#net_042_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/unvalidated_lobby_types.rs#net_042_inspect_never_panics",
+  "crates/blackops3patch/src/protections/sites.rs#prep_read_msg_observes_the_unvalidated_types_without_blocking",
+  "crates/blackops3patch/src/protections/activity.rs#class_codes_fit",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "summary"
+
+[[protection]]
+id = "NET-043"
+title = "Refuse a received lobbytype or targetlobby that the session lookup maps to a null session, the value several handlers then dereference unchecked"
+guards = "Lobby types that belong to no session"
+rust = [
+  "crates/blackops3patch/src/protections/net/null_session_lobby_type.rs#inspect",
+  "crates/blackops3patch/src/protections/sites.rs#package_field",
+  "crates/blackops3patch/src/net/package.rs#package_filter_int",
+  "crates/blackops3patch/src/net/package.rs#package_filter_uint",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/null_session_lobby_type.rs#read_flags_lobbytype_above_one",
+  "crates/blackops3patch/src/protections/net/null_session_lobby_type.rs#only_the_exact_lobbytype_key",
+  "crates/blackops3patch/src/protections/net/null_session_lobby_type.rs#read_flags_targetlobby_outside_zero_one",
+  "crates/blackops3patch/src/protections/net/null_session_lobby_type.rs#targetlobby_leaves_other_keys_as_they_were",
+  "crates/blackops3patch/src/protections/net/null_session_lobby_type.rs#write_path_never_flagged",
+  "crates/blackops3patch/src/protections/net/null_session_lobby_type.rs#class_name_is_null_session_lobby_type",
+  "crates/blackops3patch/src/protections/net/null_session_lobby_type.rs#net_043_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/null_session_lobby_type.rs#net_043_inspect_never_panics",
+  "crates/blackops3patch/src/protections/sites.rs#package_field_gates_a_null_session_lobby_type",
+  "crates/blackops3patch/src/net/package.rs#net_043_tightens_lobbytype_to_one_through_the_site",
+  "crates/blackops3patch/src/net/package.rs#net_043_refuses_targetlobby_2_through_the_site",
+  "crates/blackops3patch/src/net/package.rs#package_filter_int_never_panics",
+  "crates/blackops3patch/src/net/package.rs#package_filter_uint_never_panics",
+  "crates/blackops3patch/src/attacks/net.rs#net_034_043_005_006_lying_counts_and_lobby_indices_fail_the_read",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "NET-044"
+title = "Drop a hosted client whose reliable acknowledge is ahead of the host's reliable sequence"
+guards = "A client confirming commands you never sent"
+rust = [
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#ack_is_sane",
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#inspect",
+  "crates/blackops3patch/src/protections/sites.rs#client_reliable_ack",
+  "crates/blackops3patch/src/net/reliable_ack.rs#reliable_ack_filter",
+  "crates/blackops3patch/src/net/reliable_ack.rs#execute_client_message",
+  "crates/blackops3patch/src/net/reliable_ack.rs#hk_sv_execute_client_message",
+  "crates/blackops3patch/src/hooks/mod.rs#game_fn",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#equal_is_sane",
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#behind_by_the_window_is_not_sane",
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#ahead_by_one_is_not_sane",
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#i32_min_and_max_acks_are_not_sane",
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#wraparound_trailing_ack_is_sane",
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#inspect_flags_only_out_of_window",
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#class_name_is_reliable_ack_out_of_window",
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#net_044_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#net_044_sane_iff_trailing_within_the_window",
+  "crates/blackops3patch/src/protections/net/client_reliable_ack.rs#net_044_inspect_never_panics",
+  "crates/blackops3patch/src/net/reliable_ack.rs#a_trailing_ack_reaches_the_original",
+  "crates/blackops3patch/src/net/reliable_ack.rs#an_ack_ahead_is_clamped_then_dropped_without_the_original",
+  "crates/blackops3patch/src/protections/sites.rs#client_reliable_ack_blocks_an_ack_ahead_of_the_sequence",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/attacks/net.rs#net_044_ack_ahead_of_the_sequence_drops_the_client",
+  "crates/blackops3patch/src/attacks/net.rs#net_044_ack_inside_the_window_runs_the_handler",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "NET-045"
+title = "Peer authentication: every datagram and instant message from a peer must carry a valid tag under a pairwise CPace session"
+guards = "Forged traffic, password guessing and players posing as others"
+rust = [
+  "crates/blackops3patch/src/protections/net/peer_auth.rs#inspect",
+  "crates/blackops3patch/src/protections/net/peer_auth.rs#fire",
+  "crates/blackops3patch/src/hooks/mod.rs#auth_set_complete",
+  "crates/blackops3patch/src/hooks/mod.rs#AUTH_SET",
+  "crates/blackops3patch/src/hooks/mod.rs#ONLINE_EXTRA",
+  "crates/blackops3patch/src/hooks/mod.rs#online_extras_missing",
+  "crates/blackops3patch/src/net/auth/mod.rs#start",
+  "crates/blackops3patch/src/net/auth/datagram.rs#hk_net_send_packet",
+  "crates/blackops3patch/src/net/auth/datagram.rs#hk_net_get_packet",
+  "crates/blackops3patch/src/net/auth/datagram.rs#hk_net_bundle_send",
+  "crates/blackops3patch/src/net/auth/fragment.rs#hk_net_fragment_send",
+  "crates/blackops3patch/src/net/auth/fragment.rs#hk_net_fragment_assemble",
+  "crates/blackops3patch/src/net/auth/im.rs#hk_dw_instant_send_message",
+  "crates/blackops3patch/src/net/auth/im.rs#hk_p2p_send_instant",
+  "crates/blackops3patch/src/net/auth/datagram.rs#get_packet_local_only",
+  "crates/blackops3patch/src/net/auth/fragment.rs#assemble_local_only",
+  "crates/blackops3patch/src/net/auth/im.rs#dispatch_len_for",
+  "crates/blackops3patch/src/net/p2p.rs#degraded_verdict",
+  "crates/blackops3patch/src/lifecycle/mod.rs#protection_install",
+]
+tests = [
+  "crates/blackops3patch/src/net/auth/datagram/tests.rs#unavailable_drops_remote_datagrams_and_keeps_loopback",
+  "crates/blackops3patch/src/net/auth/datagram/tests.rs#real_datagram_after_a_junk_burst_is_delivered",
+  "crates/netauth-engine/src/flow_tests/queues.rs#full_table_responder_rejects_busy_and_frees_its_slot",
+  "crates/netauth-engine/src/flow_tests/queues.rs#full_table_initiator_fails_its_install_and_frees_its_slot",
+  "crates/netauth-engine/src/flow_tests/queues.rs#full_table_evicts_a_query_session_for_a_member",
+  "crates/netauth-engine/src/flow_tests/queues.rs#full_im_queue_refuses_and_keeps_what_it_holds",
+  "crates/blackops3patch/src/net/auth/datagram/tests.rs#forgeries_from_one_source_do_not_starve_another",
+  "crates/blackops3patch/src/net/auth/datagram/tests.rs#replays_and_foreign_sources_cost_no_mac",
+  "crates/blackops3patch/src/net/auth/datagram/tests.rs#mac_work_per_call_is_bounded",
+  "crates/blackops3patch/src/net/auth/datagram/tests.rs#recv_call_skips_only_failed_sources_until_the_global_budget",
+  "crates/blackops3patch/src/net/auth/datagram/tests.rs#hooks_never_block_under_contention",
+  "crates/blackops3patch/src/protections/tests.rs#a_full_receive_call_of_peer_auth_fires_logs_once",
+  "crates/blackops3patch/src/net/auth/im/tests.rs#not_ready_drops_remote_im_and_keeps_local",
+  "crates/blackops3patch/src/net/p2p.rs#p2p_drops_until_auth_is_ready",
+  "crates/blackops3patch/src/net/auth/mod.rs#only_ready_accepts_remote",
+  "crates/netauth-engine/src/flow_tests/queues.rs#refusals_past_the_event_buffer_are_counted_and_retried",
+  "crates/netauth-engine/src/flow_tests/locking.rs#accept_dropped_on_a_busy_driver_is_answered_again",
+  "crates/blackops3patch/src/net/auth/dedicated.rs#a_player_known_at_the_ipv4_by_another_transport_is_never_exempt",
+  "crates/blackops3patch/src/net/auth/sim/dedicated.rs#sim_a_joined_dedicated_server_stays_exempt_as_the_lobby_host",
+  "crates/blackops3patch/src/net/auth/im/tests.rs#a_dedicated_server_hosting_the_lobby_stays_exempt",
+  "crates/blackops3patch/src/net/auth/fragment.rs#a_game_server_host_is_never_learned",
+  "crates/blackops3patch/src/net/auth/fragment.rs#a_join_record_send_learns_no_endpoint",
+  "crates/blackops3patch/src/net/auth/resolve.rs#a_quiet_holder_does_not_refuse_a_known_key",
+  "crates/blackops3patch/src/net/auth/resolve.rs#a_named_hosts_join_is_never_sealed_for_the_address_holder",
+  "crates/blackops3patch/src/net/auth/fragment.rs#unavailable_assembler_drops_remote_transfers_and_keeps_loopback",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/lifecycle/tests.rs#missing_non_auth_protective_hook_marks_unavailable",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_missing_steam_swap_marks_unavailable",
+  "crates/blackops3patch/src/report.rs#notice_says_online_play_is_blocked_this_session",
+  "crates/blackops3patch/src/protections/net/peer_auth.rs#peer_auth_class_names_unique",
+  "crates/blackops3patch/src/protections/net/peer_auth.rs#net_045_counts_each_class_under_its_own_reason",
+  "crates/blackops3patch/src/protections/net/peer_auth.rs#net_045_fire_blocks_every_class",
+  "crates/blackops3patch/src/protections/net/peer_auth.rs#net_045_gate_follows_the_switch_mode",
+  "crates/blackops3patch/src/protections/net/peer_auth.rs#net_045_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/peer_auth.rs#net_045_fire_line_names_the_class_and_nothing_else",
+  "crates/blackops3patch/src/hooks/mod.rs#auth_set_complete_names_each_missing_hook_by_its_bit",
+  "crates/blackops3patch/src/hooks/mod.rs#report_is_live_needs_create_and_enable",
+  "crates/blackops3patch/src/lifecycle/tests.rs#partial_install_is_unavailable",
+  "crates/blackops3patch/src/lifecycle/tests.rs#enable_all_failure_makes_peer_auth_unavailable",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_complete_auth_set_starts_peer_auth",
+  "crates/blackops3patch/src/lifecycle/tests.rs#an_auth_hook_the_report_never_saw_is_missing",
+  "crates/blackops3patch/src/report.rs#peer_auth_paragraph_leads_the_box",
+  "crates/blackops3patch/src/net/auth/mod.rs#pass_through_detours_forward_exact_args",
+  "crates/blackops3patch/src/net/auth/mod.rs#mode_starts_then_ready_or_unavailable_and_unavailable_is_final",
+  "crates/blackops3patch/src/report.rs#auth_only_notice_has_no_empty_list",
+  "crates/blackops3patch/src/net/auth/diag.rs#diag_counts_become_one_summary_per_window_and_are_byte_free",
+  "crates/blackops3patch/src/net/auth/story/tests.rs#lines_carry_no_identity",
+  "crates/blackops3patch/src/net/auth/story/tests.rs#emit_never_runs_under_an_auth_lock",
+  "crates/netauth-engine/src/flow_tests/handshake.rs#handshake_flow_records_story",
+  "crates/netauth-engine/src/flow_tests/path.rs#a_challenge_under_pending_keys_installs_and_is_answered",
+  "crates/netauth-engine/src/flow_tests/path.rs#without_a_path_key_an_unproven_source_is_held_unchallenged",
+  "crates/netauth-engine/src/flow_tests/path.rs#an_unholdable_datagram_from_an_unproven_source_is_challenged_not_held",
+  "crates/netauth-engine/src/flow_tests/post_tag.rs#held_replay_whose_source_was_forgotten_during_the_tag_is_stale",
+  "crates/netauth-engine/src/flow_tests/hold.rs#a_spoofed_flood_from_unproven_sources_costs_a_bounded_number_of_macs",
+  "crates/netauth-engine/src/flow_tests/hold.rs#forgeries_from_a_challenged_address_do_not_cost_its_real_datagram",
+  "crates/netauth-engine/src/flow_tests/hold.rs#a_spoofed_copy_challenged_first_never_costs_the_original_its_hold",
+  "crates/netauth/src/hold.rs#a_copy_only_push_never_takes_a_slot",
+  "crates/netauth/src/path.rs#gate_remembers_recent_challenges_for_an_answers_time",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/game-data/src/layout.rs#netadr_and_lobby_session_offsets",
+  "crates/netauth/src/trailer.rs#every_single_bit_flip_rejected",
+  "crates/netauth/src/geometry.rs#recv_precheck_bounds",
+  "crates/netauth/src/replay.rs#proptest_window_matches_set_model",
+  "crates/netauth-engine/src/flow_tests/path.rs#a_spoofing_member_cannot_squat_a_joiner",
+  "crates/netauth-engine/src/flow_tests/path.rs#a_stranger_cannot_take_a_members_second_path",
+  "crates/netauth-engine/src/flow_tests/path.rs#an_on_path_copy_from_elsewhere_never_wins",
+  "crates/netauth-engine/src/flow_tests/path.rs#a_nat_rebind_heals_while_we_keep_sending_to_the_old_address",
+  "crates/netauth-engine/src/flow_tests/hold.rs#a_challenged_source_is_safe_in_every_datagram_it_sent",
+  "crates/netauth-engine/src/flow_tests/hold.rs#a_send_that_challenges_a_held_source_protects_it",
+  "crates/netauth-engine/src/flow_tests/password.rs#a_confirm_held_back_does_not_outlive_a_former_members_session",
+  "crates/netauth-engine/src/flow_tests/password.rs#an_accept_held_back_does_not_outlive_a_former_members_session",
+  "crates/netauth-engine/src/flow_tests/password.rs#a_former_member_without_a_session_cannot_return_with_the_old_password",
+  "crates/netauth/src/session.rs#a_former_members_generation_goes_with_its_query_session",
+  "crates/netauth-engine/src/flow_tests/password.rs#a_member_without_a_session_missed_at_the_change_keeps_its_password",
+  "crates/netauth-engine/src/flow_tests/hold.rs#a_challenge_back_to_a_held_source_protects_it",
+  "crates/netauth/src/session.rs#a_closed_slot_holds_no_key",
+  "crates/netauth-engine/src/flow_tests/handshake.rs#a_closed_session_leaves_no_key_in_the_engine",
+  "crates/netauth-engine/src/flow_tests/locking.rs#busy_sessions_on_first_send_queue_and_the_flush_starts_the_handshake",
+  "crates/netauth-engine/src/ring.rs#a_taken_value_is_wiped_from_its_cell",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "NET-046"
+title = "Refuse a configstring store whose index lies outside the configstring arrays"
+guards = "A host writing past the config-string arrays"
+rust = [
+  "crates/blackops3patch/src/protections/net/configstring_index.rs#inspect",
+  "crates/blackops3patch/src/protections/net/configstring_index.rs#store_index_in_range",
+  "crates/blackops3patch/src/net/configstring.rs#store_config_string_filter",
+  "crates/blackops3patch/src/net/configstring.rs#hk_cl_store_config_string",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/configstring_index.rs#in_range_indices_store",
+  "crates/blackops3patch/src/protections/net/configstring_index.rs#out_of_range_indices_are_refused",
+  "crates/blackops3patch/src/protections/net/configstring_index.rs#a_negative_index_is_refused",
+  "xtask/src/locate/real_image/net_pins.rs#net_bounds_and_flags_match_the_game",
+  "crates/blackops3patch/src/protections/net/configstring_index.rs#net_046_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/configstring_index.rs#net_046_is_locked_to_enforce",
+  "crates/blackops3patch/src/protections/net/configstring_index.rs#net_046_inspect_never_panics",
+  "crates/blackops3patch/src/net/configstring.rs#an_in_range_index_stores",
+  "crates/blackops3patch/src/net/configstring.rs#enforce_ends_the_connection_on_an_out_of_range_index",
+  "crates/blackops3patch/src/net/configstring.rs#a_hostile_run_ends_at_its_first_out_of_range_store",
+  "crates/blackops3patch/src/net/configstring.rs#off_and_observe_store_even_out_of_range",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "NET-047"
+title = "Refuse a server-driven write to a protected client dvar"
+guards = "A server changing protected or saved game settings"
+rust = [
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#inspect",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#in_cs_buffer",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#route",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#saved_at_quit",
+  "crates/blackops3patch/src/net/dvar_write.rs#dvar_write_filter",
+  "crates/blackops3patch/src/net/dvar_write.rs#hk_dvar_set_from_string_by_name",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#a_remote_write_to_a_protected_dvar_is_flagged",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#a_remote_write_that_would_create_a_dvar_is_flagged",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#a_remote_write_to_an_ordinary_dvar_is_allowed",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#a_system_info_dvar_is_expected_only_on_its_own_route",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#a_remote_write_to_a_saved_dvar_is_flagged_whatever_its_flags",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#the_route_comes_from_the_name_or_the_return_address",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#only_the_exact_return_address_or_the_buffer_makes_a_route",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#the_saved_table_is_matched_by_row_hash_only",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#in_cs_buffer_bounds",
+  "crates/blackops3patch/src/protections/net/server_dvar.rs#net_047_inspect_never_panics",
+  "crates/blackops3patch/src/net/dvar_write.rs#a_local_write_always_passes_without_a_lookup",
+  "crates/blackops3patch/src/net/dvar_write.rs#the_origin_of_a_write_tells_both_server_routes_from_a_local_one",
+  "crates/blackops3patch/src/net/dvar_write.rs#an_unresolved_dvar_passes_through",
+  "crates/blackops3patch/src/net/dvar_write.rs#enforce_refuses_a_remote_protected_write",
+  "crates/blackops3patch/src/net/dvar_write.rs#enforce_allows_a_remote_ordinary_write",
+  "crates/blackops3patch/src/net/dvar_write.rs#observe_and_off_never_block",
+  "xtask/src/locate/real_image/net_pins.rs#server_dvar_routes_and_the_saved_table_match_the_game",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "summary"
+
+[[protection]]
+id = "NET-048"
+title = "Observe a received client-disconnect lobby message that asks to remove a member other than its sender"
+guards = "A player asking the host to disconnect someone else"
+rust = [
+  "crates/blackops3patch/src/protections/net/client_disconnect.rs#inspect",
+  "crates/blackops3patch/src/protections/carried_ids.rs#names_another",
+  "crates/blackops3patch/src/protections/sites.rs#client_disconnect",
+  "crates/blackops3patch/src/net/carried_member.rs#carried_xuid_filter",
+  "crates/blackops3patch/src/net/host_disconnect.rs#package_parse",
+  "crates/blackops3patch/src/net/info.rs#is_individual_xuid",
+  "crates/blackops3patch/src/protections/carried_ids.rs#log",
+  "crates/blackops3patch/src/net/carried_member.rs#session_has_member",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/client_disconnect.rs#self_disconnect_passes",
+  "crates/blackops3patch/src/protections/net/client_disconnect.rs#disconnect_of_another_is_flagged",
+  "crates/blackops3patch/src/protections/net/client_disconnect.rs#a_disconnect_of_a_guest_passes",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_guest_whose_id_looks_individual_is_another",
+  "crates/blackops3patch/src/protections/carried_ids.rs#only_another_account_from_a_known_sender_is_another",
+  "crates/blackops3patch/src/protections/net/client_disconnect.rs#class_name_is_client_disconnect_of_another",
+  "crates/blackops3patch/src/protections/net/client_disconnect.rs#net_048_switch_matches_id",
+  "crates/blackops3patch/src/protections/carried_ids.rs#names_another_matches_the_rule",
+  "crates/blackops3patch/src/net/host_disconnect.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/net/host_disconnect.rs#a_failed_field_is_a_failed_parse",
+  "crates/blackops3patch/src/net/carried_member.rs#the_gate_sees_the_parsed_xuid_and_the_sender",
+  "crates/blackops3patch/src/net/carried_member.rs#a_message_naming_another_is_observed_but_reaches_the_original",
+  "crates/blackops3patch/src/net/carried_member.rs#a_failed_parse_asks_for_no_member_and_reaches_the_original",
+  "crates/blackops3patch/src/net/carried_member.rs#a_guests_message_passes_and_logs_the_id_facts",
+  "crates/blackops3patch/src/net/carried_member.rs#a_blocking_gate_skips_the_original",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_guests_line_shows_every_fact",
+  "crates/blackops3patch/src/protections/carried_ids.rs#an_own_id_and_another_account_read_differently",
+  "crates/blackops3patch/src/protections/carried_ids.rs#nothing_to_compare_writes_nothing",
+  "crates/blackops3patch/src/protections/carried_ids.rs#nothing_is_written_while_logging_is_off",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_flood_gets_one_line_of_each_kind_per_period",
+  "crates/blackops3patch/src/protections/carried_ids.rs#the_line_depends_on_no_low_bit",
+  "crates/blackops3patch/src/net/carried_member.rs#every_slots_first_word_is_searched",
+  "crates/blackops3patch/src/net/carried_member.rs#an_id_elsewhere_in_the_session_is_not_a_member",
+  "crates/blackops3patch/src/net/carried_member.rs#no_session_and_no_id_have_no_member",
+  "crates/blackops3patch/src/net/host_disconnect.rs#package_parse_never_panics",
+  "crates/blackops3patch/src/hooks/mod.rs#hook_is_created_at_the_base_plus_its_rva",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "each"
+
+[[protection]]
+id = "NET-049"
+title = "Skip a received voice sub-packet whose one-byte length is zero"
+guards = "Voice pieces of zero length"
+rust = [
+  "crates/blackops3patch/src/protections/net/voice_subpacket.rs#inspect",
+  "crates/blackops3patch/src/protections/net/voice_subpacket.rs#length_is_zero",
+  "crates/blackops3patch/src/protections/sites.rs#voice_subpacket",
+  "crates/blackops3patch/src/net/voice.rs#voice_filter",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/voice_subpacket.rs#a_zero_length_is_flagged",
+  "crates/blackops3patch/src/protections/net/voice_subpacket.rs#a_non_zero_length_passes",
+  "crates/blackops3patch/src/protections/net/voice_subpacket.rs#class_name_is_voice_subpacket_zero_length",
+  "crates/blackops3patch/src/protections/net/voice_subpacket.rs#net_049_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/voice_subpacket.rs#net_049_is_locked_to_enforce",
+  "crates/blackops3patch/src/protections/net/voice_subpacket.rs#net_049_inspect_never_panics",
+  "crates/blackops3patch/src/net/voice.rs#a_zero_length_is_blocked_and_skips_the_processor",
+  "crates/blackops3patch/src/net/voice.rs#a_non_zero_length_reaches_the_processor",
+  "crates/blackops3patch/src/net/voice.rs#a_blocking_gate_skips_the_processor",
+  "crates/blackops3patch/src/hooks/mod.rs#hook_is_created_at_the_base_plus_its_rva",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "each"
+
+[[protection]]
+id = "NET-050"
+title = "Observe a received reliable-data lobby message that runs a leader action from a non-leader member"
+guards = "Leader-only lobby commands from someone who is not the leader"
+rust = [
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#inspect",
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#non_leader_uses_authority_bit",
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#class_for",
+  "crates/blackops3patch/src/protections/sites.rs#reliable_data",
+  "crates/blackops3patch/src/net/reliable_data.rs#reliable_data_filter",
+  "crates/blackops3patch/src/net/reliable_data.rs#member_remove_filter",
+  "crates/blackops3patch/src/net/reliable_data.rs#package_parse",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#the_leader_passes",
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#a_non_leader_disconnect_bit_is_flagged",
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#a_non_leader_leaderactivity_or_platformsession_bit_is_flagged",
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#the_newleader_and_ack_bits_are_left_to_the_game",
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#a_zero_leader_or_failed_parse_passes",
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#each_bit_has_its_own_class_and_disconnect_wins",
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#class_names_are_one_per_authority_bit",
+  "crates/blackops3patch/src/protections/activity.rs#class_codes_fit",
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#net_050_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/reliable_data.rs#net_050_inspect_never_panics",
+  "crates/blackops3patch/src/net/reliable_data.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/net/reliable_data.rs#a_failed_field_is_a_failed_parse",
+  "crates/blackops3patch/src/net/reliable_data.rs#a_non_leader_authority_bit_is_observed_but_reaches_the_original",
+  "crates/blackops3patch/src/net/reliable_data.rs#a_block_refuses_only_the_messages_one_removal",
+  "crates/blackops3patch/src/net/reliable_data.rs#a_passed_messages_removal_runs",
+  "crates/blackops3patch/src/net/reliable_data.rs#a_refusal_left_behind_touches_no_other_removal",
+  "crates/blackops3patch/src/net/reliable_data.rs#a_block_without_the_removal_hook_drops_the_message",
+  "crates/blackops3patch/src/net/reliable_data.rs#another_threads_removal_is_not_refused",
+  "crates/blackops3patch/src/protections/sites.rs#enforce_refuses_a_non_leaders_disconnect_only",
+  "crates/blackops3patch/src/protections/sites.rs#a_class_never_refused_is_summed_up_as_recorded",
+  "crates/blackops3patch/src/net/reliable_data.rs#a_failed_parse_reaches_the_original_without_a_lookup",
+  "crates/blackops3patch/src/net/reliable_data.rs#the_gate_sees_the_parsed_mask_and_the_live_leader",
+  "crates/blackops3patch/src/net/reliable_data.rs#package_parse_never_panics",
+  "crates/blackops3patch/src/hooks/mod.rs#hook_is_created_at_the_base_plus_its_rva",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "each"
+
+[[protection]]
+id = "NET-051"
+title = "Observe a received peer-to-peer-info lobby message that writes a member other than its sender"
+guards = "A player setting another player's connectivity"
+rust = [
+  "crates/blackops3patch/src/protections/net/peer_info.rs#inspect",
+  "crates/blackops3patch/src/protections/carried_ids.rs#names_another",
+  "crates/blackops3patch/src/protections/sites.rs#peer_info",
+  "crates/blackops3patch/src/net/carried_member.rs#carried_xuid_filter",
+  "crates/blackops3patch/src/net/peer_info.rs#package_parse",
+  "crates/blackops3patch/src/net/info.rs#is_individual_xuid",
+  "crates/blackops3patch/src/protections/carried_ids.rs#log",
+  "crates/blackops3patch/src/net/carried_member.rs#session_has_member",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/peer_info.rs#a_self_report_passes",
+  "crates/blackops3patch/src/protections/net/peer_info.rs#a_write_of_another_is_flagged",
+  "crates/blackops3patch/src/protections/net/peer_info.rs#a_write_of_a_guest_passes",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_guest_whose_id_looks_individual_is_another",
+  "crates/blackops3patch/src/protections/carried_ids.rs#only_another_account_from_a_known_sender_is_another",
+  "crates/blackops3patch/src/protections/net/peer_info.rs#class_name_is_peer_info_write_of_another",
+  "crates/blackops3patch/src/protections/net/peer_info.rs#net_051_switch_matches_id",
+  "crates/blackops3patch/src/protections/carried_ids.rs#names_another_matches_the_rule",
+  "crates/blackops3patch/src/net/peer_info.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/net/peer_info.rs#a_failed_field_is_a_failed_parse",
+  "crates/blackops3patch/src/net/carried_member.rs#a_message_naming_another_is_observed_but_reaches_the_original",
+  "crates/blackops3patch/src/net/carried_member.rs#a_failed_parse_asks_for_no_member_and_reaches_the_original",
+  "crates/blackops3patch/src/net/carried_member.rs#a_guests_message_passes_and_logs_the_id_facts",
+  "crates/blackops3patch/src/net/carried_member.rs#a_blocking_gate_skips_the_original",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_guests_line_shows_every_fact",
+  "crates/blackops3patch/src/protections/carried_ids.rs#an_own_id_and_another_account_read_differently",
+  "crates/blackops3patch/src/protections/carried_ids.rs#nothing_to_compare_writes_nothing",
+  "crates/blackops3patch/src/protections/carried_ids.rs#nothing_is_written_while_logging_is_off",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_flood_gets_one_line_of_each_kind_per_period",
+  "crates/blackops3patch/src/protections/carried_ids.rs#the_line_depends_on_no_low_bit",
+  "crates/blackops3patch/src/net/carried_member.rs#every_slots_first_word_is_searched",
+  "crates/blackops3patch/src/net/carried_member.rs#an_id_elsewhere_in_the_session_is_not_a_member",
+  "crates/blackops3patch/src/net/carried_member.rs#no_session_and_no_id_have_no_member",
+  "crates/blackops3patch/src/net/carried_member.rs#the_gate_sees_the_parsed_xuid_and_the_sender",
+  "crates/blackops3patch/src/net/peer_info.rs#package_parse_never_panics",
+  "crates/blackops3patch/src/hooks/mod.rs#hook_is_created_at_the_base_plus_its_rva",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "each"
+
+[[protection]]
+id = "NET-052"
+title = "Observe a received content-relay lobby message that was not sent by the session host"
+guards = "A player overwriting another player's lobby content"
+rust = [
+  "crates/blackops3patch/src/protections/net/content_relay.rs#inspect",
+  "crates/blackops3patch/src/protections/net/content_relay.rs#relay_from_non_host",
+  "crates/blackops3patch/src/protections/sites.rs#content_relay",
+  "crates/blackops3patch/src/net/content_relay.rs#content_relay_filter",
+  "crates/blackops3patch/src/net/content_relay.rs#package_parse",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/content_relay.rs#the_host_passes",
+  "crates/blackops3patch/src/protections/net/content_relay.rs#a_relay_from_a_non_host_is_flagged",
+  "crates/blackops3patch/src/protections/net/content_relay.rs#a_zero_host_or_sender_or_failed_parse_passes",
+  "crates/blackops3patch/src/protections/net/content_relay.rs#class_name_is_content_relay_from_non_host",
+  "crates/blackops3patch/src/protections/net/content_relay.rs#net_052_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/content_relay.rs#net_052_inspect_never_panics",
+  "crates/blackops3patch/src/net/content_relay.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/net/content_relay.rs#a_failed_field_is_a_failed_parse",
+  "crates/blackops3patch/src/net/content_relay.rs#a_non_host_relay_is_observed_but_reaches_the_original",
+  "crates/blackops3patch/src/net/content_relay.rs#a_blocking_gate_skips_the_original",
+  "crates/blackops3patch/src/net/content_relay.rs#a_failed_parse_reaches_the_original_without_a_lookup",
+  "crates/blackops3patch/src/net/content_relay.rs#the_gate_sees_the_live_host_and_the_sender",
+  "crates/blackops3patch/src/net/content_relay.rs#package_parse_never_panics",
+  "crates/blackops3patch/src/hooks/mod.rs#hook_is_created_at_the_base_plus_its_rva",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "each"
+
+[[protection]]
+id = "NET-053"
+title = "Refuse a received voice packet with no valid talker slot or whose sub-packet lengths walk past its declared data"
+guards = "Voice pieces that run past the packet, or a speaker who does not exist"
+rust = [
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#inspect",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#walks_past_declared",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#is_client_slot",
+  "crates/blackops3patch/src/protections/sites.rs#voice_packet",
+  "crates/blackops3patch/src/net/voice.rs#voice_dispatch_filter",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#net_053_flags_the_hostile_input_class",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#net_053_passes_benign_input",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#the_senders_largest_packet_passes",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#a_walk_ending_exactly_at_the_declared_size_passes",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#more_pieces_than_the_data_holds_are_flagged",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#a_declared_size_above_the_capacity_is_bounded_by_the_capacity",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#the_largest_walk_is_flagged",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#zero_pieces_or_zero_lengths_stay_in_bounds",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#class_name_is_fixed",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#net_053_is_locked_to_enforce",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#net_053_switch_matches_id",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#net_053_inspect_never_panics",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#every_sender_packing_passes",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#flagged_iff_the_walk_leaves_the_declared_data",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#a_talker_in_any_client_slot_passes",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#a_talker_past_the_client_slots_is_flagged",
+  "crates/blackops3patch/src/protections/net/voice_subpacket_walk.rs#talker_flagged_iff_it_is_no_client_slot",
+  "crates/blackops3patch/src/net/voice.rs#a_walk_past_the_declared_data_is_refused_without_the_dispatch",
+  "crates/blackops3patch/src/net/voice.rs#a_walk_inside_the_declared_data_reaches_the_dispatch_and_keeps_its_result",
+  "crates/blackops3patch/src/net/voice.rs#a_blocking_dispatch_gate_returns_the_refusal",
+  "crates/blackops3patch/src/net/voice.rs#a_talker_that_is_no_client_slot_is_refused_without_the_dispatch",
+  "crates/blackops3patch/src/net/voice.rs#the_gate_sees_each_field_of_the_packet_struct",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "each"
+
+[[protection]]
+id = "NET-054"
+title = "Observe a received join-agreement response that answers for a player other than its sender"
+guards = "A player answering a join question for someone else"
+rust = [
+  "crates/blackops3patch/src/protections/net/agreement_response.rs#inspect",
+  "crates/blackops3patch/src/protections/carried_ids.rs#names_another",
+  "crates/blackops3patch/src/protections/sites.rs#agreement_response",
+  "crates/blackops3patch/src/net/carried_member.rs#carried_xuid_filter",
+  "crates/blackops3patch/src/net/agreement_response.rs#package_parse",
+  "crates/blackops3patch/src/net/info.rs#is_individual_xuid",
+  "crates/blackops3patch/src/protections/carried_ids.rs#log",
+  "crates/blackops3patch/src/net/carried_member.rs#session_has_member",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/agreement_response.rs#an_own_answer_passes",
+  "crates/blackops3patch/src/protections/net/agreement_response.rs#an_answer_for_another_is_flagged",
+  "crates/blackops3patch/src/protections/net/agreement_response.rs#an_answer_for_a_guest_passes",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_guest_whose_id_looks_individual_is_another",
+  "crates/blackops3patch/src/protections/carried_ids.rs#only_another_account_from_a_known_sender_is_another",
+  "crates/blackops3patch/src/protections/net/agreement_response.rs#class_name_is_agreement_response_for_another",
+  "crates/blackops3patch/src/protections/net/agreement_response.rs#net_054_switch_matches_id",
+  "crates/blackops3patch/src/protections/carried_ids.rs#names_another_matches_the_rule",
+  "crates/blackops3patch/src/net/agreement_response.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/net/agreement_response.rs#a_failed_field_is_a_failed_parse",
+  "crates/blackops3patch/src/net/carried_member.rs#a_message_naming_another_is_observed_but_reaches_the_original",
+  "crates/blackops3patch/src/net/carried_member.rs#a_failed_parse_asks_for_no_member_and_reaches_the_original",
+  "crates/blackops3patch/src/net/carried_member.rs#a_guests_message_passes_and_logs_the_id_facts",
+  "crates/blackops3patch/src/net/carried_member.rs#a_blocking_gate_skips_the_original",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_guests_line_shows_every_fact",
+  "crates/blackops3patch/src/protections/carried_ids.rs#an_own_id_and_another_account_read_differently",
+  "crates/blackops3patch/src/protections/carried_ids.rs#nothing_to_compare_writes_nothing",
+  "crates/blackops3patch/src/protections/carried_ids.rs#nothing_is_written_while_logging_is_off",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_flood_gets_one_line_of_each_kind_per_period",
+  "crates/blackops3patch/src/protections/carried_ids.rs#the_line_depends_on_no_low_bit",
+  "crates/blackops3patch/src/net/carried_member.rs#every_slots_first_word_is_searched",
+  "crates/blackops3patch/src/net/carried_member.rs#an_id_elsewhere_in_the_session_is_not_a_member",
+  "crates/blackops3patch/src/net/carried_member.rs#no_session_and_no_id_have_no_member",
+  "crates/blackops3patch/src/net/carried_member.rs#the_gate_sees_the_parsed_xuid_and_the_sender",
+  "crates/blackops3patch/src/net/agreement_response.rs#package_parse_never_panics",
+  "crates/blackops3patch/src/hooks/mod.rs#hook_is_created_at_the_base_plus_its_rva",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "each"
+
+[[protection]]
+id = "NET-055"
+title = "Observe a received migrate-test ack that credits a member other than its sender"
+guards = "A player answering a host-migration test for someone else"
+rust = [
+  "crates/blackops3patch/src/protections/net/migrate_test.rs#inspect",
+  "crates/blackops3patch/src/protections/carried_ids.rs#names_another",
+  "crates/blackops3patch/src/protections/sites.rs#migrate_test",
+  "crates/blackops3patch/src/net/carried_member.rs#carried_xuid_filter",
+  "crates/blackops3patch/src/net/migrate_test.rs#package_parse",
+  "crates/blackops3patch/src/net/migrate_test.rs#acked",
+  "crates/blackops3patch/src/net/info.rs#is_individual_xuid",
+  "crates/blackops3patch/src/protections/carried_ids.rs#log",
+  "crates/blackops3patch/src/net/carried_member.rs#session_has_member",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/migrate_test.rs#an_own_ack_passes",
+  "crates/blackops3patch/src/protections/net/migrate_test.rs#an_ack_for_another_is_flagged",
+  "crates/blackops3patch/src/protections/net/migrate_test.rs#an_ack_for_a_guest_passes",
+  "crates/blackops3patch/src/net/migrate_test.rs#only_an_ack_is_judged",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_guest_whose_id_looks_individual_is_another",
+  "crates/blackops3patch/src/protections/carried_ids.rs#only_another_account_from_a_known_sender_is_another",
+  "crates/blackops3patch/src/protections/net/migrate_test.rs#class_name_is_migrate_test_ack_for_another",
+  "crates/blackops3patch/src/protections/net/migrate_test.rs#net_055_switch_matches_id",
+  "crates/blackops3patch/src/protections/carried_ids.rs#names_another_matches_the_rule",
+  "crates/blackops3patch/src/net/migrate_test.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/net/migrate_test.rs#a_failed_field_is_a_failed_parse",
+  "crates/blackops3patch/src/net/migrate_test.rs#the_ack_flag_is_read_from_its_own_byte",
+  "crates/blackops3patch/src/net/carried_member.rs#a_message_naming_another_is_observed_but_reaches_the_original",
+  "crates/blackops3patch/src/net/carried_member.rs#a_failed_parse_asks_for_no_member_and_reaches_the_original",
+  "crates/blackops3patch/src/net/carried_member.rs#a_guests_message_passes_and_logs_the_id_facts",
+  "crates/blackops3patch/src/net/carried_member.rs#a_blocking_gate_skips_the_original",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_guests_line_shows_every_fact",
+  "crates/blackops3patch/src/protections/carried_ids.rs#an_own_id_and_another_account_read_differently",
+  "crates/blackops3patch/src/protections/carried_ids.rs#nothing_to_compare_writes_nothing",
+  "crates/blackops3patch/src/protections/carried_ids.rs#nothing_is_written_while_logging_is_off",
+  "crates/blackops3patch/src/protections/carried_ids.rs#a_flood_gets_one_line_of_each_kind_per_period",
+  "crates/blackops3patch/src/protections/carried_ids.rs#the_line_depends_on_no_low_bit",
+  "crates/blackops3patch/src/net/carried_member.rs#every_slots_first_word_is_searched",
+  "crates/blackops3patch/src/net/carried_member.rs#an_id_elsewhere_in_the_session_is_not_a_member",
+  "crates/blackops3patch/src/net/carried_member.rs#no_session_and_no_id_have_no_member",
+  "crates/blackops3patch/src/net/carried_member.rs#the_gate_sees_the_parsed_xuid_and_the_sender",
+  "crates/blackops3patch/src/net/migrate_test.rs#package_parse_never_panics",
+  "crates/blackops3patch/src/hooks/mod.rs#hook_is_created_at_the_base_plus_its_rva",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "each"
+
+[[protection]]
+id = "NET-056"
+title = "Observe a received migrate-start message that names a new host outside the lobby"
+guards = "Host migration started towards someone not in the lobby"
+rust = [
+  "crates/blackops3patch/src/protections/net/migrate_start.rs#inspect",
+  "crates/blackops3patch/src/protections/sites.rs#migrate_start",
+  "crates/blackops3patch/src/net/carried_member.rs#carried_xuid_filter",
+  "crates/blackops3patch/src/net/carried_member.rs#session_has_member",
+  "crates/blackops3patch/src/net/migrate_start.rs#package_parse",
+  "crates/blackops3patch/src/protections/carried_ids.rs#log",
+  "crates/blackops3patch/src/hooks/mod.rs#install",
+]
+tests = [
+  "crates/blackops3patch/src/protections/net/migrate_start.rs#a_new_host_outside_the_lobby_is_flagged",
+  "crates/blackops3patch/src/protections/net/migrate_start.rs#a_member_nobody_and_an_unread_message_pass",
+  "crates/blackops3patch/src/protections/net/migrate_start.rs#net_056_only_observes_by_default",
+  "crates/blackops3patch/src/protections/net/migrate_start.rs#net_056_switch_matches_id",
+  "crates/blackops3patch/src/net/migrate_start.rs#field_order_matches_exe_reader",
+  "crates/blackops3patch/src/net/migrate_start.rs#a_failed_field_is_a_failed_parse",
+  "crates/blackops3patch/src/net/migrate_start.rs#package_parse_never_panics",
+  "crates/blackops3patch/src/net/carried_member.rs#a_blocking_gate_skips_the_original",
+  "crates/blackops3patch/src/net/carried_member.rs#a_failed_parse_asks_for_no_member_and_reaches_the_original",
+  "crates/blackops3patch/src/net/carried_member.rs#every_slots_first_word_is_searched",
+  "crates/blackops3patch/src/net/carried_member.rs#no_session_and_no_id_have_no_member",
+  "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "beta"
+default_mode = "observe"
+lock = "free"
+activity = "each"

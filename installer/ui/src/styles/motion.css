@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 The BlackOps3Patch Authors */
+
+@media (prefers-reduced-motion: no-preference) {
+  .tabpanel { animation: m-fade 160ms ease-out; }
+
+  .setup-fold { display: grid; grid-template-rows: 1fr; animation: m-open 220ms ease-out; }
+  .setup-fold > .setup-bd { min-height: 0; animation: m-clip 220ms; }
+
+  .log-panel { animation: m-rise 180ms ease-out; }
+
+  .basic-status-icon, .foot-dot { transition: background-color 200ms ease-out, color 200ms ease-out; }
+
+  .setup-num svg, .basic-status-icon[data-pop] svg { animation: m-pop 240ms ease-out; }
+}
+
+@keyframes m-fade { from { opacity: 0; } }
+@keyframes m-open { from { grid-template-rows: 0fr; opacity: 0; } }
+@keyframes m-clip { from, to { clip-path: inset(0 -8px); } }
+@keyframes m-rise { from { clip-path: inset(100% 0 0 0); opacity: 0; } to { clip-path: inset(0); } }
+@keyframes m-pop { from { transform: scale(0.5); opacity: 0; } 70% { transform: scale(1.12); opacity: 1; } }

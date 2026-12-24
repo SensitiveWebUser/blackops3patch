@@ -1,0 +1,523 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 The BlackOps3Patch Authors
+#![cfg(unix)]
+#![allow(clippy::expect_used, clippy::indexing_slicing)]
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+fn script() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("build")
+}
+
+fn clean_cmd(args: &[&str]) -> Command {
+    let mut c = Command::new("bash");
+    c.arg(script()).args(args);
+    for v in [
+        "CI",
+        "BLACKOPS3PATCH_IN_CONTAINER",
+        "BLACKOPS3PATCH_UPDATE_REPO",
+        "BLACKOPS3PATCH_BUILD_ID",
+        "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER",
+        "CC_x86_64_pc_windows_gnu",
+        "AR_x86_64_pc_windows_gnu",
+    ] {
+        c.env_remove(v);
+    }
+    c
+}
+
+fn run(args: &[&str], ci: Option<&str>) -> Output {
+    let mut c = clean_cmd(args);
+    if let Some(ci) = ci {
+        c.env("CI", ci);
+    }
+    c.output().expect("bash runs")
+}
+
+fn plan_with(args: &[&str], ci: Option<&str>) -> Vec<String> {
+    let mut all = args.to_vec();
+    all.push("--print-plan");
+    let out = run(&all, ci);
+    assert!(
+        out.status.success(),
+        "{all:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .expect("utf-8 plan")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn plan(args: &[&str]) -> Vec<String> {
+    plan_with(args, None)
+}
+
+fn value<'a>(plan: &'a [String], key: &str) -> Option<&'a str> {
+    let prefix = format!("{key}=");
+    plan.iter().find_map(|l| l.strip_prefix(prefix.as_str()))
+}
+
+fn steps(plan: &[String]) -> Vec<&str> {
+    plan.iter()
+        .filter_map(|l| l.strip_prefix("step="))
+        .collect()
+}
+
+fn repo_file(path: &str) -> String {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    std::fs::read_to_string(root.join(path)).expect("readable")
+}
+
+fn refused(args: &[&str]) -> String {
+    let mut all = args.to_vec();
+    all.push("--print-plan");
+    let out = run(&all, None);
+    assert!(!out.status.success(), "{args:?} should have been refused");
+    assert!(
+        out.stdout.is_empty(),
+        "{args:?} printed a plan before refusing"
+    );
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn no_selector_means_all() {
+    let bare = plan(&[]);
+    assert_eq!(bare, plan(&["--all"]));
+    assert_eq!(bare, plan(&["--dll", "--installer"]));
+    assert_eq!(value(&bare, "dll"), Some("1"));
+    assert_eq!(value(&bare, "installer"), Some("1"));
+    assert_eq!(value(&bare, "check"), Some("0"));
+    assert_eq!(value(&bare, "test"), Some("0"));
+    assert_eq!(steps(&bare), ["cargo xtask build", "cargo xtask dist"]);
+}
+
+#[test]
+fn check_and_test_alone_build_nothing_and_run_before_builds() {
+    let p = plan(&["--check", "--test"]);
+    assert_eq!(value(&p, "dll"), Some("0"));
+    assert_eq!(value(&p, "installer"), Some("0"));
+    assert_eq!(steps(&p), ["cargo xtask check", "cargo xtask test"]);
+
+    let p = plan(&["--dll", "--test", "--check"]);
+    assert_eq!(
+        steps(&p),
+        ["cargo xtask check", "cargo xtask test", "cargo xtask build"]
+    );
+}
+
+#[test]
+fn clean_acts_alone() {
+    assert_eq!(plan(&["--clean"]), ["clean=1"]);
+    for other in [
+        "--dll",
+        "--installer",
+        "--all",
+        "--check",
+        "--test",
+        "--debug",
+        "--release",
+        "--native",
+        "--shell",
+    ] {
+        for args in [["--clean", other], [other, "--clean"]] {
+            let err = refused(&args);
+            assert!(
+                err.contains("--clean takes no other option"),
+                "{args:?}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_last_of_debug_and_release_wins() {
+    assert_eq!(value(&plan(&["--debug"]), "profile"), Some("ingame-debug"));
+    assert_eq!(value(&plan(&["--release"]), "profile"), Some("release"));
+    assert_eq!(
+        value(&plan(&["--debug", "--release"]), "profile"),
+        Some("release")
+    );
+    assert_eq!(
+        value(&plan(&["--release", "--debug"]), "profile"),
+        Some("ingame-debug")
+    );
+}
+
+#[test]
+fn debug_reaches_the_loose_dlls_only() {
+    let p = plan(&["--debug"]);
+    assert_eq!(steps(&p), ["cargo xtask build --debug", "cargo xtask dist"]);
+}
+
+#[test]
+fn shell_does_not_imply_all_and_needs_a_container() {
+    let p = plan(&["--shell"]);
+    assert_eq!(value(&p, "shell"), Some("1"));
+    assert_eq!(value(&p, "dll"), Some("0"));
+    assert_eq!(value(&p, "installer"), Some("0"));
+    assert_eq!(value(&p, "stage"), Some("base"));
+    assert!(steps(&p).is_empty());
+
+    assert_eq!(
+        value(&plan(&["--shell", "--installer"]), "stage"),
+        Some("installer")
+    );
+
+    let err = refused(&["--shell", "--native"]);
+    assert!(err.contains("--shell needs a container"), "{err}");
+}
+
+#[test]
+fn only_the_installer_needs_the_installer_image() {
+    for (args, stage) in [
+        (&["--dll"][..], "base"),
+        (&["--check", "--test"][..], "base"),
+        (&["--installer"][..], "installer"),
+        (&[][..], "installer"),
+    ] {
+        assert_eq!(value(&plan(args), "stage"), Some(stage), "{args:?}");
+    }
+    let native = plan(&["--native", "--dll"]);
+    assert_eq!(value(&native, "mode"), Some("native"));
+    assert_eq!(value(&native, "stage"), None);
+}
+
+#[test]
+fn the_container_is_pinned_to_x86_64() {
+    for args in [
+        &["--dll"][..],
+        &["--installer"][..],
+        &["--shell"][..],
+        &[][..],
+    ] {
+        assert_eq!(
+            value(&plan(args), "platform"),
+            Some("linux/amd64"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(value(&plan(&["--native", "--dll"]), "platform"), None);
+}
+
+#[cfg(target_os = "linux")]
+fn native_without_webkit(args: &[&str]) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!(
+        "blackops3patch-build-stubs-{}-{}",
+        std::process::id(),
+        args.join("")
+    ));
+    std::fs::create_dir_all(&dir).expect("stub dir");
+    for (tool, code) in [
+        ("cargo", 0),
+        ("bun", 0),
+        ("cargo-xwin", 0),
+        ("clang-cl", 0),
+        ("lld-link", 0),
+        ("llvm-lib", 0),
+        ("llvm-rc", 0),
+        ("pkg-config", 1),
+    ] {
+        let p = dir.join(tool);
+        std::fs::write(&p, format!("#!/bin/sh\nexit {code}\n")).expect("stub");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let mut c = clean_cmd(&[&["--native"][..], args].concat());
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    let out = c.env("PATH", path).output().expect("bash runs");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !out.status.success(),
+        "{args:?} should stop at the WebKitGTK check"
+    );
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn missing_webkit_names_only_flags_the_user_typed() {
+    let bare = native_without_webkit(&[]);
+    assert!(bare.contains("WebKitGTK 4.1 development files"), "{bare}");
+    assert!(
+        bare.contains("a bare ./build implies --installer"),
+        "{bare}"
+    );
+    assert!(!bare.contains("leave out --installer"), "{bare}");
+
+    let all = native_without_webkit(&["--all"]);
+    assert!(all.contains("--all includes --installer"), "{all}");
+
+    let flag = native_without_webkit(&["--installer"]);
+    assert!(flag.contains("leave out --installer"), "{flag}");
+    assert!(!flag.contains("implies"), "{flag}");
+    let both = native_without_webkit(&["--all", "--installer"]);
+    assert!(both.contains("leave out --installer"), "{both}");
+}
+
+#[test]
+fn preflight_asks_for_exactly_the_tools_the_selected_steps_use() {
+    let needs = |args: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = value(&plan(args), "needs")
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        v.dedup();
+        v
+    };
+    let mingw = "x86_64-w64-mingw32-gcc-posix";
+    let msvc = ["cargo-xwin", "clang-cl", "lld-link", "llvm-lib"];
+    let with = |head: &[&str], tail: &[&str]| -> Vec<String> {
+        head.iter().chain(tail).map(|s| (*s).to_owned()).collect()
+    };
+    let dll = with(&["cargo"], &msvc);
+    assert_eq!(needs(&["--dll"]), dll);
+    assert_eq!(needs(&["--dll", "--debug"]), dll);
+    assert_eq!(needs(&["--devdump"]), dll);
+    assert_eq!(needs(&["--check"]), ["cargo", mingw, "bun"]);
+    assert_eq!(needs(&["--test"]), ["cargo", "bun"]);
+    assert_eq!(
+        needs(&["--installer"]),
+        with(
+            &["cargo"],
+            &[&msvc[..], &["bun", "llvm-rc", "pkg-config"]].concat()
+        )
+    );
+    assert_eq!(needs(&["--shell"]), ["cargo"]);
+}
+
+#[test]
+fn ci_and_local_runs_plan_the_same_build() {
+    for ci in [Some("1"), Some("true"), Some("false"), Some("")] {
+        assert_eq!(plan_with(&[], ci), plan(&[]), "CI={ci:?}");
+    }
+}
+
+fn without_git_env(mut c: Command) -> Command {
+    for v in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+    ] {
+        c.env_remove(v);
+    }
+    c
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> std::io::Result<Output> {
+    without_git_env(Command::new("git"))
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+}
+
+fn build_id_in(dir: &std::path::Path, given: Option<&str>) -> String {
+    std::fs::copy(script(), dir.join("build")).expect("copy ./build");
+    let mut c = without_git_env(Command::new("bash"));
+    c.arg(dir.join("build")).args(["--dll", "--print-plan"]);
+    c.env_remove("BLACKOPS3PATCH_BUILD_ID");
+    if let Some(id) = given {
+        c.env("BLACKOPS3PATCH_BUILD_ID", id);
+    }
+    let out = c.output().expect("bash runs");
+    assert!(out.status.success());
+    let plan: Vec<String> = String::from_utf8(out.stdout)
+        .expect("utf-8 plan")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    value(&plan, "build_id")
+        .expect("build_id in the plan")
+        .to_owned()
+}
+
+#[test]
+fn the_build_id_is_the_commit_dirty_or_unknown() {
+    let dir = std::env::temp_dir().join(format!("blackops3patch-build-id-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let nested = dir.join("unpacked");
+    std::fs::create_dir_all(&nested).expect("scratch dir");
+    assert_eq!(build_id_in(&dir, None), "unknown", "no repository");
+    assert_eq!(build_id_in(&dir, Some("0123456789ab")), "0123456789ab");
+
+    let git = |args: &[&str]| git_in(&dir, args);
+    if git(&["init", "-q"]).is_ok_and(|o| o.status.success()) {
+        assert_eq!(build_id_in(&dir, None), "unknown", "no commit yet");
+        build_id_in(&nested, None);
+        for args in [&["add", "."][..], &["commit", "-qm", "x"]] {
+            assert!(git(args).expect("git runs").status.success(), "{args:?}");
+        }
+        let head = git(&["rev-parse", "HEAD"]).expect("git runs").stdout;
+        let head = String::from_utf8(head).expect("hex");
+        assert_eq!(build_id_in(&dir, None), head[..12]);
+        assert_eq!(build_id_in(&nested, None), "unknown", "another repository");
+        std::fs::write(dir.join("new.rs"), "x").expect("write");
+        assert_eq!(build_id_in(&dir, None), format!("{}-dirty", &head[..12]));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_build_id_test_ignores_the_callers_repository() {
+    let dir = std::env::temp_dir().join(format!("blackops3patch-git-dir-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let git = |args: &[&str]| git_in(&dir, args);
+    if git(&["init", "-q"]).is_ok_and(|o| o.status.success()) {
+        let commit = git(&["commit", "-qm", "x", "--allow-empty"]).expect("git runs");
+        assert!(commit.status.success());
+        let out = Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", "the_build_id_is_the_commit_dirty_or_unknown"])
+            .env("GIT_DIR", dir.join(".git"))
+            .output()
+            .expect("the test runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_options_are_refused() {
+    let err = refused(&["--dlls"]);
+    assert!(err.contains("unknown option: --dlls"), "{err}");
+}
+
+#[test]
+fn devdump_builds_only_the_dlls_into_their_own_directory() {
+    for args in [
+        &["--devdump"][..],
+        &["--devdump", "--dll"],
+        &["--dll", "--devdump"],
+    ] {
+        let p = plan(args);
+        assert_eq!(value(&p, "devdump"), Some("1"), "{args:?}");
+        assert_eq!(value(&p, "installer"), Some("0"), "{args:?}");
+        assert_eq!(value(&p, "dll_out"), Some("out/devdump"), "{args:?}");
+        assert_eq!(steps(&p), ["cargo xtask build --devdump"], "{args:?}");
+    }
+    let p = plan(&["--devdump", "--debug", "--check"]);
+    assert_eq!(
+        steps(&p),
+        ["cargo xtask check", "cargo xtask build --debug --devdump"]
+    );
+    let bare = plan(&[]);
+    assert_eq!(value(&bare, "devdump"), Some("0"));
+    assert_eq!(value(&bare, "dll_out"), Some("out"));
+    assert!(steps(&bare).iter().all(|s| !s.contains("devdump")));
+}
+
+#[test]
+fn devdump_refuses_the_installer() {
+    for args in [
+        &["--devdump", "--installer"][..],
+        &["--devdump", "--all"],
+        &["--all", "--devdump"],
+        &["--devdump", "--shell"],
+    ] {
+        let err = refused(args);
+        assert!(err.contains("--devdump"), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn zip_packs_the_release_dlls_only() {
+    assert_eq!(
+        steps(&plan(&["--zip"])),
+        ["cargo xtask build", "cargo xtask dist --zip"]
+    );
+    let dll = plan(&["--dll", "--zip"]);
+    assert_eq!(value(&dll, "installer"), Some("0"));
+    assert_eq!(
+        steps(&dll),
+        ["cargo xtask build", "cargo xtask dist --no-installer --zip"]
+    );
+    assert_eq!(value(&plan(&["--check", "--zip"]), "dll"), Some("1"));
+    assert_eq!(value(&plan(&["--dll"]), "zip"), Some("0"));
+    for args in [
+        &["--zip", "--debug"][..],
+        &["--zip", "--devdump"],
+        &["--shell", "--zip"],
+    ] {
+        let err = refused(args);
+        assert!(err.contains("--zip"), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn no_pdb_replaces_another_where_case_does_not_matter() {
+    let p = plan(&["--all"]);
+    let dir = value(&p, "installer_symbols").expect("installer_symbols");
+    assert_ne!(dir, "out/symbols", "the DLLs' PDBs are there");
+
+    let release = repo_file(".github/workflows/release.yml");
+    let (_, rest) = release.split_once("-symbols.zip\" \\\n").expect("the zip");
+    let (names, _) = rest.split_once(')').expect("its end");
+    let zipped: Vec<&str> = names.split_whitespace().collect();
+    let distinct: std::collections::BTreeSet<_> = zipped.iter().map(|n| n.to_lowercase()).collect();
+    assert_eq!((zipped.len(), distinct.len()), (3, 3), "{zipped:?}");
+    let installer = format!("{dir}/BlackOps3Patch.pdb");
+    assert!(
+        zipped
+            .iter()
+            .any(|n| format!("out/symbols/{n}") == installer),
+        "{zipped:?}"
+    );
+}
+
+#[test]
+fn every_placeholder_in_the_notes_template_is_one_the_release_refuses() {
+    assert!(repo_file(".github/workflows/release.yml").contains("grep -nE '@[A-Z][A-Z0-9_ ]*@'"));
+    for (n, line) in repo_file("docs/templates/BETA-NOTES.txt")
+        .lines()
+        .enumerate()
+    {
+        let parts: Vec<&str> = line.split('@').collect();
+        assert_eq!(parts.len() % 2, 1, "line {}: {line}", n + 1);
+        for token in parts.iter().skip(1).step_by(2) {
+            let rest = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || "_ ".contains(c);
+            assert!(
+                token.starts_with(|c: char| c.is_ascii_uppercase()) && token.chars().all(rest),
+                "line {}: @{token}@",
+                n + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn the_update_repo_reaches_the_container_only_when_set() {
+    let forwarded = |repo: Option<&str>| {
+        let mut c = clean_cmd(&["--installer", "--print-plan"]);
+        if let Some(r) = repo {
+            c.env("BLACKOPS3PATCH_UPDATE_REPO", r);
+        }
+        let out = c.output().expect("bash runs");
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).expect("utf-8 plan");
+        text.lines()
+            .find_map(|l| l.strip_prefix("update_repo="))
+            .map(str::to_owned)
+    };
+    assert_eq!(forwarded(None), None);
+    assert_eq!(forwarded(Some("")), None);
+    assert_eq!(
+        forwarded(Some("owner/name")).as_deref(),
+        Some("-e BLACKOPS3PATCH_UPDATE_REPO=owner/name")
+    );
+}

@@ -1,0 +1,71 @@
+BlackOps3Patch @VERSION@ (beta, test build)
+
+This is a pre-release. It is meant for people who agreed to help test a protection. It is not
+the current release. If you did not ask for it, do not install it.
+
+How to install: close the game, download the installer and open it.
+  Windows   BlackOps3Patch.exe. Windows may warn that it does not know the program, because the
+            file is not signed: choose More info, then Run anyway.
+  Linux     BlackOps3Patch. Make it executable first (chmod +x BlackOps3Patch).
+Everyone you play with needs exactly this version, the same build: not an older one, a newer one or
+one built from source at another commit. With mixed builds a player may fail to join, or a lobby
+action may happen twice.
+
+IMPORTANT: use only the installer from this release. An older installer shows this version as out
+of date, and its Repair button puts the OLDER patch back. Delete old copies of the installer. The
+same happens if you copy newer DLLs in by hand and then click Repair.
+
+The other files: BlackOps3Patch-@VERSION@-dlls.zip holds only the two DLLs and the licence files, for
+copying next to BlackOps3.exe by hand. BlackOps3Patch-@VERSION@-symbols.zip is for developers
+reading crash reports; you do not need it. The check sums of all of them are in SHA256SUMS.
+
+Licence and source: AGPL-3.0-or-later. The source of this build is at
+https://github.com/SensitiveWebUser/blackops3patch (tag v@VERSION@).
+
+What this build adds
+--------------------
+One block per protection. Fill in the id, the input class (a short description of the kind of
+traffic or content, never how to build it), the default mode (observe or enforce), and the conf
+lines.
+
+  @ID@  @INPUT CLASS@
+      default mode:    @DEFAULT MODE@
+      switch it off:   protection.@ID@=off
+      watch only:      protection.@ID@=observe
+      block:           protection.@ID@=enforce
+
+  All betas at once:   protection.beta=observe   (a per-id line wins over this one)
+
+Where the lines go: blackops3patch.conf, in the blackops3patch folder; the installer's Labs tab
+also moves a beta between observe and enforce. The patch re-reads the file once a second, so a
+change takes effect while the game runs. Delete a line to get the default back. A protection
+that was switched off when the game started has no hook installed; turning it on needs a game
+restart, and the trace log says so. A protection whose block says its mode is read at start
+also needs a restart.
+
+What the modes mean
+-------------------
+  off      the protection does nothing; the game behaves as the previous release did
+  observe  it counts and logs "would block", and lets the input through
+  enforce  it counts, logs "blocked" and drops the input the way the game already drops bad input
+
+Protections that were already in the previous release cannot be switched off and are not listed.
+
+Please report
+-------------
+Every file below is in the blackops3patch folder next to BlackOps3.exe. Do not send
+blackops3patch.conf itself: it holds your network password.
+
+1. Set debuglog=1 in blackops3patch.conf.
+2. Play, then send the lines that start with "protect:" from blackops3patch_trace.log.
+   They contain protection ids, class names and counters only. The rest of that log contains
+   your player name (the "session:" line) and can contain folder paths (such as in the
+   "mods: loadlib path" lines), which may hold your user name; remove them if you send the whole file.
+3. After a crash, also send crashes.log. Each crash in it names the fault, the module it was
+   in and a likely culprit, with a "protections fired:" line when any protection had fired.
+   It holds no player name, register values or stack memory, but look at it before you send it.
+4. If the patch did not start at all, also send blackops3patch-dsound.log.
+
+Security problems: do not post them publicly. See SECURITY.md in the source.
+
+Going back: run the older release's installer and click Repair, or uninstall from the Advanced tab.
