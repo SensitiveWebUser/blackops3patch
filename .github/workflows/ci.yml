@@ -65,7 +65,7 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Host tests on Windows
-        run: cargo test --locked --workspace --exclude blackops3patch-installer
+        run: cargo test --locked --no-fail-fast --workspace --exclude blackops3patch-installer
 
   deny:
     name: Dependency policy (cargo deny)
