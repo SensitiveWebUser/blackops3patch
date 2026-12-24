@@ -83,8 +83,8 @@ To work on the installer interface in a browser with a fake backend, run `bun ru
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | Every push and pull request | `./build --check --test --all`, the Rust tests on Windows, `cargo deny` and `bun audit` |
-| `release.yml` | A `vX.Y.Z-beta.N` tag | Checks, tests and builds, then creates a draft pre-release |
+| `ci.yml` | Every pull request, and `main` | The Rust tests on Windows, `cargo deny` and `bun audit`. A pull request also runs `cargo xtask check` and `cargo xtask test`; `main` runs `./build --check --test --all` instead |
+| `release.yml` | A `vX.Y.Z` or `vX.Y.Z-beta.N` tag | Checks, tests and builds, then creates a draft release (a pre-release for a beta) |
 | `pages.yml` | Changes to `website/` | Tests and builds the website, and publishes it from `main` |
 | `fuzz.yml` | By hand | Fuzzes every target for a chosen time |
 
@@ -93,16 +93,14 @@ the `deps` branch, which must exist.
 
 ## Releasing
 
-Releases are betas for now.
-
-1. Set the version, such as `0.1.0-beta.1`, in `[workspace.package]` of `Cargo.toml` and run
+1. Set the version, such as `0.2.0` or `0.2.0-beta.1`, in `[workspace.package]` of `Cargo.toml` and run
    `cargo update --workspace`.
-2. Write the notes: copy `docs/templates/BETA-NOTES.txt` to `docs/beta-notes/<version>.txt` and fill in
-   every `@...@` except `@VERSION@`.
+2. Write the notes in `docs/release-notes/<version>.txt`: start from the last release's notes, or for a
+   beta from `docs/templates/BETA-NOTES.txt`. Fill in every `@...@` except `@VERSION@`.
 3. Test the build in the game, on Windows and on Linux.
-4. Push the commit and wait for CI to pass.
+4. Merge into `main` and wait for CI to pass there.
 5. Push the tag `v<version>`. The workflow refuses a commit without a passing CI run, builds the files,
-   signs their provenance and creates a **draft** pre-release.
+   signs their provenance and creates a **draft** release.
 6. Check the files against `SHA256SUMS`, read the notes and publish the draft by hand.
 
 To check that a downloaded file was built here:

@@ -335,7 +335,7 @@ fi
 
 if [ "$zip" = 1 ]; then
     if [ "${#cmd_zip[@]}" != 0 ]; then
-        step "Beta zip (cargo xtask dist --no-installer --zip)"
+        step "DLL zip (cargo xtask dist --no-installer --zip)"
         "${cmd_zip[@]}"
     fi
     zips=("$root"/dist/BlackOps3Patch-*-dlls.zip)
