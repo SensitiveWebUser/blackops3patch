@@ -101,7 +101,10 @@ the `deps` branch, which must exist.
 4. Merge into `main` and wait for CI to pass there.
 5. Push the tag `v<version>`. The workflow refuses a commit without a passing CI run, builds the files,
    signs their provenance and creates a **draft** release.
-6. Check the files against `SHA256SUMS`, read the notes and publish the draft by hand.
+6. Check the files against `SHA256SUMS`, read the notes and publish the draft by hand. A published
+   release's files cannot be changed.
+7. Download the run's `symbols` artifact and keep it: reading that release's crash reports needs it, and
+   GitHub deletes it after 90 days.
 
 To check that a downloaded file was built here:
 `gh attestation verify <file> --repo SensitiveWebUser/blackops3patch`.
