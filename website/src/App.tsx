@@ -1,26 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { IconBrandGithub, IconChevronDown, IconDownload } from '@tabler/icons-react'
+import { useState } from 'react'
+import {
+  IconBrandGithub, IconBrandWindows, IconBug, IconChevronDown, IconCircleCheck, IconCircleX, IconDeviceGamepad2, IconLock, IconMailOff,
+  IconMessageOff, IconPackageOff, IconShieldCheck, IconSnowflake, IconSpy, IconTerminal2, IconWorldOff,
+} from '@tabler/icons-react'
 import appLight from './images/app-light.webp'
 import appDark from './images/app-dark.webp'
 import accessLight from './images/access-light.webp'
 import accessDark from './images/access-dark.webp'
-import setupLight from './images/setup-light.webp'
-import setupDark from './images/setup-dark.webp'
-import CopyCommand from './CopyCommand'
 import DownloadSection from './DownloadSection'
 import Themed from './Themed'
-import { REPO, doc } from './links'
+import { LINUX_FILE, REPO, WINDOWS_FILE, doc } from './links'
+import { platformOf, type Platform } from './platform'
+import { QUESTIONS } from './questions'
 
-const ALLOW_RUN = 'chmod +x BlackOps3Patch'
-const LAUNCH_OPTION = 'WINEDLLOVERRIDES="dsound=n,b" %command%'
+const THREATS = [
+  { Icon: IconBug, name: 'Crash attacks', text: 'Bad data sent to close your game.' },
+  { Icon: IconSnowflake, name: 'Lobby freezes', text: 'Huge messages sent to freeze the host.' },
+  { Icon: IconSpy, name: 'Fake players', text: 'Someone pretending to be another player in your lobby.' },
+  { Icon: IconLock, name: 'Password guessing', text: 'Too many wrong tries and they get locked out.' },
+  { Icon: IconMailOff, name: 'Random invites', text: 'Invites and joins from people who are not your friends.' },
+  { Icon: IconMessageOff, name: 'Harmful chat messages', text: 'Lobby chat from outsiders, or built to break your game.' },
+  { Icon: IconTerminal2, name: 'Remote commands', text: 'Servers running their own commands on your PC.' },
+  { Icon: IconWorldOff, name: 'Unwanted web pages', text: 'Servers opening your browser.' },
+  { Icon: IconPackageOff, name: 'Surprise mod downloads', text: 'Servers adding Workshop mods without asking you.' },
+]
 
-const QUESTIONS: [string, string][] = [
-  ['What happens when the game updates?', 'If the patch does not know the new version, it says so and stays off. The game still runs, but unprotected, until a new patch is out.'],
-  ['Can I still use dedicated servers?', 'Yes, with the connect console command. Servers run the unpatched game, so the check between patched players does not apply there. This is still being tested.'],
-  ['Why can I not hear other players?', 'Voice chat is off by default. Turn on Hear voice chat on the Advanced tab, then restart the game.'],
-  ['Does it collect anything about me?', 'No. The patch uploads nothing. The installer goes online only to look for a newer version, and only if you ask it to.'],
-  ['How do I remove it?', 'Open the installer, go to the Advanced tab and choose Uninstall. Your game files are left as they were. On Linux, also clear the Steam launch option.'],
+const PLACES = [
+  { Icon: IconCircleCheck, state: 'Works', name: 'Solo, campaign and split-screen', text: 'Nothing changes. Just play.' },
+  { Icon: IconShieldCheck, state: 'Safer than without the patch', name: 'Dedicated servers', text: "The patch still blocks known attacks here. It just can't check who the other players are, like it does with friends who have it." },
+  { Icon: IconShieldCheck, state: 'Safer than without the patch', name: 'Modded lobbies and custom maps', text: "The patch blocks some of what a bad mod or map can do, but not everything. Stick to ones you trust, like you would without it." },
+  { Icon: IconCircleX, state: "Doesn't work", name: 'Public matches, or friends without the patch', text: 'Both sides need the patch to connect to each other.' },
 ]
 
 function Header() {
@@ -30,28 +41,43 @@ function Header() {
         <a className="brand" href="#top">BlackOps3Patch</a>
         <nav aria-label="Main">
           <a href="#blocks">What it does</a>
-          <a href="#install">Install</a>
+          <a href="#play">Who you can play with</a>
           <a href="#questions">Questions</a>
-          <a className="nav-github" href={REPO}><IconBrandGithub size={20} aria-hidden /><span>GitHub</span></a>
+          <a href={REPO} aria-label="GitHub"><IconBrandGithub size={22} aria-hidden /></a>
+          <a className="button primary" href="#download">Download</a>
         </nav>
       </div>
     </header>
   )
 }
 
-function Hero() {
+function Hero({ platform, choose }: { platform: Platform, choose: (platform: Platform) => void }) {
+  const start = (chosen: Platform) => () => {
+    choose(chosen)
+    document.getElementById('setup')?.scrollIntoView()
+  }
+  const linuxFirst = platform !== 'windows'
+  const windows = (
+    <a key="windows" className={`button big${linuxFirst ? '' : ' primary'}`} href={WINDOWS_FILE} onClick={start('windows')}>
+      <IconBrandWindows size={22} aria-hidden />{linuxFirst ? 'Windows' : 'Download for Windows'}
+    </a>
+  )
+  const linux = (
+    <a key="linux" className={`button big${linuxFirst ? ' primary' : ''}`} href={LINUX_FILE} onClick={start(platform === 'deck' ? 'deck' : 'linux')}>
+      <IconDeviceGamepad2 size={22} aria-hidden />{linuxFirst ? 'Download for Linux' : 'Steam Deck and Linux'}
+    </a>
+  )
   return (
-    <section className="wrap hero">
-      <div>
-        <h1>Safer online play for Black Ops III</h1>
-        <p className="lead">Blocks harmful data other players can send to your game, and fixes known crashes. Free and open source.</p>
-        <div className="buttons">
-          <a className="button primary" href="#download"><IconDownload size={20} aria-hidden />Download</a>
-          <a className="button" href={REPO}><IconBrandGithub size={20} aria-hidden />GitHub</a>
+    <section className="hero">
+      <div className="wrap hero-grid">
+        <div>
+          <h1>{'Safer Black\u00a0Ops\u00a0III with friends'}</h1>
+          <p className="lead">A free patch for the Steam version. It blocks known attacks that can crash your game or take over your PC.</p>
+          <div className="buttons">{linuxFirst ? [linux, windows] : [windows, linux]}</div>
         </div>
+        <Themed eager className="shot" light={appLight} dark={appDark} width={1280} height={876}
+          alt="The installer's Basic tab. It says Protected, and shows the player name, network password and Friends only settings." />
       </div>
-      <Themed eager className="shot" light={appLight} dark={appDark} width={1280} height={940}
-        alt="The installer's Basic tab. It says Protected, and shows the player name, network password and Friends only settings." />
     </section>
   )
 }
@@ -59,63 +85,63 @@ function Hero() {
 function Blocks() {
   return (
     <section id="blocks" className="wrap">
-      <h2>What it does for you</h2>
+      <h2>Why you need it</h2>
+      <p className="lead">Black Ops III has security holes. Someone online can use them to crash your game, or even run programs on your PC. This patch blocks the ones we know about.</p>
       <div className="cells">
         <article className="cell cell-wide cell-accent">
-          <h3>Checks what other players send</h3>
-          <p>Lobby messages are checked before the game acts on them. Broken and oversized ones are dropped.</p>
+          <h3>Blocks attacks from other players</h3>
+          <p>The patch checks what other players send to your game and blocks anything fake or harmful.</p>
         </article>
         <article className="cell cell-tint">
-          <h3>Catches known crashes</h3>
-          <p>Several faults that used to close the game are caught, so you can keep playing.</p>
+          <h3>Fewer crashes</h3>
+          <p>Some known crashes no longer close your game, including one on the Zombies map Zetsubou No Shima.</p>
         </article>
         <article className="cell">
-          <h3>Trims oversized map data</h3>
-          <p>Map data too long for its memory is cut to fit. Maps and mods can still run programs on your PC, so only use ones you trust.</p>
+          <h3>No one else can end your match</h3>
+          <p>Only the host can end the game. Other players can't force it to close or fake the host leaving.</p>
         </article>
         <article className="cell cell-wide cell-shot">
           <div>
-            <h3>Lets you choose who gets in</h3>
-            <p>Only Steam friends can join you by default. Set a password to keep a lobby to your group.</p>
+            <h3>You choose who can join</h3>
+            <p>By default, only your Steam friends can join your lobby. You can also set a password and share it with your group.</p>
           </div>
           <Themed light={accessLight} dark={accessDark} width={1196} height={176} alt="The network password box, and the Friends only switch turned on." />
         </article>
       </div>
-      <p className="more"><a href={doc('docs/PROTECTIONS.md')}>Read the full list of protections</a></p>
+      <h3 className="threats-title">What it blocks</h3>
+      <ul className="threats">
+        {THREATS.map(({ Icon, name, text }) => (
+          <li key={name}>
+            <Icon size={24} aria-hidden />
+            <div><h4>{name}</h4><p>{text}</p></div>
+          </li>
+        ))}
+      </ul>
+      <p className="more">It doesn't stop cheaters, and you should still only use mods you trust. <a href={doc('docs/PROTECTIONS.md')}>See the full list of what it blocks</a></p>
     </section>
   )
 }
 
-function Everyone() {
+function Play() {
   return (
-    <section className="everyone">
-      <div className="wrap">
-        <h2>Everyone you play with needs it</h2>
-        <p>Players with and without the patch cannot join each other. Send your friends this page, and make sure you all use the same version.</p>
-      </div>
-    </section>
-  )
-}
-
-function Install() {
-  return (
-    <section id="install" className="wrap install">
-      <div>
-        <h2>Set up in a few minutes</h2>
-        <ol className="steps">
-          <li><strong>Close the game and open the installer.</strong> It looks for your game folder by itself.</li>
-          <li><strong>Pick your player name.</strong> Everything else can wait.</li>
-          <li><strong>Choose Install.</strong> Then start the game from Steam as usual.</li>
-        </ol>
-      </div>
-      <Themed className="shot" light={setupLight} dark={setupDark} width={1280} height={940}
-        alt="The installer's last setup step, with the Install BlackOps3Patch button." />
-      <div className="linux">
-        <h3>On Linux and Steam Deck</h3>
-        <p>Before you open the installer, allow it to run. In your file manager, open its Properties and tick the option to run it as a program, or use this command in the download folder. It needs WebKitGTK 2.44 or later.</p>
-        <CopyCommand text={ALLOW_RUN} />
-        <p>After installing, right-click the game in Steam, open Properties, and paste this into Launch options. Without it, the patch does not load.</p>
-        <CopyCommand text={LAUNCH_OPTION} />
+    <section id="play" className="play">
+      <div className="wrap play-grid">
+        <div className="best">
+          <h2>Who can I play with?</h2>
+          <h3><IconCircleCheck size={26} aria-hidden />Friends with the patch</h3>
+          <p>This is the safest way to play, because the patch can check everyone in the lobby. Send your friends this page, make sure you all install the same version, then invite each other on Steam like you normally would.</p>
+        </div>
+        <ul className="places">
+          {PLACES.map(({ Icon, state, name, text }) => (
+            <li key={name}>
+              <Icon size={26} aria-hidden />
+              <div>
+                <h3>{name}</h3>
+                <p><strong>{state}.</strong> {text}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
       </div>
     </section>
   )
@@ -124,13 +150,20 @@ function Install() {
 function Questions() {
   return (
     <section id="questions" className="wrap questions">
-      <h2>Questions</h2>
-      {QUESTIONS.map(([question, answer]) => (
-        <details key={question}>
-          <summary>{question}<IconChevronDown size={20} aria-hidden /></summary>
-          <p>{answer}</p>
-        </details>
-      ))}
+      <h2>Common questions</h2>
+      <div className="topics">
+        {QUESTIONS.map(({ topic, items }) => (
+          <div key={topic}>
+            <h3>{topic}</h3>
+            {items.map(([question, answer]) => (
+              <details key={question}>
+                <summary>{question}<IconChevronDown size={20} aria-hidden /></summary>
+                <p>{answer}</p>
+              </details>
+            ))}
+          </div>
+        ))}
+      </div>
     </section>
   )
 }
@@ -139,7 +172,7 @@ function Footer() {
   return (
     <footer>
       <div className="wrap foot">
-        <p>BlackOps3Patch is a volunteer project. It is not affiliated with or endorsed by Activision, Treyarch or Valve. Call of Duty and Black Ops are trademarks of Activision Publishing, Inc.</p>
+        <p>BlackOps3Patch is made by volunteers. It is not affiliated with or endorsed by Activision, Treyarch or Valve. Call of Duty and Black Ops are trademarks of Activision Publishing, Inc.</p>
         <nav aria-label="Footer">
           <a href={REPO}>GitHub</a>
           <a href={doc('SECURITY.md')}>Report a security problem</a>
@@ -152,16 +185,16 @@ function Footer() {
 }
 
 export default function App() {
+  const [platform, choose] = useState<Platform>(() => platformOf(navigator.userAgent))
   return (
     <div id="top">
       <a className="skip" href="#main">Skip to content</a>
       <Header />
       <main id="main">
-        <Hero />
+        <Hero platform={platform} choose={choose} />
         <Blocks />
-        <Everyone />
-        <Install />
-        <DownloadSection />
+        <Play />
+        <DownloadSection platform={platform} choose={choose} />
         <Questions />
       </main>
       <Footer />
