@@ -12,3 +12,6 @@ installer/core/assets/*.dll
 /AGENTS.md
 /.claude/
 /.superpowers/
+/BlackOps3.devdump.bin
+*.devdump.bin
+*.devdump.bin.partial
