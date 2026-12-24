@@ -99,6 +99,16 @@ mod tests {
     }
 
     #[test]
+    fn a_configured_update_feed_is_this_project_s_repository() {
+        if let Some(repo) = option_env!("BLACKOPS3PATCH_UPDATE_REPO") {
+            assert_eq!(
+                format!("https://github.com/{repo}"),
+                env!("CARGO_PKG_REPOSITORY")
+            );
+        }
+    }
+
+    #[test]
     fn the_version_is_the_crate_s_and_the_default_name_survives_decoding() {
         let i = app_info();
         assert_eq!(i.version, env!("CARGO_PKG_VERSION"));

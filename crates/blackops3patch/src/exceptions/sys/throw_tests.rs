@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     EXCEPTION_POINTERS, RaiseException, SetUnhandledExceptionFilter,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+use windows_sys::Win32::System::Threading::{
+    CreateThread, GetCurrentProcess, INFINITE, TerminateProcess, WaitForSingleObject,
+};
 
 const CASE: &str = "BO3P_THROW_CASE";
 const CHILD: &str = "exceptions::sys::throw_tests::child";
@@ -83,6 +85,28 @@ unsafe extern "system" fn deliberate_fault() {
     crate::mem::raise_access_violation("throw test")
 }
 
+unsafe extern "system" fn cxx_thread(_: *mut c_void) -> u32 {
+    // SAFETY: raises with no frame to catch it, which is the case under test.
+    unsafe { cxx_throw() };
+    0
+}
+
+unsafe extern "system" fn dotnet_thread(_: *mut c_void) -> u32 {
+    // SAFETY: raises with no frame to catch it, which is the case under test.
+    unsafe { dotnet_throw() };
+    0
+}
+
+/// Runs `body` on a bare thread: Rust's own threads catch every exception that reaches their base.
+fn on_bare_thread(body: unsafe extern "system" fn(*mut c_void) -> u32) {
+    let (attributes, argument, id) = (core::ptr::null(), core::ptr::null(), core::ptr::null_mut());
+    // SAFETY: `body` has the thread signature and ignores its argument.
+    let thread = unsafe { CreateThread(attributes, 0, Some(body), argument, 0, id) };
+    assert!(!thread.is_null(), "CreateThread");
+    // SAFETY: the handle was just opened and is never closed.
+    unsafe { WaitForSingleObject(thread, INFINITE) };
+}
+
 const ENDED_BY_PREVIOUS: u32 = 77;
 
 unsafe extern "system" fn previous_filter(_: *const EXCEPTION_POINTERS) -> i32 {
@@ -143,10 +167,8 @@ fn child() {
             // SAFETY: a null read, the fault under test; it never resumes.
             unsafe { core::arch::asm!("mov {r}, [{r}]", r = inout(reg) 0u64 => _) };
         }
-        // SAFETY: raises with no frame to catch it, which is the case under test.
-        "uncaught-cxx" => unsafe { cxx_throw() },
-        // SAFETY: as above.
-        "uncaught-dotnet" => unsafe { dotnet_throw() },
+        "uncaught-cxx" => on_bare_thread(cxx_thread),
+        "uncaught-dotnet" => on_bare_thread(dotnet_thread),
         other => panic!("unknown case {other}"),
     }
 }
