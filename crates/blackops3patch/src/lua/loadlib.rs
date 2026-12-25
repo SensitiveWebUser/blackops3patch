@@ -11,7 +11,7 @@ pub type HksPackageLoadlibFn =
     unsafe extern "system" fn(*mut c_void, *const c_char, *const c_char) -> i32;
 
 pub static HKS_PACKAGE_LOADLIB: Hook<HksPackageLoadlibFn> =
-    Hook::new("hkHks_PackageLoadlib", game_data::addr::HKS_PACKAGE_LOADLIB);
+    Hook::new("hkHks_PackageLoadlib", game_data::addr::HKS_PACKAGE_LOADLIB).protective();
 
 pub const LOAD_FAILED: i32 = 0;
 

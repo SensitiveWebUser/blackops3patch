@@ -65,6 +65,15 @@ export function previewOptionsFromSearch(search: string) {
   if (params.get('logtail') === '1') {
     overrides.read_log_tail = ({ target }) => Array.from({ length: 12 }, (_, i) => `[${target}] preview log line ${i + 1}`).join('\n') + '\n'
   }
+  const update = params.get('gameupdate')
+  if (update === 'unsupported' || update === 'unreadable') {
+    let now: ipc.InstallState = opts.state
+    overrides.install_state = () => now
+    overrides.launch_game = () => {
+      now = STATES[update]
+      throw update === 'unsupported' ? 'GAME_VERSION_UNSUPPORTED' : 'GAME_VERSION_UNREADABLE'
+    }
+  }
   if (Object.keys(overrides).length) opts.overrides = overrides
   if (params.get('errors') === '1') {
     const denied = (): never => { throw 'ACCESS_DENIED' }

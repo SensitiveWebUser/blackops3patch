@@ -18,8 +18,8 @@ pub const PE: Target = Target {
             ],
             text: [
                 [0x1000u32, 0x1010, 0x1030, 0x1010, 0x1020, 0x1034].map(u32::to_le_bytes),
-                [1, 0x21, 0x1000, 0x1010, 0x1030, 0].map(u32::to_le_bytes),
                 [0; 6].map(u32::to_le_bytes),
+                [1, 0x21, 0x1000, 0x1010, 0x1030, 0].map(u32::to_le_bytes),
             ]
             .as_flattened()
             .as_flattened()
@@ -110,6 +110,23 @@ fn pe(b: &[u8]) {
             if let Ok(p) = pe.primary_function(f) {
                 assert!(pe.unwind_info(p).is_ok_and(|u| u.chained.is_none()));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_seeds_reach_the_chained_unwind_walk() {
+        for (seed, layout) in (PE.seeds)().iter().zip([Layout::File, Layout::Mapped]) {
+            let pe = Pe::parse(&seed[1..], layout).unwrap();
+            let primary = pe.runtime_function(0x1000).unwrap().unwrap();
+            let chained = pe.runtime_function(0x1010).unwrap().unwrap();
+            assert_ne!(chained, primary);
+            assert_eq!(pe.primary_function(primary), Ok(primary), "{layout:?}");
+            assert_eq!(pe.primary_function(chained), Ok(primary), "{layout:?}");
         }
     }
 }

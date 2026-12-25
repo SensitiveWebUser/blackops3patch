@@ -5,7 +5,7 @@ import type { AppInfo, GameBuild, InstallState, LastSession, LastSessionReport, 
 
 export type Level = 'none' | 'partial' | 'full' | 'warn'
 export type Action = 'browse' | 'install' | 'launch' | 'none'
-export type Gap = 'launch' | 'otherCopy' | 'notActive' | 'start'
+export type Gap = 'launch' | 'otherCopy' | 'notActive' | 'start' | 'unreadable'
 export type Protection = {
   level: Level, action: Action, text?: Message | null, hint?: Message | null,
   filesComplete?: boolean, gap?: Gap, steam?: string, count?: number, start?: StartOutcome,
@@ -14,6 +14,9 @@ export type Protection = {
 export type FileNames = { patch: string, proxy: string }
 export type Tone = 'ok' | 'neutral' | 'warn' | 'danger'
 type Verdict = Pick<LastSessionReport, 'session' | 'launch_option_confirmed'> & Partial<Pick<LastSessionReport, 'last_start' | 'log_modified_secs'>>
+
+/** `updating`: the exe was here a moment ago, so Steam is replacing it. */
+export type FolderState = InstallState & { updating?: boolean }
 
 const msg = (key: MessageKey, args?: Args): Message => ({ key, args })
 
@@ -29,14 +32,14 @@ export const patchDone = (s: InstallState) => Boolean(s.dsound_installed && s.pa
  * last `return` is unreachable and is not green on purpose. `conf_exists` is deliberately unused:
  * the DLL writes a missing conf itself.
  */
-export function protectionOf(dir: string | null | undefined, s: InstallState, names: FileNames): Protection {
+export function protectionOf(dir: string | null | undefined, s: FolderState, names: FileNames): Protection {
   if (!s.dsound_installed && !s.patch_installed && !s.is_game_dir) {
     return { level: 'none', text: dir ? msg('state.notGameDir') : msg('state.noFolder'), hint: msg('protection.actionBrowse'), action: 'browse' }
   }
   if (!s.dsound_installed && !s.patch_installed && s.is_game_dir) {
     return { level: 'none', text: msg('state.notInstalled'), hint: msg('protection.actionInstall'), action: 'install' }
   }
-  if (!s.is_game_dir) {
+  if (!s.is_game_dir && !s.updating) {
     return { level: 'partial', text: msg('protection.wrongFolder'), hint: msg('protection.actionBrowse'), action: 'browse' }
   }
   if (s.foreign_dsound) {
@@ -50,6 +53,9 @@ export function protectionOf(dir: string | null | undefined, s: InstallState, na
   }
   if (s.game_build?.supported === false) {
     return { level: 'partial', text: msg('build.unsupportedBadge'), hint: null, action: 'none' }
+  }
+  if (!s.game_build) {
+    return { level: 'warn', text: null, hint: msg('build.unreadableTip'), action: 'launch', filesComplete: true, gap: 'unreadable' }
   }
   if (s.is_game_dir && s.dsound_installed && s.patch_installed) {
     return { level: 'full', text: null, hint: null, action: 'launch' }
@@ -128,7 +134,8 @@ export const autoLaunchAllowed = ({ level, isLinux, launchOptionConfirmed = fals
   level === 'full' && (!isLinux || launchOptionConfirmed === true) && !otherCopy
 
 /** Locked during uninstall too: a save then would write the conf back after it was deleted. */
-export function formLockOf(dir: string | null | undefined, state: Pick<InstallState, 'is_game_dir'> | null | undefined, busy: string | null = null): Message | null {
+export function formLockOf(dir: string | null | undefined, state: Pick<FolderState, 'is_game_dir' | 'updating'> | null | undefined, busy: string | null = null): Message | null {
+  if (state?.updating) return msg('settings.updating')
   if (!state?.is_game_dir) return dir ? msg('settings.notGameFolder') : msg('settings.needFolder')
   return busy === 'uninstall' ? msg('settings.uninstalling') : null
 }
@@ -177,13 +184,15 @@ export function withKnownGaps(prot: Protection,
   if (otherCopy && (prot.level === 'full' || prot.gap === 'launch')) {
     return { level: 'warn', hint: msg('protection.otherCopyTip'), action: 'launch', filesComplete: true, gap: 'otherCopy', steam }
   }
+  const start = report?.last_start ? startGap(report.last_start.outcome) : null
+  if (prot.gap === 'unreadable') return start && !start.filesComplete ? { ...prot, filesComplete: false } : prot
+  if (prot.gap === 'launch' && start && !start.filesComplete) return start
   if (prot.level !== 'full') return prot
   const count = currentChecklist(report)?.not_active_count ?? 0
   if (launchOptionConfirmed(report) && count > 0) {
     return { level: 'warn', hint: msg('protection.notActiveTip'), action: 'launch', filesComplete: true, gap: 'notActive', count }
   }
-  const start = report?.last_start
-  if (start) return startGap(start.outcome) ?? prot
+  if (report?.last_start) return start ?? prot
   return launchOptionConfirmed(report) ? prot : { ...prot, unproven: true }
 }
 
@@ -192,6 +201,7 @@ export type Status = { tone: Tone | 'checking', word: Message, detail: Message |
 export function statusOf(prot: Protection, { probed = true }: { probed?: boolean } = {}): Status {
   if (!probed) return { tone: 'checking', word: msg('footer.checking'), detail: null }
   if (prot.gap === 'otherCopy') return { tone: 'warn', word: msg('footer.needsAttention'), detail: msg('state.detailOtherCopy', { steam: prot.steam }) }
+  if (prot.gap === 'unreadable') return { tone: 'warn', word: msg('footer.needsAttention'), detail: msg('build.unreadable'), fix: 'chooseFolder' }
   if (prot.gap === 'notActive') return { tone: 'warn', word: msg('footer.needsAttention'), detail: msg('state.detailNotActive', { count: prot.count }) }
   if (prot.gap === 'start' && prot.start) {
     const [tone, word] = prot.filesComplete ? (['warn', 'footer.needsAttention'] as const) : (['danger', 'footer.notProtected'] as const)

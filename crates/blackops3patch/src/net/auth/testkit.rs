@@ -3,6 +3,8 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use netauth_engine::engine::Engine;
+use netauth_engine::event::{DropWhy, Nick, PacketCount};
 use netauth_engine::testkit::fixture::{Glue, TestEnv};
 
 use super::dedicated::{self, Record};
@@ -17,6 +19,27 @@ pub(super) fn test_env(local: u64) -> TestEnv {
     let mut env = TestEnv::new(local);
     env.glue = DLL_GLUE;
     env
+}
+
+pub(super) fn label(e: &Engine, peer: u64, n: u32) -> Nick {
+    let mut t = e.sessions.try_lock().unwrap();
+    let r = t.live_for(peer).unwrap().0;
+    assert!(t.set_label(r, n));
+    Nick::from_label(n)
+}
+
+pub(super) fn dropped(env: &TestEnv) -> Vec<(Nick, DropWhy)> {
+    let counts = std::mem::take(&mut *env.counts.lock().unwrap());
+    let drops = counts.into_iter().filter_map(|(n, c)| match c {
+        PacketCount::Dropped(w) => Some((n, w)),
+        _ => None,
+    });
+    drops.collect()
+}
+
+pub(super) fn global_engine() -> MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(super) struct GlobalDedicated {

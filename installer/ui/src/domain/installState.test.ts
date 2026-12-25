@@ -42,8 +42,13 @@ test('unknown (null) never demotes', () =>
 test('a half install stays half-installed, not stale', () =>
   expect(protectionOf('/g', { ...STATES.proxyOnly, dsound_matches_payload: false }, N).text?.key).toBe('protection.halfInstalled'))
 
-test('a null game_build is not unsupported', () =>
-  expect(protectionOf('/g', { ...STATES.full, game_build: null }, N).level).toBe('full'))
+test('an unreadable game file keeps Play without a confirm, but never starts by itself', () => {
+  const p = protectionOf('/g', STATES.unreadable, N)
+  expect(p).toEqual({ level: 'warn', text: null, hint: m('build.unreadableTip'), action: 'launch', filesComplete: true, gap: 'unreadable' })
+  expect(playGate(p)).toBe('go')
+  expect(primaryActionOf(p, true)).toBe('play')
+  expect(autoLaunchAllowed({ level: p.level, isLinux: false })).toBe(false)
+})
 
 test.each<[InstallState, Message]>([
   [STATES.notGameDir, m('state.notGameDir')],
@@ -267,6 +272,7 @@ test.each<[StateName, string | null, Tone, MessageKey]>([
   ['proxyOnly', '/g', 'warn', 'footer.needsAttention'],
   ['patchOnly', '/g', 'warn', 'footer.needsAttention'],
   ['unsupported', '/g', 'danger', 'footer.notProtected'],
+  ['unreadable', '/g', 'warn', 'footer.needsAttention'],
   ['full', '/g', 'ok', 'footer.protected'],
   ['fullNoConf', '/g', 'ok', 'footer.protected'],
 ])('statusOf over STATES.%s', (name, dir, tone, word) => {
@@ -332,6 +338,13 @@ test.each<[StartOutcome, Tone, MessageKey, 'go' | 'confirm', PrimaryAction]>([
   expect(autoLaunchAllowed({ level: p.level, isLinux: false })).toBe(outcome === 'active')
 })
 
+test.each<StartOutcome>(['unsupported_build', 'hooking_failed', 'integrity_failed'])('a failed last start outranks an unconfirmed launch option: %s', (outcome) => {
+  const report = started(outcome, { launch_option_confirmed: false })
+  const p = composed('/g', STATES.full, { isLinux: true, report })
+  expect(p).toEqual(composed('/g', STATES.full, { report }))
+  expect([status(p).tone, playGate(p)]).toEqual(['danger', 'confirm'])
+})
+
 test('a checklist counts only when it is from the newest start', () => {
   const old = started('active', { ...checked(3), log_modified_secs: 50 })
   expect(currentChecklist(old)).toBeNull()
@@ -348,7 +361,7 @@ test('statusOf: before the first probe the answer is checking, never a verdict',
 
 test('statusOf: only a full, gap-free install is ever "Protected"; every key exists', () => {
   const all = []
-  for (const [name, dir] of <[StateName, string | null][]>[['noFolder', null], ['notGameDir', '/x'], ['notInstalled', '/g'], ['wrongFolder', '/x'], ['foreign', '/g'], ['proxyOnly', '/g'], ['patchOnly', '/g'], ['unsupported', '/g'], ['full', '/g']]) {
+  for (const [name, dir] of <[StateName, string | null][]>[['noFolder', null], ['notGameDir', '/x'], ['notInstalled', '/g'], ['wrongFolder', '/x'], ['foreign', '/g'], ['proxyOnly', '/g'], ['patchOnly', '/g'], ['unsupported', '/g'], ['unreadable', '/g'], ['full', '/g']]) {
     for (const o of <Compose[]>[{}, { isLinux: true }, { otherCopy: true }, { isLinux: true, otherCopy: true }, { report: checked(1) }]) {
       const r = status(composed(dir, STATES[name], o))
       all.push(r)

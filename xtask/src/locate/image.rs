@@ -48,6 +48,13 @@ pub struct Image<'a> {
 impl<'a> Image<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self, pe::Error> {
         let pe = Pe::parse(bytes, Layout::File)?;
+        let cut = |s: &Section| {
+            let end = u64::from(s.raw_offset).saturating_add(u64::from(s.raw_size));
+            s.raw_size != 0 && usize::try_from(end).map_or(true, |end| end > bytes.len())
+        };
+        if pe.sections().iter().any(cut) {
+            return Err(pe::Error::Truncated);
+        }
         let build =
             pe::header_ids(bytes).and_then(|ids| identify(ids.time_date_stamp, ids.size_of_image));
         Ok(Self { bytes, pe, build })

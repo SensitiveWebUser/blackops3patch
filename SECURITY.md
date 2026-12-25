@@ -27,5 +27,6 @@ with other mods do not.
 
 ## Supported versions
 
-Only the newest release, on the newest version of the game. Fixes come as a new release; older ones
-are not updated. This is a volunteer project: there is no promised response time and no reward.
+Only the newest release, on the game versions it supports: September 2026 (exe from Steam build
+24784313). Fixes come as a new release; older ones are not updated. This is a volunteer project:
+there is no promised response time and no reward.

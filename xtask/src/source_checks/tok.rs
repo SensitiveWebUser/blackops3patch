@@ -155,7 +155,11 @@ pub fn not_an_int(t: &[Tok<'_>], k: usize) -> bool {
     let prev = k.checked_sub(1).and_then(|p| t.get(p));
     let next = t.get(k.saturating_add(1));
     let after = t.get(k.saturating_add(2));
-    prev.is_some_and(|p| p.is("."))
+    let range_end = k
+        .checked_sub(2)
+        .and_then(|p| t.get(p))
+        .is_some_and(|p| p.is("."));
+    prev.is_some_and(|p| p.is(".") && !range_end)
         || (next.is_some_and(|n| n.is(".")) && after.is_some_and(Tok::is_number))
         || t.get(k).is_some_and(|x| int_literal(x.text).is_none())
 }
@@ -333,10 +337,11 @@ mod tests {
 
     #[test]
     fn floats_and_tuple_fields_are_not_ints() {
-        let t = tokens("let a = 1.5; let b = x.0; let c = 7;");
+        let t = tokens("let a = 1.5; let b = x.0; let c = 7; let d = 0..8;");
         let is = |s: &str| t.iter().position(|x| x.is(s)).unwrap_or(usize::MAX);
         assert!(not_an_int(&t, is("1")));
         assert!(not_an_int(&t, is("0")));
         assert!(!not_an_int(&t, is("7")));
+        assert!(!not_an_int(&t, is("8")));
     }
 }

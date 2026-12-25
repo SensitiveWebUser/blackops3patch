@@ -38,7 +38,7 @@ fn rate_limited_init_fires_and_locked_out_peer_gets_busy() {
     );
     let after = T0 + FAILS * 1500;
     assert_eq!(a.ensure(B, after), Ensure::Refused(Refusal::LocalLockout));
-    a.password(b"wrong");
+    a.password_at(b"wrong", after);
     assert_eq!(a.ensure(B, after), Ensure::Started);
     let busy = Mutex::new(0);
     settle(&[&a, &b], after, &|p| {

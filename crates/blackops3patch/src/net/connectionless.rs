@@ -333,10 +333,11 @@ mod tests {
             c"steamAuthReq",
             c"keyAuthorize",
             c"fastrestart",
+            c"connectResponseMigration",
+            c"loadingnewmap",
         ] {
             assert!(allowed(c, true), "{c:?}");
         }
-        assert!(!allowed(c"loadingnewmap", true));
         assert!(!allowed(c"rcon", true));
     }
 

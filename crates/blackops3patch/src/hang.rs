@@ -146,8 +146,8 @@ mod sys {
         THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
-        SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL,
+        EnumWindows, GW_OWNER, GetWindow, IsWindow, IsWindowVisible, SMTO_BLOCK,
+        SendMessageTimeoutW, WM_NULL,
     };
 
     use crate::mem::ProbedMemory;
@@ -217,25 +217,14 @@ mod sys {
         let mut result = 0usize;
         // SAFETY: a no-op message with a bounded wait; `result` is a local.
         unsafe {
-            SendMessageTimeoutW(
-                w,
-                WM_NULL,
-                0,
-                0,
-                SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                ASK_TIMEOUT_MS,
-                &mut result,
-            ) != 0
+            SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_BLOCK, ASK_TIMEOUT_MS, &mut result) != 0
         }
     }
 
     fn find_window() -> Option<HWND> {
         unsafe extern "system" fn each(w: HWND, out: LPARAM) -> i32 {
-            let mut pid = 0u32;
-            // SAFETY: `w` comes from EnumWindows; `pid` is a local.
-            unsafe { GetWindowThreadProcessId(w, &mut pid) };
-            // SAFETY: as above.
-            let ours = pid == unsafe { GetCurrentProcessId() }
+            // SAFETY: `w` comes from EnumWindows.
+            let ours = crate::front::is_this_process(w)
                 && unsafe { IsWindowVisible(w) } != 0
                 && unsafe { GetWindow(w, GW_OWNER) }.is_null();
             if ours {
@@ -305,6 +294,9 @@ mod sys {
         format!("{file}+{:#x}", (rip as usize).wrapping_sub(base))
     }
 
+    #[repr(C, align(16))]
+    struct AlignedContext(CONTEXT);
+
     struct Snapshot {
         tid: u32,
         rip: u64,
@@ -354,10 +346,11 @@ mod sys {
         // SAFETY: `h` is a live thread handle with suspend rights.
         if unsafe { SuspendThread(h) } != u32::MAX {
             // SAFETY: CONTEXT is plain data; zeroed is a valid starting value.
-            let mut ctx: CONTEXT = unsafe { core::mem::zeroed() };
+            let mut aligned: AlignedContext = unsafe { core::mem::zeroed() };
+            let ctx = &mut aligned.0;
             ctx.ContextFlags = CONTEXT_CONTROL_AMD64;
             // SAFETY: the thread is suspended and `ctx` is aligned and writable.
-            if unsafe { GetThreadContext(h, &mut ctx) } != 0 {
+            if unsafe { GetThreadContext(h, ctx) } != 0 {
                 let len = copy_stack(ctx.Rsp as usize, stack);
                 out = Some(Snapshot {
                     tid,
@@ -402,9 +395,11 @@ mod sys {
         let tids = thread_ids();
         logging::warn!("hang: thread dump, {why}; {} threads follow", tids.len());
         let mut stack = Box::new([0u8; STACK_BYTES]);
+        let mut unread = 0usize;
         for pass in 1..=2u32 {
             for &tid in &tids {
                 let Some(s) = snapshot(tid, &mut stack) else {
+                    unread = unread.saturating_add(1);
                     continue;
                 };
                 let frames = return_candidates(
@@ -420,13 +415,32 @@ mod sys {
                 unsafe { Sleep(PASS_GAP_MS) };
             }
         }
-        logging::warn!("hang: end of thread dump");
+        logging::warn!("hang: end of thread dump, {unread} reads failed");
         true
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::sync::mpsc::channel;
+
+        #[test]
+        fn another_thread_is_read_through_an_aligned_context() {
+            assert_eq!(core::mem::align_of::<AlignedContext>(), 16);
+            let (send, tid) = channel();
+            let (done, wait) = channel::<()>();
+            let other = std::thread::spawn(move || {
+                // SAFETY: no preconditions.
+                send.send(unsafe { GetCurrentThreadId() }).unwrap();
+                let _ = wait.recv();
+            });
+            let tid = tid.recv().unwrap();
+            let s = snapshot(tid, &mut [0u8; STACK_BYTES]).expect("snapshot");
+            drop(done);
+            other.join().unwrap();
+            assert_eq!(s.tid, tid);
+            assert!(s.rip != 0 && s.stack_len != 0);
+        }
 
         #[test]
         fn a_busy_lifecycle_lock_leaves_the_dump_undone() {

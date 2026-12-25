@@ -32,7 +32,7 @@ export function shortPath(path: string | null | undefined, max = 44): string {
   if (s.length <= max) return s
   const sep = s.includes('\\') ? '\\' : '/'
   const parts = s.split(sep).filter((p, i) => p !== '' || i === 0)
-  const head = parts[0] === '' ? sep + (parts[1] ?? '') : parts[0]
+  const head = parts[0] === '' ? (s.startsWith('\\\\') ? '\\\\' : sep) + (parts[1] ?? '') : parts[0]
   const tail = parts.at(-1) ?? ''
   const short = head + sep + '\u2026' + sep + tail
   if (short.length <= max) return short

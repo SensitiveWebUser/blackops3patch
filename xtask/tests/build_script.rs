@@ -3,7 +3,7 @@
 #![cfg(unix)]
 #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn script() -> PathBuf {
@@ -13,8 +13,12 @@ fn script() -> PathBuf {
 }
 
 fn clean_cmd(args: &[&str]) -> Command {
+    clean_cmd_of(&script(), args)
+}
+
+fn clean_cmd_of(script: &std::path::Path, args: &[&str]) -> Command {
     let mut c = Command::new("bash");
-    c.arg(script()).args(args);
+    c.arg(script).args(args);
     for v in [
         "CI",
         "BLACKOPS3PATCH_IN_CONTAINER",
@@ -343,6 +347,21 @@ fn build_id_in(dir: &std::path::Path, given: Option<&str>) -> String {
         .to_owned()
 }
 
+/// False only in the build container, which has no git.
+fn git_init(dir: &Path) -> bool {
+    match git_in(dir, &["init", "-q"]) {
+        Ok(out) => assert!(out.status.success(), "git init"),
+        Err(e) => {
+            let container = std::env::var_os("BLACKOPS3PATCH_IN_CONTAINER").is_some();
+            assert!(container, "git: {e}");
+            eprintln!("skipped: no git in the build container");
+            let _ = std::fs::remove_dir_all(dir);
+            return false;
+        }
+    }
+    true
+}
+
 #[test]
 fn the_build_id_is_the_commit_dirty_or_unknown() {
     let dir = std::env::temp_dir().join(format!("blackops3patch-build-id-{}", std::process::id()));
@@ -353,19 +372,20 @@ fn the_build_id_is_the_commit_dirty_or_unknown() {
     assert_eq!(build_id_in(&dir, Some("0123456789ab")), "0123456789ab");
 
     let git = |args: &[&str]| git_in(&dir, args);
-    if git(&["init", "-q"]).is_ok_and(|o| o.status.success()) {
-        assert_eq!(build_id_in(&dir, None), "unknown", "no commit yet");
-        build_id_in(&nested, None);
-        for args in [&["add", "."][..], &["commit", "-qm", "x"]] {
-            assert!(git(args).expect("git runs").status.success(), "{args:?}");
-        }
-        let head = git(&["rev-parse", "HEAD"]).expect("git runs").stdout;
-        let head = String::from_utf8(head).expect("hex");
-        assert_eq!(build_id_in(&dir, None), head[..12]);
-        assert_eq!(build_id_in(&nested, None), "unknown", "another repository");
-        std::fs::write(dir.join("new.rs"), "x").expect("write");
-        assert_eq!(build_id_in(&dir, None), format!("{}-dirty", &head[..12]));
+    if !git_init(&dir) {
+        return;
     }
+    assert_eq!(build_id_in(&dir, None), "unknown", "no commit yet");
+    build_id_in(&nested, None);
+    for args in [&["add", "."][..], &["commit", "-qm", "x"]] {
+        assert!(git(args).expect("git runs").status.success(), "{args:?}");
+    }
+    let head = git(&["rev-parse", "HEAD"]).expect("git runs").stdout;
+    let head = String::from_utf8(head).expect("hex");
+    assert_eq!(build_id_in(&dir, None), head[..12]);
+    assert_eq!(build_id_in(&nested, None), "unknown", "another repository");
+    std::fs::write(dir.join("new.rs"), "x").expect("write");
+    assert_eq!(build_id_in(&dir, None), format!("{}-dirty", &head[..12]));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -375,21 +395,45 @@ fn the_build_id_test_ignores_the_callers_repository() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let git = |args: &[&str]| git_in(&dir, args);
-    if git(&["init", "-q"]).is_ok_and(|o| o.status.success()) {
-        let commit = git(&["commit", "-qm", "x", "--allow-empty"]).expect("git runs");
-        assert!(commit.status.success());
-        let out = Command::new(std::env::current_exe().expect("this test binary"))
-            .args(["--exact", "the_build_id_is_the_commit_dirty_or_unknown"])
-            .env("GIT_DIR", dir.join(".git"))
-            .output()
-            .expect("the test runs");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
+    if !git_init(&dir) {
+        return;
     }
+    let commit = git(&["commit", "-qm", "x", "--allow-empty"]).expect("git runs");
+    assert!(commit.status.success());
+    let out = Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", "the_build_id_is_the_commit_dirty_or_unknown"])
+        .env("GIT_DIR", dir.join(".git"))
+        .output()
+        .expect("the test runs");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn help_lists_every_option() {
+    let help = run(&["--help"], None);
+    assert!(help.status.success());
+    assert_eq!(run(&["-h"], None).stdout, help.stdout);
+    let help = String::from_utf8(help.stdout).expect("utf-8 help");
+    let listed: Vec<&str> = help
+        .lines()
+        .filter(|l| l.starts_with("  -"))
+        .flat_map(|l| l.split_whitespace().take_while(|w| w.starts_with('-')))
+        .map(|w| w.trim_end_matches(','))
+        .collect();
+    let source = std::fs::read_to_string(script()).expect("readable");
+    let accepted: Vec<&str> = source
+        .lines()
+        .filter_map(|l| l.trim_start().split_once(')'))
+        .map(|(options, _)| options)
+        .filter(|o| o.starts_with('-') && !o.contains(char::is_whitespace))
+        .flat_map(|o| o.split('|'))
+        .collect();
+    assert!(accepted.contains(&"--print-plan"), "{accepted:?}");
+    for option in accepted {
+        assert!(listed.contains(&option), "{option} is not in:\n{help}");
+    }
 }
 
 #[test]
@@ -471,13 +515,23 @@ fn no_pdb_replaces_another_where_case_does_not_matter() {
 fn a_release_holds_only_what_players_need() {
     let release = repo_file(".github/workflows/release.yml");
     let (_, command) = release.split_once("gh release create").expect("the draft");
-    let files: Vec<&str> = command
-        .split_whitespace()
-        .filter(|w| w.starts_with("dist/") && !w.ends_with("RELEASE-NOTES.txt"))
-        .collect();
+    let mut words = Vec::new();
+    for line in command.lines() {
+        let more = line.strip_suffix('\\');
+        words.extend(more.unwrap_or(line).split_whitespace());
+        if more.is_none() {
+            break;
+        }
+    }
     assert_eq!(
-        files,
+        words,
         [
+            "\"$TAG\"",
+            "\"${flags[@]}\"",
+            "--title",
+            "\"$title\"",
+            "--notes-file",
+            "dist/RELEASE-NOTES.txt",
             "dist/BlackOps3Patch.exe",
             "dist/BlackOps3Patch",
             "dist/BlackOps3Patch-*-dlls.zip",
@@ -508,7 +562,7 @@ fn every_placeholder_in_the_notes_template_is_one_the_release_refuses() {
 }
 
 #[test]
-fn the_update_repo_reaches_the_container_only_when_set() {
+fn the_plan_names_the_update_repo_only_when_set() {
     let forwarded = |repo: Option<&str>| {
         let mut c = clean_cmd(&["--installer", "--print-plan"]);
         if let Some(r) = repo {
@@ -527,4 +581,64 @@ fn the_update_repo_reaches_the_container_only_when_set() {
         forwarded(Some("owner/name")).as_deref(),
         Some("-e BLACKOPS3PATCH_UPDATE_REPO=owner/name")
     );
+}
+
+fn container_calls(repo: Option<&str>) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!(
+        "blackops3patch-container-{}-{}",
+        std::process::id(),
+        repo.is_some()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("scratch dir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let copied = Command::new("cp")
+        .arg("-R")
+        .args(["build", "docker", "rust-toolchain.toml"].map(|f| root.join(f)))
+        .arg(&dir)
+        .status()
+        .expect("cp runs");
+    assert!(copied.success());
+    let docker = bin.join("docker");
+    let stub = "#!/bin/sh\necho \"$*\" >> \"$0.log\"\n[ \"$1\" != image ]\n";
+    std::fs::write(&docker, stub).expect("stub");
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let path = std::env::var("PATH").expect("PATH");
+    let mut c = clean_cmd_of(&dir.join("build"), &["--installer"]);
+    c.env("PATH", format!("{}:{path}", bin.display()))
+        .env("BLACKOPS3PATCH_BUILD_ID", "0123456789ab");
+    if let Some(repo) = repo {
+        c.env("BLACKOPS3PATCH_UPDATE_REPO", repo);
+    }
+    let out = c.output().expect("bash runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let log = std::fs::read_to_string(bin.join("docker.log")).expect("the calls");
+    let _ = std::fs::remove_dir_all(&dir);
+    log.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_container_gets_the_platform_build_id_and_update_repo() {
+    for repo in [None, Some("owner/name")] {
+        let calls = container_calls(repo);
+        for start in ["build ", "run "] {
+            let call = calls.iter().find(|c| c.starts_with(start)).expect(start);
+            assert!(call.contains(" --platform linux/amd64 "), "{call}");
+        }
+        let run = calls.last().expect("the run");
+        assert!(run.starts_with("run ") && run.ends_with(" ./build --installer"));
+        assert!(run.contains(" -e BLACKOPS3PATCH_BUILD_ID=0123456789ab "));
+        assert_eq!(
+            run.contains(" -e BLACKOPS3PATCH_UPDATE_REPO=owner/name "),
+            repo.is_some(),
+            "{run}"
+        );
+    }
 }

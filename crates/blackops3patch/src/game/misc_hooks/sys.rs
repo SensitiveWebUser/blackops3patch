@@ -370,12 +370,15 @@ pub fn apply_memory_patches(mut done: impl FnMut(&'static str, bool)) {
         return;
     };
     for w in memory_patch_writes(game, game_data::patches::MEMORY_PATCHES) {
-        // SAFETY: every row names a code site inside the game image (game_data::patches).
-        unsafe {
-            crate::mem::patch_bytes_ignoring_protect(w.at, w.protect_at, w.protect_len, w.bytes)
-        };
-        // SAFETY: the bytes just written, still mapped and readable (code pages stay readable).
-        let now = unsafe { core::slice::from_raw_parts(w.at as *const u8, w.bytes.len()) };
-        done(w.name, now == w.bytes);
+        let ok = apply_patch(&w, &crate::mem::ProbedMemory, |w| {
+            // SAFETY: a code site inside the game image; the code around it was just checked.
+            unsafe {
+                crate::mem::patch_bytes_ignoring_protect(w.at, w.protect_at, w.protect_len, w.bytes)
+            };
+        });
+        if !ok {
+            logging::warn!("install: byte patch {} not applied", w.name);
+        }
+        done(w.name, ok);
     }
 }

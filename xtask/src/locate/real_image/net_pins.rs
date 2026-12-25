@@ -796,12 +796,12 @@ fn mode_cases(list: &[Insn], reg: &str, base: u64) -> Vec<(i64, usize)> {
     out
 }
 
-struct Call {
-    at: usize,
-    pkg: u32,
+pub(super) struct Call {
+    pub(super) at: usize,
+    pub(super) pkg: u32,
 }
 
-fn package_calls(list: &[Insn], base: u64) -> Vec<Call> {
+pub(super) fn package_calls(list: &[Insn], base: u64) -> Vec<Call> {
     let kinds = [
         FieldKind::Int,
         FieldKind::Uint,

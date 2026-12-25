@@ -370,7 +370,7 @@ rust = [
   "crates/blackops3patch/src/exceptions/mod.rs#claim_dump",
   "crates/blackops3patch/src/exceptions/mod.rs#is_bad_read_protect",
   "crates/blackops3patch/src/exceptions/crash.rs#stack_len_for",
-  "crates/blackops3patch/src/exceptions/crash.rs#render_crash_entry",
+  "crates/blackops3patch/src/exceptions/crash.rs#render_crash_details",
   "crates/blackops3patch/src/exceptions/crash.rs#find_culprit",
   "crates/blackops3patch/src/exceptions/sys.rs#crash_branch",
   "crates/blackops3patch/src/exceptions/sys.rs#unhandled_filter",

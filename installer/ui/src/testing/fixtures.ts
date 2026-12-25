@@ -26,9 +26,9 @@ const NOTHING: InstallState = {
   patch_matches_payload: null, dsound_matches_payload: null,
 }
 
-export const READY: InstallState = { ...NOTHING, is_game_dir: true, dsound_installed: true, patch_installed: true, conf_exists: true }
-
 const SUPPORTED_BUILD = { time_date_stamp: 0x6A7B6355, size_of_image: 0x1D75BC00, entry_point: 0, supported: true }
+
+export const READY: InstallState = { ...NOTHING, is_game_dir: true, dsound_installed: true, patch_installed: true, conf_exists: true, game_build: SUPPORTED_BUILD }
 
 const UNSUPPORTED_BUILD = { time_date_stamp: 0x11111111, size_of_image: 0x22222000, entry_point: 0x00333333, supported: false }
 
@@ -41,6 +41,7 @@ export const STATES = {
   proxyOnly: { ...NOTHING, is_game_dir: true, dsound_installed: true, conf_exists: true },
   patchOnly: { ...NOTHING, is_game_dir: true, patch_installed: true, conf_exists: true },
   unsupported: { ...READY, game_build: UNSUPPORTED_BUILD },
-  full: { ...READY, game_build: SUPPORTED_BUILD },
+  unreadable: { ...READY, game_build: null },
+  full: { ...READY },
   fullNoConf: { ...READY, conf_exists: false },
 } satisfies Record<string, InstallState>

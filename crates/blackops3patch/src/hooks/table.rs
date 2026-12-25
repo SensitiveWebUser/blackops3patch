@@ -624,7 +624,7 @@ mod tests {
                 P,
                 &[&NET_047],
             ),
-            ("hkHks_PackageLoadlib", a::HKS_PACKAGE_LOADLIB, N, &[]),
+            ("hkHks_PackageLoadlib", a::HKS_PACKAGE_LOADLIB, P, &[]),
             ("hkSys_Error", a::SYS_ERROR, P, &[]),
             (
                 "hkHavokVisualDebugger_serve",
@@ -728,7 +728,7 @@ mod tests {
 
     #[test]
     fn every_ungated_protective_hook_is_online_or_left_out_on_purpose() {
-        const LEFT_OUT: [&str; 31] = [
+        const LEFT_OUT: [&str; 32] = [
             "hkqmemcpy",
             "hkflsomeWeirdCharacterIndex",
             "hkUI_CountTextLines",
@@ -747,6 +747,7 @@ mod tests {
             "hkUI_BrowserOpen",
             "hkCinematic_StartPlayback",
             "hkDemo_AddXAnim",
+            "hkHks_PackageLoadlib",
             "hkHavokVisualDebugger_serve",
             "hkHks_RequireCLoader",
             "hkHks_PackageLuaLoader",

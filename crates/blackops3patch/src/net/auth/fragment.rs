@@ -837,6 +837,7 @@ mod tests {
     #[test]
     fn member_send_learns_its_endpoint() {
         const X: u64 = 0x0110_0001_0000_F7A6;
+        let _serial = super::super::testkit::global_engine();
         let env = FakeEnv {
             members: vec![X],
             ..FakeEnv::default()
@@ -862,6 +863,7 @@ mod tests {
         use crate::net::auth::resolve;
         const HOST: u64 = 0x0110_0001_0000_F7A7;
         const HOLDER: u64 = 0x0110_0001_0000_F7A8;
+        let _serial = super::super::testkit::global_engine();
         let env = FakeEnv {
             members: vec![HOST],
             ..FakeEnv::default()
@@ -892,6 +894,7 @@ mod tests {
     fn a_game_server_host_is_never_learned() {
         use crate::net::auth::dedicated::ACCOUNT_GAME_SERVER;
         const SERVER: u64 = (1 << 56) | (ACCOUNT_GAME_SERVER << 52) | (1 << 32) | 0xF7A9;
+        let _serial = super::super::testkit::global_engine();
         let env = FakeEnv {
             members: vec![SERVER],
             ..FakeEnv::default()

@@ -35,6 +35,8 @@ test('shortPath keeps a short path whole', () => {
 test('shortPath keeps the root and the folder name and drops the middle', () => {
   const win = 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Call of Duty Black Ops III'
   expect(shortPath(win)).toBe('C:\\\u2026\\Call of Duty Black Ops III')
+  const unc = '\\\\nas\\games\\steamapps\\common\\Call of Duty Black Ops III'
+  expect(shortPath(unc)).toBe('\\\\nas\\\u2026\\Call of Duty Black Ops III')
   const posix = '/home/player/.local/share/Steam/steamapps/common/Call of Duty Black Ops III'
   expect(shortPath(posix)).toBe('/home/\u2026/Call of Duty Black Ops III')
 })

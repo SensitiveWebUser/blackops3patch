@@ -46,9 +46,13 @@ test('a long install folder is shortened in the middle, keeping its own name', a
   expect(detail.title).toBe(long)
 })
 
-test('a header that could not be read says only where it is installed', async () => {
-  const { host } = await mountApp({ state: STATES.fullNoConf })
-  expect(text(statusPanel(host).querySelector('.basic-status-detail'))).toBe(t('basic.installedIn', { folder: '/game' }))
+test('a game file that could not be read is a calm warning that keeps Play as the retry', async () => {
+  const { host } = await mountApp({ state: STATES.unreadable })
+  const panel = statusPanel(host)
+  expect(panel.dataset.tone).toBe('warn')
+  expect(text(panel.querySelector('.basic-status-detail'))).toBe(`${t('build.unreadable')} ${t('build.unreadableTip')}`)
+  expect(actions(panel).map(text)).toEqual([t('action.play')])
+  expect(host.textContent).not.toContain(t('footer.protected'))
 })
 
 test('noFolder: the detail is the fact and what to do', async () => {
@@ -291,6 +295,19 @@ test('the Online panel holds its rows in order, each with its tip', async () => 
   for (const k of ['online.friendsOnly', 'online.privacyMode', 'mods.autoInstall'] as const) {
     within(online(host)).getByRole('switch', { name: t(k) })
   }
+})
+
+test('Auto-install mods shows the file\'s value and saves a change under its own key', async () => {
+  const toggle = (host: HTMLElement) => within(online(host)).getByRole<HTMLInputElement>('switch', { name: t('mods.autoInstall') })
+  const on = await mountApp({ state: STATES.full, cfg: { ...CFG, autoinstallmods: true } })
+  expect(toggle(on.host).checked).toBe(true)
+  unmount(on.host)
+  const { host, backend: fake } = await mountApp({ state: STATES.full, cfg: { ...CFG, autoinstallmods: false } })
+  expect(toggle(host).checked).toBe(false)
+  await user.click(toggle(host))
+  await advance(750)
+  expect(toggle(host).checked).toBe(true)
+  expect(fake.saves.at(-1)!.cfg).toEqual({ ...CFG, autoinstallmods: true })
 })
 
 test('the player name row counts bytes beside the input', async () => {

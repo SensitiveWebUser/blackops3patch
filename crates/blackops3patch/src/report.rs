@@ -9,10 +9,11 @@ pub const CAPTION_C: &CStr = c"BlackOps3Patch";
 
 pub const TEXT_MAX: usize = 1023;
 
-pub const FATAL_SCRIPT_TEXT: &CStr = c"Unfortunately, a fatal script error has occurred in Black Ops III. The error has been recorded in steamapps/common/Black Ops III/blackops3patch/crashes.log.";
+pub const FATAL_SCRIPT_TEXT: &CStr = c"Unfortunately, a fatal script error has occurred in Black Ops III. The error has been recorded in steamapps/common/Call of Duty Black Ops III/blackops3patch/crashes.log.";
 pub const FATAL_SCRIPT_CAPTION: &CStr = c"Fatal Script Error";
 
-const UNSUPPORTED_HEAD: &str = "BlackOps3Patch does not support this Black Ops III build, so it has not loaded and the game is NOT protected. Do not play online until it is.\n\nThis usually means the game was updated. Check for a new version of BlackOps3Patch - verifying your game files will not help.\n\n";
+const UNSUPPORTED_HEAD: &str = "BlackOps3Patch does not know this version of Black Ops III, so you are NOT protected. The game was probably updated.\n\nCheck for a new version of BlackOps3Patch. This version supports: ";
+const UNSUPPORTED_CHOICE: &str = "Do you want to play without protection?\n\nCancel, or closing this box: close the game (recommended, can take 2 minutes).\nOK: play unprotected. Do not play online.";
 const SUPPORTED_HEAD: &str = "BlackOps3Patch could not apply its Arxan integrity bypass, so it has not loaded and the game is running without its protections.\n\nReason: ";
 const IDS_HEAD: &str = "Please include these values in any report:\n";
 
@@ -31,10 +32,39 @@ pub fn install_failure_text(
     let mut text = if supported_build {
         format!("{SUPPORTED_HEAD}{reason}\n\n{IDS_HEAD}{lines}")
     } else {
-        format!("{UNSUPPORTED_HEAD}{IDS_HEAD}{lines}")
+        let versions = contracts::game_build::supported_versions();
+        format!("{UNSUPPORTED_HEAD}{versions}.\n\n{UNSUPPORTED_CHOICE}\n\n{IDS_HEAD}{lines}")
     };
     truncate_bytes(&mut text, TEXT_MAX);
     text
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnknownBuildAnswer {
+    CloseGame,
+    PlayUnprotected,
+    NotShown,
+}
+
+/// The X and Esc answer Cancel in an OK/Cancel box; a Yes/No box ignores both.
+pub fn unknown_build_answer(button: i32) -> UnknownBuildAnswer {
+    const OK: i32 = 1;
+    const CANCEL: i32 = 2;
+    match button {
+        OK => UnknownBuildAnswer::PlayUnprotected,
+        CANCEL => UnknownBuildAnswer::CloseGame,
+        _ => UnknownBuildAnswer::NotShown,
+    }
+}
+
+impl fmt::Display for UnknownBuildAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::CloseGame => "install: unknown game version, the player closed the game",
+            Self::PlayUnprotected => "install: unknown game version, the player plays unprotected",
+            Self::NotShown => "install: unknown game version, the box could not be shown",
+        })
+    }
 }
 
 fn truncate_bytes(s: &mut String, max: usize) {
@@ -296,32 +326,35 @@ pub fn show_warning_box(text: &str) {
 }
 
 #[cfg(windows)]
-fn show_box(text: &str, flags: u32) {
+fn show_box(text: &str, flags: u32) -> i32 {
     let cut = text.split('\0').next().unwrap_or("");
-    if let Ok(c) = std::ffi::CString::new(cut) {
-        sys::message_box(&c, CAPTION_C, flags);
-    }
+    std::ffi::CString::new(cut).map_or(0, |c| sys::message_box(&c, CAPTION_C, flags))
 }
 
 #[cfg(windows)]
 mod sys {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxA,
+        MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
+        MB_TOPMOST, MessageBoxA,
     };
 
     pub const INSTALL_FAILURE_FLAGS: u32 = MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND;
+    pub const UNKNOWN_BUILD_FLAGS: u32 =
+        MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND;
     pub const DEGRADED_FLAGS: u32 = MB_OK | MB_ICONWARNING | MB_TOPMOST;
 
-    pub fn message_box(text: &core::ffi::CStr, caption: &core::ffi::CStr, flags: u32) {
-        // SAFETY: both strings are NUL-terminated and outlive the call; a null owner is allowed.
-        unsafe {
-            MessageBoxA(
-                core::ptr::null_mut(),
-                text.as_ptr().cast(),
-                caption.as_ptr().cast(),
-                flags,
-            )
-        };
+    pub fn message_box(text: &core::ffi::CStr, caption: &core::ffi::CStr, flags: u32) -> i32 {
+        crate::front::show_in_front(|| {
+            // SAFETY: both strings are NUL-terminated and outlive the call; a null owner is allowed.
+            unsafe {
+                MessageBoxA(
+                    core::ptr::null_mut(),
+                    text.as_ptr().cast(),
+                    caption.as_ptr().cast(),
+                    flags,
+                )
+            }
+        })
     }
 }
 
@@ -336,10 +369,22 @@ pub fn report_install_failure(supported_build: bool, reason: &str) {
             ids
         }
     );
-    show_box(
-        &install_failure_text(supported_build, reason, ids),
-        sys::INSTALL_FAILURE_FLAGS,
-    );
+    let text = install_failure_text(supported_build, reason, ids);
+    if supported_build {
+        show_box(&text, sys::INSTALL_FAILURE_FLAGS);
+        return;
+    }
+    let answer = ask_unknown_build(&text);
+    logging::warn!("{answer}");
+    crate::exceptions::write_log_line(format_args!("{answer}"));
+    if answer == UnknownBuildAnswer::CloseGame {
+        crate::close_game::close_game(crate::close_game::PATIENCE_S);
+    }
+}
+
+#[cfg(windows)]
+pub fn ask_unknown_build(text: &str) -> UnknownBuildAnswer {
+    unknown_build_answer(show_box(text, sys::UNKNOWN_BUILD_FLAGS))
 }
 
 #[cfg(windows)]
@@ -352,7 +397,7 @@ pub fn show_fatal_script_error() {
     sys::message_box(
         FATAL_SCRIPT_TEXT,
         FATAL_SCRIPT_CAPTION,
-        windows_sys::Win32::UI::WindowsAndMessaging::MB_OK,
+        sys::INSTALL_FAILURE_FLAGS,
     );
 }
 
@@ -373,8 +418,25 @@ mod tests {
         let t = install_failure_text(false, "ignored", ids(0x1234_5678, 0x1D74_AC00, 0x02BD_334C));
         assert_eq!(
             t,
-            "BlackOps3Patch does not support this Black Ops III build, so it has not loaded and the game is NOT protected. Do not play online until it is.\n\nThis usually means the game was updated. Check for a new version of BlackOps3Patch - verifying your game files will not help.\n\nPlease include these values in any report:\n  TimeDateStamp: 0x12345678\n  SizeOfImage:   0x1D74AC00\n  EntryPoint:    0x02BD334C"
+            "BlackOps3Patch does not know this version of Black Ops III, so you are NOT protected. The game was probably updated.\n\nCheck for a new version of BlackOps3Patch. This version supports: September 2026 (exe from Steam build 24784313).\n\nDo you want to play without protection?\n\nCancel, or closing this box: close the game (recommended, can take 2 minutes).\nOK: play unprotected. Do not play online.\n\nPlease include these values in any report:\n  TimeDateStamp: 0x12345678\n  SizeOfImage:   0x1D74AC00\n  EntryPoint:    0x02BD334C"
         );
+    }
+
+    #[test]
+    fn unknown_build_text_is_never_cut() {
+        let t = install_failure_text(false, "", ids(u32::MAX, u32::MAX, u32::MAX));
+        assert!(t.len() < TEXT_MAX, "{}", t.len());
+        assert!(t.is_ascii() && t.ends_with("EntryPoint:    0xFFFFFFFF"));
+    }
+
+    #[test]
+    fn only_cancel_closes_the_game_and_only_ok_plays_unprotected() {
+        use UnknownBuildAnswer::*;
+        assert_eq!(unknown_build_answer(1), PlayUnprotected);
+        assert_eq!(unknown_build_answer(2), CloseGame);
+        for other in [-1, 0, 3, 6, 7] {
+            assert_eq!(unknown_build_answer(other), NotShown, "{other}");
+        }
     }
 
     #[test]
@@ -584,7 +646,9 @@ mod tests {
         use contracts::files::{CRASH_LOG, DATA_DIR};
         let fatal = FATAL_SCRIPT_TEXT.to_str().unwrap();
         assert!(
-            fatal.contains(&format!("/{DATA_DIR}/{CRASH_LOG}")),
+            fatal.contains(&format!(
+                "/Call of Duty Black Ops III/{DATA_DIR}/{CRASH_LOG}"
+            )),
             "{fatal}"
         );
         assert!(

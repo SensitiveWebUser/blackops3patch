@@ -10,6 +10,7 @@ mod hex;
 mod layout;
 pub mod lex;
 mod repo_hygiene;
+mod risky_calls;
 mod tok;
 mod unsafe_edge;
 
@@ -25,9 +26,10 @@ pub use expose::{expose_in_protections_violation, expose_violation, parse_path_l
 pub use hex::{AddressAllowlist, address_image, address_problems, parse_allowlist};
 pub use layout::layout_problems;
 pub use repo_hygiene::{
-    devdump_ignore_problems, json_version, readme_problems, tracked_devdump_problems,
-    workflow_files, workflow_problems, workspace_version,
+    VERSION_DOCS, devdump_ignore_problems, json_version, readme_problems, tracked_devdump_problems,
+    version_doc_problems, workflow_files, workflow_problems, workspace_version,
 };
+pub use risky_calls::risky_call_problems;
 pub use unsafe_edge::unsafe_problems;
 
 fn is_ident(c: char) -> bool {

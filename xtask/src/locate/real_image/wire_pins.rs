@@ -66,13 +66,12 @@ fn position(list: &[Insn], mnemonic: &'static str, imm: u64) -> usize {
 }
 
 fn byte_imm(list: &[Insn], mnemonic: &str, v: u8) -> bool {
-    let text = if v < 0x80 {
-        format!(",{v:#x}")
-    } else {
-        format!(",-{:#x}", v.wrapping_neg())
-    };
-    list.iter()
-        .any(|i| i.mnemonic() == mnemonic && i.text.ends_with(&text))
+    let unsigned = format!(",{v:#x}");
+    let signed = format!(",-{:#x}", v.wrapping_neg());
+    list.iter().any(|i| {
+        i.mnemonic() == mnemonic
+            && (i.text.ends_with(&unsigned) || v >= 0x80 && i.text.ends_with(&signed))
+    })
 }
 
 #[test]

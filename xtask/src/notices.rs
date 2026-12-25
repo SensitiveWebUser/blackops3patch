@@ -168,6 +168,9 @@ the License.";
 /// `None` when the file holds anything else.
 fn split_standard(text: &str) -> Option<(Vec<String>, String)> {
     if let Some(at) = text.find("Permission is hereby granted") {
+        if text[..at].contains("=====") {
+            return None;
+        }
         let own = text[..at]
             .lines()
             .map(str::trim)
@@ -198,7 +201,7 @@ fn split_standard(text: &str) -> Option<(Vec<String>, String)> {
     }
     let own = own
         .into_iter()
-        .filter(|l| !l.contains("[yyyy]"))
+        .filter(|l| !l.contains("[yyyy]") && !l.contains("{yyyy}"))
         .map(str::to_owned)
         .collect();
     Some((own, body[start..].to_owned()))
@@ -628,7 +631,10 @@ mod tests {
     fn an_apache_file_with_terms_outside_its_body_is_kept_whole() {
         let body = "Apache License\nVersion 2.0\nEND OF TERMS AND CONDITIONS\n";
         let appendix = format!("{APACHE_APPENDIX}\n\nCopyright [yyyy] [name]\n\n{APACHE_NOTICE}\n");
-        let braces = appendix.replace("[]", "{}").replace("http:", "https:");
+        let braces = appendix
+            .replace("[]", "{}")
+            .replace("[yyyy] [name]", "{yyyy} {name}")
+            .replace("http:", "https:");
         for tail in ["", APACHE_NOTICE, &appendix, &braces] {
             let (own, kept) = split_standard(&format!("  {body}{tail}")).expect(tail);
             assert!(own.is_empty() && kept == body.trim_end(), "{tail}");
@@ -668,6 +674,15 @@ mod tests {
         assert!(block.contains("a 1: MIT License / Copyright (c) A"));
         assert!(block.contains("b 2: MIT License / Copyright (c) B"));
         assert_eq!(block.matches("Permission").count(), 1);
+    }
+
+    #[test]
+    fn a_combined_file_with_an_mit_part_is_kept_whole() {
+        let whole = "=====\nmatching.go\n\nOther terms.\n\n=====\nCopyright (c) A\n\n\
+                     Permission is hereby granted, free of charge.";
+        assert_eq!(split_standard(whole), None);
+        let texts = [(whole.to_owned(), pk(&[("a", "1")]))].into();
+        assert!(fold_standard(texts).contains_key(whole));
     }
 
     #[test]

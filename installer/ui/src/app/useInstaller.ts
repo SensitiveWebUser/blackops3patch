@@ -4,12 +4,13 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTimeout } from '@mantine/hooks'
 import * as ipc from '../lib/ipc'
 import { t, msg } from '../i18n'
-import { fileNames, playGate } from '../domain/installState'
+import { fileNames, patchDone, playGate, type FolderState } from '../domain/installState'
 import { NO_STATE } from '../domain/confDefaults'
 import { startsOtherCopy } from '../domain/paths'
+import { logOncePerFailure } from './logOnce'
 import {
   NO_MOD_ANSWERS, always, announceFolder, discoverAtStartup, isCurrent, probeFolder, saveAheadOfInstall, toModAnswers,
-  type FolderState, type ModAnswers, type Resume,
+  type ModAnswers, type Resume,
 } from './installerFlows'
 import type { Descriptor, Log } from './useActivityLog'
 import type { Config } from './useSettings'
@@ -30,14 +31,18 @@ export function useInstaller({ log, onFirstProbe, beforeUninstall }: Options) {
   const [platformKnown, setPlatformKnown] = useState(false)
   const [busy, setBusy] = useState<Busy | null>(null)
   const acting = useRef(false)
+  const [used, setUsed] = useState(false)
   const [starting, setStarting] = useState(false)
   const [info, setInfo] = useState<ipc.AppInfo | null>(null)
   const infoRef = useRef<ipc.AppInfo | null>(null)
   const [modAnswers, setModAnswers] = useState<ModAnswers>(NO_MOD_ANSWERS)
   const [lastSession, setLastSession] = useState<ipc.LastSessionReport | null>(null)
   const adopted = useRef<string | null>(null)
+  const away = useRef(false)
+  const gameFolder = useRef<string | null>(null)
   const stateAsks = useRef({ issued: 0, applied: 0 })
   const modAsks = useRef({ issued: 0, applied: 0 })
+  const modsFailed = useRef<string | null>(null)
   const userPicked = useRef(false)
   const [probed, setProbed] = useState(false)
   const [resumeFor, setResumeFor] = useState<Resume | null>(null)
@@ -50,7 +55,9 @@ export function useInstaller({ log, onFirstProbe, beforeUninstall }: Options) {
   const refresh = async (folder: string | null): Promise<FolderState> => {
     if (!folder) return NO_STATE
     const ticket = ++stateAsks.current.issued
-    const { s, report, error } = await probeFolder(folder)
+    const { s: seen, report, error } = await probeFolder(folder)
+    const updating = seen && !seen.is_game_dir && patchDone(seen) && folder === gameFolder.current
+    const s: FolderState | null = updating ? { ...seen, updating } : seen
     const current = isCurrent(stateAsks.current, ticket, folder, adopted.current)
     if (!s) {
       log(msg('log.stateFailed'), { tone: 'error', error })
@@ -58,7 +65,8 @@ export function useInstaller({ log, onFirstProbe, beforeUninstall }: Options) {
       return NO_STATE
     }
     if (!current) return s
-    setLastSession(report)
+    if (s.is_game_dir) gameFolder.current = folder
+    if (!updating) setLastSession(report)
     setState(s)
     if (s.foreign_dsound && foreignWarned.current !== folder) log(msg('state.foreignDsound'))
     foreignWarned.current = s.foreign_dsound ? folder : null
@@ -69,13 +77,17 @@ export function useInstaller({ log, onFirstProbe, beforeUninstall }: Options) {
     if (!folder) return setModAnswers(NO_MOD_ANSWERS)
     const ticket = ++modAsks.current.issued
     const answers = await ipc.listModAnswers(folder).then(toModAnswers, (e) => {
-      log(msg('mods.loadFailed'), { tone: 'error', error: e })
+      logOncePerFailure(modsFailed, e, () => log(msg('mods.loadFailed'), { tone: 'error', error: e }))
       return null
     })
-    if (answers && isCurrent(modAsks.current, ticket, folder, adopted.current)) setModAnswers(answers)
+    if (!answers || !isCurrent(modAsks.current, ticket, folder, adopted.current)) return
+    modsFailed.current = null
+    setModAnswers(answers)
   }
 
   const adopt = async (folder: string) => {
+    if (folder !== adopted.current) setModAnswers(NO_MOD_ANSWERS)
+    modsFailed.current = null
     adopted.current = folder
     setDir(folder)
     setAdoptions((n) => n + 1)
@@ -111,9 +123,25 @@ export function useInstaller({ log, onFirstProbe, beforeUninstall }: Options) {
   const run = (name: Busy, fn: () => Promise<unknown>) => async () => {
     if (acting.current) return
     acting.current = true
+    setUsed(true)
     setBusy(name)
     await always(fn, () => { acting.current = false; setBusy(null) })
   }
+
+  const lookAgain = useEffectEvent((focused: boolean) => {
+    if (!focused) { away.current = true; return }
+    if (!away.current) return
+    away.current = false
+    setUsed(true)
+    if (acting.current) return
+    refresh(adopted.current)
+    loadModAnswers(adopted.current)
+  })
+  useEffect(() => {
+    const listening = ipc.onWindowFocus((focused) => lookAgain(focused))
+    listening.catch((e: unknown) => console.warn('could not listen for the window focus', e))
+    return () => { listening.then((stop) => stop(), () => {}) }
+  }, [])
 
   const pickAndAdopt = async (folder: string) => {
     userPicked.current = true
@@ -209,8 +237,9 @@ export function useInstaller({ log, onFirstProbe, beforeUninstall }: Options) {
   const clearModAnswers = () => clearMods(null)
 
   const launch = (prot: Protection) => run('launch', async () => {
+    if (!dir) return log(msg('install.noFolder'))
     if (infoRef.current?.elevated === true) return log(msg('log.launchFailed'), { tone: 'error', error: 'RUNS_ELEVATED' })
-    if (dir && startsOtherCopy(dir, candidates, { windows: infoRef.current?.os === 'windows' }) && !(await isSteamsCopy(dir))) {
+    if (startsOtherCopy(dir, candidates, { windows: infoRef.current?.os === 'windows' }) && !(await isSteamsCopy(dir))) {
       const body = t('play.otherCopyBody', { steam: candidates[0], dir })
       const ok = await ipc.confirmUser(body, { title: t('play.otherCopyTitle'), okLabel: t('play.launchAnyway') })
       if (!ok) return
@@ -219,14 +248,15 @@ export function useInstaller({ log, onFirstProbe, beforeUninstall }: Options) {
       const ok = await ipc.confirmUser(t('play.confirmUnprotectedBody'), { title: t('play.confirmUnprotectedTitle'), okLabel: t('play.launchAnyway') })
       if (!ok) return
     }
-    try { await ipc.launchGame(); log(msg('log.launching')); setStarting(true); hold.start() }
+    try { await ipc.launchGame(dir); log(msg('log.launching')); setStarting(true); hold.start() }
     catch (e) { log(msg('log.launchFailed'), { tone: 'error', error: e }) }
+    await refresh(dir)
   })()
 
   const resumed = () => setResumeFor(null)
 
   return {
-    dir, candidates, otherCopy: looksOther && steamsCopy !== dir, adoptions, state, info, launchOption, platformKnown, probed, busy, launching: busy === 'launch' || starting, modAnswers, resumeFor, lastSession,
+    dir, candidates, otherCopy: looksOther && steamsCopy !== dir, adoptions, state, info, launchOption, platformKnown, probed, used, busy, launching: busy === 'launch' || starting, modAnswers, resumeFor, lastSession,
     refresh, browse, choose, install, uninstall, launch, clearModAnswer, clearModAnswers, resumed,
   }
 }

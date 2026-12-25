@@ -65,6 +65,7 @@ struct Fake {
     watcher_starts: Cell<bool>,
     arxan_pending: Cell<bool>,
     patches_failed: RefCell<Vec<&'static str>>,
+    policy_skipped: Cell<bool>,
     modes: RefCell<Vec<(&'static str, contracts::protect::Mode)>>,
     voice: Cell<bool>,
     log_on: Cell<bool>,
@@ -91,6 +92,7 @@ impl Fake {
             watcher_starts: Cell::new(true),
             arxan_pending: Cell::new(true),
             patches_failed: RefCell::new(Vec::new()),
+            policy_skipped: Cell::new(false),
             modes: RefCell::new(Vec::new()),
             voice: Cell::new(false),
             log_on: Cell::new(true),
@@ -273,6 +275,9 @@ impl Protect for Fake {
     fn patch_applied(&self, name: &str) -> bool {
         !self.patches_failed.borrow().contains(&name)
     }
+    fn image_policy_skipped(&self) -> bool {
+        self.policy_skipped.get()
+    }
     fn arxan_active(&self) -> bool {
         true
     }
@@ -316,6 +321,9 @@ impl Protect for Fake {
     fn mark_peer_auth_unavailable(&self) {
         self.push(Ev::AuthUnavailable);
         self.auth.mark_unavailable();
+    }
+    fn install_dedicated(&self, hooks: &crate::hooks::Report) -> bool {
+        hooks.is_live(crate::net::auth::dedicated::CONNECT_HOOK_NAME)
     }
     fn set_idle_update_fn(&self) {
         self.push(Ev::IdleFn);
@@ -449,45 +457,6 @@ fn arxan_failure_reports_once_and_installs_nothing() {
     assert!(!lc.installed.load(Ordering::Relaxed));
 }
 
-#[cfg(feature = "devdump")]
-#[test]
-fn a_dump_only_activation_runs_no_install_step_on_any_build() {
-    for arxan in [Err(unsupported()), Ok(game_data::arxan::messages::APPLIED)] {
-        let lc = Lifecycle::new();
-        let f = Fake::new();
-        *f.arxan.borrow_mut() = arxan;
-        let mut dumps = 0;
-        crate::devdump::activate(Some(b"devdump=2\n"), || dumps += 1, &lc, &f);
-        assert_eq!(dumps, 1);
-        assert_eq!(f.take(), []);
-        assert!(!lc.patched.load(Ordering::Relaxed));
-        assert!(!lc.installed.load(Ordering::Relaxed));
-    }
-}
-
-#[cfg(feature = "devdump")]
-#[test]
-fn any_other_devdump_activation_is_the_normal_one_and_still_refuses_an_unknown_build() {
-    for conf in [None, Some(&b"debuglog=1\n"[..]), Some(b"devdump=1\n")] {
-        for unknown in [true, false] {
-            let run = |go: &dyn Fn(&Lifecycle, &Fake)| {
-                let lc = Lifecycle::new();
-                let f = Fake::new();
-                if unknown {
-                    *f.arxan.borrow_mut() = Err(unsupported());
-                }
-                go(&lc, &f);
-                (f.take(), lc.patched.load(Ordering::Relaxed))
-            };
-            let got = run(&|lc, f| {
-                crate::devdump::activate(conf, || panic!("dump only"), lc, f);
-            });
-            assert_eq!(got, run(&|lc, f| run_patching(lc, f)));
-            assert_eq!(got.1, !unknown);
-        }
-    }
-}
-
 #[test]
 fn a_supported_build_failure_reports_supported_with_its_reason() {
     let lc = Lifecycle::new();
@@ -551,6 +520,25 @@ fn a_second_call_is_refused_before_the_lock() {
             "patch: already installed, refusing to reinstall (reload is not supported)"
         )]
     );
+}
+
+#[test]
+fn a_call_that_waited_for_the_lock_installs_nothing() {
+    let lc = Lifecycle::new();
+    let held = lc.lock.lock().unwrap();
+    let ev = std::thread::scope(|s| {
+        let waiting = s.spawn(|| {
+            let f = Fake::new();
+            run_patching(&lc, &f);
+            f.take()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        lc.patched.store(true, Ordering::Release);
+        drop(held);
+        waiting.join().unwrap()
+    });
+    let refused = log(Level::Warn, MSG_REFUSE_REINSTALL);
+    assert!(ev.iter().all(|e| *e == refused), "{ev:?}");
 }
 
 #[test]
@@ -693,6 +681,61 @@ fn a_start_with_a_protection_not_active_is_recorded_as_degraded() {
         starts,
         [Ev::Start(Start::Unfinished), Ev::Start(Start::Degraded)]
     );
+}
+
+fn last_start(f: &Fake) -> Option<Start> {
+    f.take().into_iter().rev().find_map(|e| match e {
+        Ev::Start(s) => Some(s),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_protective_hook_that_is_not_live_is_recorded_as_degraded() {
+    for works in [true, false] {
+        let f = Fake::new();
+        let mut hooks = every_hook_live();
+        let name = crate::net::auth::dedicated::CONNECT_HOOK_NAME;
+        let hook = hooks.attempted.iter_mut().find(|a| a.name == name);
+        hook.unwrap().works = works;
+        *f.canned_checklist.borrow_mut() =
+            protection_install(&Lifecycle::new(), true, &hooks, &Fake::new());
+        *f.hooks.borrow_mut() = hooks;
+        run_patching(&Lifecycle::new(), &f);
+        let want = if works {
+            Start::Active
+        } else {
+            Start::Degraded
+        };
+        assert_eq!(last_start(&f), Some(want));
+    }
+}
+
+#[test]
+fn a_skipped_image_policy_is_not_a_degraded_start() {
+    let policy = crate::image_load_policy::PATCH_NAME;
+    for (skipped, want) in [(true, Start::Active), (false, Start::Degraded)] {
+        let f = Fake::new();
+        f.policy_skipped.set(skipped);
+        f.patches_failed.borrow_mut().push(policy);
+        f.modes
+            .borrow_mut()
+            .push(("CFG-017", contracts::protect::Mode::Observe));
+        install(&Lifecycle::new(), true, &every_hook_live(), &f);
+        let row = "protect: CFG-017 observe skipped: game or patch folder is not local";
+        assert_eq!(f.checklist().iter().any(|l| l == row), skipped);
+        let n = checklist::NEEDS.len();
+        let end = if skipped {
+            format!("all {} protections active (0 off by conf)", n - 1)
+        } else {
+            format!("1 of {n} NOT ACTIVE; online play unaffected")
+        };
+        assert_eq!(verdict(&f), format!("protect: checklist v1: {end}"));
+        *f.hooks.borrow_mut() = every_hook_live();
+        *f.canned_checklist.borrow_mut() = f.checklist.borrow().clone();
+        run_patching(&Lifecycle::new(), &f);
+        assert_eq!(last_start(&f), Some(want));
+    }
 }
 
 #[test]
@@ -1183,6 +1226,8 @@ fn checklist_is_written_after_the_lifecycle_lock_is_released() {
         seen.iter()
             .any(|(l, held)| l.starts_with("patch: activating") && *held)
     );
+    let start = format!("start {}", Start::Active.code());
+    assert!(seen.contains(&(start, false)), "{seen:?}");
     assert!(
         matches!(f.take().last(), Some(Ev::Log(_, l)) if l.starts_with("protect: checklist v1:"))
     );
@@ -1204,6 +1249,8 @@ fn checklist_reads_all_active_for_a_complete_install() {
     );
     assert!(lines.contains(&String::from("protect: NET-045 enforce active")));
     assert!(lines.contains(&String::from("protect: STEAM-012 enforce active")));
+    let unavailable = crate::net::auth::dedicated::MSG_UNAVAILABLE;
+    assert!(!f.logs().iter().any(|l| l == unavailable));
 }
 
 #[test]

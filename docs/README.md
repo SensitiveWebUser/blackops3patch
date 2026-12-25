@@ -11,7 +11,7 @@ want the [top-level README](../README.md).
 | `dsound.dll` | The loader. Windows loads it from the game folder; it forwards DirectSound to the system DLL and starts the patch |
 | `BlackOps3Patch` | The installer for Windows and Linux, with both DLLs embedded |
 
-The patch supports one game build, the latest. On any other it shows a message and changes nothing.
+Supported game version: September 2026 (exe from Steam build 24784313). On any other the patch shows a message and changes nothing.
 
 Everything except the two DLLs lives in a `blackops3patch` folder beside them: the settings
 (`blackops3patch.conf`, read again every second), the logs and the player's answers about mods.

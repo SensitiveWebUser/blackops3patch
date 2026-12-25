@@ -97,6 +97,19 @@ unsafe extern "system" fn dotnet_thread(_: *mut c_void) -> u32 {
     0
 }
 
+unsafe extern "system" fn raised_fault_thread(_: *mut c_void) -> u32 {
+    let code = super::super::crash::EXCEPTION_ACCESS_VIOLATION;
+    // SAFETY: no arguments are passed.
+    unsafe { RaiseException(code, 0, 0, core::ptr::null()) };
+    0
+}
+
+unsafe extern "system" fn breakpoint_thread(_: *mut c_void) -> u32 {
+    // SAFETY: a breakpoint with nothing to resume it, which is the case under test.
+    unsafe { core::arch::asm!("int3") };
+    0
+}
+
 /// Runs `body` on a bare thread: Rust's own threads catch every exception that reaches their base.
 fn on_bare_thread(body: unsafe extern "system" fn(*mut c_void) -> u32) {
     let (attributes, argument, id) = (core::ptr::null(), core::ptr::null(), core::ptr::null_mut());
@@ -105,6 +118,17 @@ fn on_bare_thread(body: unsafe extern "system" fn(*mut c_void) -> u32) {
     assert!(!thread.is_null(), "CreateThread");
     // SAFETY: the handle was just opened and is never closed.
     unsafe { WaitForSingleObject(thread, INFINITE) };
+}
+
+fn hold_loader_lock() {
+    type Lock = unsafe extern "system" fn(u32, *mut u32, *mut usize) -> i32;
+    let f = proc_address(c"ntdll.dll", c"LdrLockLoaderLock");
+    assert_ne!(f, 0);
+    let mut cookie = 0usize;
+    // SAFETY: the export has this signature; the disposition may be null and `cookie` is valid.
+    let status =
+        unsafe { core::mem::transmute::<usize, Lock>(f)(0, core::ptr::null_mut(), &mut cookie) };
+    assert_eq!(status, 0);
 }
 
 const ENDED_BY_PREVIOUS: u32 = 77;
@@ -120,6 +144,54 @@ fn set_being_debugged() {
     unsafe {
         core::arch::asm!("mov {p}, gs:[0x60]", "mov byte ptr [{p} + 2], 1", p = out(reg) _);
     }
+}
+
+/// Plants code at the addresses of a game that is not there, so its faults are real ones.
+fn recover_planted_faults() {
+    use game_data::addr::{
+        SCRVM_ERROR, ZBARRIER_ATTACH_WEAPON_CRASH, ZBARRIER_ATTACH_WEAPON_CRASH_RESUME,
+    };
+    use windows_sys::Win32::System::Memory::{MEM_RESERVE, VirtualAlloc};
+    const READ_NULL_RCX: [u8; 5] = [0x48, 0x8B, 0x41, 0x00, 0x90];
+    const RETURN_RAX_PLUS_42: [u8; 5] = [0x48, 0x83, 0xC0, 42, 0xC3];
+    const RETURN_SAVED_RBX: [u8; 6] = [0x48, 0x8B, 0x44, 0x24, 0x08, 0xC3];
+    const RBX: u64 = 119;
+    let image = usize::try_from(game_data::addr::RETURN_CHECK_BOUND).unwrap();
+    // SAFETY: reserves fresh address space.
+    let base = unsafe { VirtualAlloc(core::ptr::null(), image, MEM_RESERVE, PAGE_EXECUTE_READ) };
+    assert!(!base.is_null(), "VirtualAlloc");
+    let game = GAME.get_or_init(|| game_data::Game {
+        base: base as usize,
+        build: None,
+    });
+    let plant = |rva, code: &[u8]| {
+        let at = game.addr(rva) as *mut c_void;
+        // SAFETY: commits part of the range reserved above, then fills only that part.
+        unsafe {
+            assert!(!VirtualAlloc(at, code.len(), MEM_COMMIT, PAGE_EXECUTE_READWRITE).is_null());
+            core::ptr::copy_nonoverlapping(code.as_ptr(), at.cast(), code.len());
+        }
+    };
+    let call = |rva| {
+        let got: u64;
+        // SAFETY: planted code that uses only `rax` and the caller's home space.
+        unsafe {
+            core::arch::asm!(
+                "push rbx", "mov ebx, {rbx}", "sub rsp, 40", "xor ecx, ecx", "call r10",
+                "add rsp, 40", "pop rbx",
+                rbx = const RBX, in("r10") game.addr(rva), lateout("rax") got, clobber_abi("system"),
+            );
+        }
+        got
+    };
+    plant(ZBARRIER_ATTACH_WEAPON_CRASH, &READ_NULL_RCX);
+    plant(ZBARRIER_ATTACH_WEAPON_CRASH_RESUME, &RETURN_RAX_PLUS_42);
+    assert_eq!(call(ZBARRIER_ATTACH_WEAPON_CRASH), 42);
+    plant(
+        SCRVM_ERROR,
+        &[&READ_NULL_RCX[..], &RETURN_SAVED_RBX].concat(),
+    );
+    assert_eq!(call(SCRVM_ERROR), RBX);
 }
 
 #[test]
@@ -154,6 +226,7 @@ fn child() {
                 std::thread::sleep(STILL_RUNNING_AFTER);
                 std::process::exit(STILL_RUNNING);
             });
+            std::fs::write(crate::paths::data_dir().join(FAULTING), []).unwrap();
             // SAFETY: a null read, the fault under test; it never resumes.
             unsafe { core::arch::asm!("mov {r}, [{r}]", r = inout(reg) 0u64 => _) };
         }
@@ -167,8 +240,26 @@ fn child() {
             // SAFETY: a null read, the fault under test; it never resumes.
             unsafe { core::arch::asm!("mov {r}, [{r}]", r = inout(reg) 0u64 => _) };
         }
+        "loader-lock-held" => {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(4));
+                // SAFETY: ends this process, without the loader's lock.
+                unsafe { TerminateProcess(GetCurrentProcess(), STILL_RUNNING as u32) };
+            });
+            let (held, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                hold_loader_lock();
+                held.send(()).unwrap();
+                std::thread::sleep(LIMIT);
+            });
+            wait.recv().unwrap();
+            crate::mem::raise_access_violation("throw test")
+        }
+        "recovered-faults" => recover_planted_faults(),
         "uncaught-cxx" => on_bare_thread(cxx_thread),
         "uncaught-dotnet" => on_bare_thread(dotnet_thread),
+        "uncaught-raised-fault" => on_bare_thread(raised_fault_thread),
+        "uncaught-breakpoint" => on_bare_thread(breakpoint_thread),
         other => panic!("unknown case {other}"),
     }
 }
@@ -208,6 +299,7 @@ fn start(case: &str) -> Run {
     Run { child, dir }
 }
 
+const FAULTING: &str = "faulting";
 const STILL_RUNNING: i32 = 78;
 const STILL_RUNNING_AFTER: Duration = Duration::from_secs(12);
 
@@ -247,9 +339,64 @@ fn assert_one_entry(case: &str, log: &str, code: u32) {
 #[test]
 fn a_fatal_fault_behind_a_stuck_fatal_writer_still_freezes_the_process() {
     let mut run = start("fatal-behind-stuck-fatal");
+    let marker = contracts::files::data_dir(&run.dir).join(FAULTING);
+    let begun = Instant::now();
+    while !marker.exists() {
+        assert!(begun.elapsed() < LIMIT, "the child never faulted");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     std::thread::sleep(STILL_RUNNING_AFTER + Duration::from_secs(4));
     let status = run.child.try_wait().unwrap();
     assert!(status.is_none(), "not suspended: {status:?}");
+}
+
+#[test]
+fn every_edit_reaches_its_own_register() {
+    let regs = |c: &CONTEXT| [c.Rax, c.Rcx, c.Rdx, c.Rsi, c.R8, c.Rip, c.Rsp];
+    // SAFETY: CONTEXT is plain data; all-zero is a valid value.
+    let mut ctx: CONTEXT = unsafe { core::mem::zeroed() };
+    let edits = Edits {
+        rax: Some(1),
+        rcx: Some(2),
+        rdx: Some(3),
+        rsi: Some(4),
+        r8: Some(5),
+        rip: Some(6),
+        rsp: Some(7),
+        push: Some(8),
+    };
+    apply(&mut ctx, edits);
+    assert_eq!(regs(&ctx), [1, 2, 3, 4, 5, 6, 7]);
+    apply(&mut ctx, Edits::default());
+    assert_eq!(regs(&ctx), [1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn known_faults_resume_where_the_table_says() {
+    let case = "recovered-faults";
+    assert_eq!(finish(case), (Some(0), String::new()), "{case}");
+}
+
+#[test]
+fn a_cut_module_path_gives_no_name() {
+    let name = |path: &str, room: usize| {
+        let mut wide: Vec<u16> = path.encode_utf16().collect();
+        let n = wide.len();
+        wide.resize(n + room, 0);
+        let mut out = ModuleName {
+            len: 1,
+            ..Default::default()
+        };
+        let whole = whole_path(&wide, n, &mut out);
+        assert_eq!(whole, out.len != 0, "{path}");
+        whole.then(|| String::from_utf8(out.as_bytes().to_vec()).unwrap())
+    };
+    let ascii = format!("C:\\{}\\x.dll", "d".repeat(200));
+    assert_eq!(name(&ascii, 1), Some(ascii.clone()));
+    assert_eq!(name(&ascii, 0), None, "cut by the system");
+    let wide = format!("C:\\{}\\x.dll", "\u{6E38}".repeat(90));
+    assert_eq!(name(&wide, 1), None, "cut by the buffer");
+    assert_eq!(name("", 1), None);
 }
 
 #[test]
@@ -271,6 +418,11 @@ fn an_uncaught_throw_is_logged_and_goes_on_to_the_previous_filter() {
     for (case, code) in [
         ("uncaught-cxx", 0xE06D_7363),
         ("uncaught-dotnet", 0xE043_4352),
+        (
+            "uncaught-raised-fault",
+            super::super::crash::EXCEPTION_ACCESS_VIOLATION,
+        ),
+        ("uncaught-breakpoint", 0x8000_0003),
     ] {
         let (exit, log) = finish(case);
         assert_eq!(exit, Some(ENDED_BY_PREVIOUS as i32), "{case}: {log}");
@@ -300,4 +452,14 @@ fn a_deliberate_fault_is_fatal_even_inside_a_catch_all() {
     let (exit, log) = finish(case);
     assert_eq!(exit, None, "{case}: {log}");
     assert_one_entry(case, &log, super::super::crash::EXCEPTION_ACCESS_VIOLATION);
+}
+
+#[test]
+fn a_fault_while_another_thread_holds_the_loader_lock_is_logged_and_freezes() {
+    let case = "loader-lock-held";
+    let (exit, log) = finish(case);
+    assert_eq!(exit, None, "{case}: {log}");
+    assert_one_entry(case, &log, super::super::crash::EXCEPTION_ACCESS_VIOLATION);
+    assert!(log.contains("\nModule: child.exe+0x"), "{log}");
+    assert!(log.contains("\nLikely culprit: "), "{log}");
 }

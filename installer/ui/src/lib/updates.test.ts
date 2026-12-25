@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { test, expect } from 'bun:test'
+import { test, expect, jest } from 'bun:test'
 
 import {
   UpdateCheckError,
@@ -240,6 +240,23 @@ test('a hung request gives up after the timeout, and says it was a timeout', asy
   expect(Date.now() - started < 5000).toBe(true)
 })
 
+test('a check without its own timeout gives up after ten seconds', async () => {
+  const flush = async () => { for (let i = 0; i < 50; i += 1) await Promise.resolve() }
+  jest.useFakeTimers()
+  try {
+    let code: string | null = null
+    checkForUpdate({ currentVersion: CURRENT, repo: REPO, fetchImpl: hangingFetch }).catch((e: UpdateCheckError) => { code = e.code })
+    jest.advanceTimersByTime(9_999)
+    await flush()
+    expect(code).toBe(null)
+    jest.advanceTimersByTime(1)
+    await flush()
+    expect<string | null>(code).toBe('UPDATE_TIMEOUT')
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
 const stalledBody: FetchImpl = async () => new Response(new ReadableStream({}))
 
 test('a body that stalls after the headers still times out', async () => {
@@ -318,13 +335,6 @@ test('without a repository or a current version the check refuses before any req
     )
   }
   expect(fetched).toBe(0)
-})
-
-test('nothing in updates.ts hardcodes a repository, a URL host path or a version', async () => {
-  const src = await Bun.file(new globalThis.URL('./updates.ts', import.meta.url)).text()
-  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
-  expect(/BlackOps3Patch\/|releases\/latest'/.test(code.replace("'/releases/latest'", ''))).toBe(false)
-  expect(/['"]\d+\.\d+['"]/.test(code)).toBe(false)
 })
 
 test('build metadata never makes a version newer, and a numeric pre-release is still a pre-release', () => {

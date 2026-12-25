@@ -232,7 +232,10 @@ fn code_facts() -> Vec<((&'static str, Rva), Proof)> {
         ),
         (e!(UI_BROWSER_OPEN), Reads(addr::STEAM_FRIENDS_IFACE)),
         (e!(LOBBY_CREATE_AGAIN), Reads(addr::STEAM_MATCHMAKING_IFACE)),
-        (e!(LIVE_STEAM_INIT_SERVER), Reads(addr::STEAM_GS_CONTEXT)),
+        (
+            e!(LIVE_STEAM_INIT_SERVER),
+            PassesInRcx(addr::STEAM_GS_CONTEXT_INIT, addr::STEAM_GS_CONTEXT),
+        ),
         (
             e!(LIVE_STEAM_INIT_SERVER),
             Reads(addr::STEAM_GS_GET_HSTEAMPIPE_IAT),
@@ -373,6 +376,7 @@ const PINNED_ELSEWHERE: &[(&str, &str)] = &[
     ),
     ("MSG_READ_BYTE", LAYOUT),
     ("NAME_2", UI_VALUES),
+    ("NAME_BUFFER", "the_name_buffer_is_a_member_records_name"),
     ("NET_FRAGMENT_ASSEMBLE", CAPS),
     ("P2P_SEND_INSTANT", CAPS),
     ("SCRVM_ERROR", RUNTIME),
@@ -413,29 +417,25 @@ const SERVER_DVARS: &str = "server_dvar_routes_and_the_saved_table_match_the_gam
 const REMOVAL: &str = "a_reliable_disconnect_bit_reaches_the_hooked_removal";
 const HANDLER_TABLES: &str = "lobby_handler_tables_dispatch_the_pinned_types";
 
-const UNPROVABLE: &[(&str, &str)] = &[
-    (
-        "NAME_0",
-        "no instruction names it: the game never touches it, only the patch writes it",
-    ),
-    (
-        "NAME_BUFFER",
-        "no instruction names it: a field inside a lobby member record reached by pointer",
-    ),
-];
+const UNPROVABLE: &[(&str, &str)] = &[(
+    "NAME_0",
+    "no instruction names it: it lies inside a lobby member record, at no known field",
+)];
 
-const TEST_SOURCES: [&str; 5] = [
+const TEST_SOURCES: [&str; 7] = [
     include_str!("asset_stream_pins.rs"),
     include_str!("fastfile_chunk_pins.rs"),
     include_str!("../real_image.rs"),
+    include_str!("layout_pins.rs"),
     include_str!("net_pins.rs"),
     include_str!("runtime_layout.rs"),
+    include_str!("site_pins.rs"),
 ];
 
 const DVAR_HASH_BASIS: u32 = 0x4B9A_CE2F;
 const FNV_PRIME: u32 = 0x0100_0193;
 
-fn dvar_hash(name: &str) -> u32 {
+pub(super) fn dvar_hash(name: &str) -> u32 {
     name.bytes().chain([0]).fold(DVAR_HASH_BASIS, |h, c| {
         (h ^ u32::from(c.to_ascii_lowercase())).wrapping_mul(FNV_PRIME)
     })

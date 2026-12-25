@@ -177,11 +177,12 @@ fn install_state(dir: PathBuf) -> core::InstallState {
     core::install_state(&dir)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[cfg_attr(test, specta::specta)]
-fn launch_game(app: tauri::AppHandle) -> Result<(), core::ErrorCode> {
+fn launch_game(app: tauri::AppHandle, dir: PathBuf) -> Result<(), core::ErrorCode> {
     use tauri_plugin_opener::OpenerExt;
     refuse_elevated()?;
+    core::launch::check_game_version(&dir)?;
     app.opener()
         .open_url(core::steam_run_url(), None::<&str>)
         .map_err(|_| core::ErrorCode::LaunchFailed)

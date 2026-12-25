@@ -20,13 +20,14 @@ function fakeDocument({ execResult = true, throwOnSelect = false } = {}) {
   const doc = {
     copied: null as string | null,
     lastElement: null as FakeTextarea | null,
+    selected: null as FakeTextarea | null,
     createElement() {
       const el: FakeTextarea = {
         value: '',
         style: {},
         attributes: {},
         setAttribute(k, v) { this.attributes[k] = v },
-        select() { if (throwOnSelect) throw new Error('no selection') },
+        select() { if (throwOnSelect) throw new Error('no selection'); doc.selected = el },
         setSelectionRange() {},
         remove() { appended.splice(appended.indexOf(el), 1) },
       }
@@ -35,7 +36,8 @@ function fakeDocument({ execResult = true, throwOnSelect = false } = {}) {
     },
     body: { appendChild(el: FakeTextarea) { appended.push(el) } },
     execCommand(command: string) {
-      if (command === 'copy') doc.copied = doc.lastElement?.value ?? null
+      if (command !== 'copy' || !doc.selected || !appended.includes(doc.selected)) return false
+      doc.copied = doc.selected.value
       return execResult
     },
     get appended() { return appended },

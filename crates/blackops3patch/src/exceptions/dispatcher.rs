@@ -82,6 +82,28 @@ pub fn install(
     }
 }
 
+/// Whether the hook written by `install` is still there.
+#[cfg(any(test, feature = "devdump"))]
+pub fn still_installed(mem: &impl CodeMemory, dispatcher: u64, hook: u64) -> bool {
+    let mut head = [0u8; 8];
+    if !mem.read(dispatcher, &mut head) {
+        return false;
+    }
+    let [a, b, c, d, disp @ ..] = head;
+    match dispatcher_kind([a, b, c, d]) {
+        Some(DispatcherKind::Windows) => {
+            let slot = windows_dispatch_slot(dispatcher, i32::from_le_bytes(disp));
+            read_u64(mem, slot) == Some(hook)
+        }
+        Some(DispatcherKind::Wine) => {
+            let mut now = [0u8; WINE_PATCH_LEN];
+            mem.read(dispatcher.wrapping_add(WINE_PATCH_OFFSET), &mut now)
+                && now == wine_patch_bytes(hook)
+        }
+        None => false,
+    }
+}
+
 fn with_writable<M: CodeMemory, T>(
     mem: &mut M,
     addr: u64,
@@ -247,6 +269,16 @@ mod tests {
         let slot = windows_dispatch_slot(D, disp);
         m.map(slot, &original.to_le_bytes());
         (m, slot)
+    }
+
+    #[test]
+    fn a_hook_that_was_taken_out_again_is_noticed() {
+        let (mut m, slot) = windows_fake(0x40, 0x1111);
+        assert!(!still_installed(&m, D, HOOK));
+        assert!(run(&mut m, D).0 && still_installed(&m, D, HOOK));
+        m.map(slot, &0x1111u64.to_le_bytes());
+        assert!(!still_installed(&m, D, HOOK));
+        assert!(!still_installed(&Fake::default(), D, HOOK));
     }
 
     #[test]

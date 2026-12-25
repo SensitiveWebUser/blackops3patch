@@ -5,7 +5,9 @@ use game_data::addr::{self, Rva};
 use game_data::exceptions::{REDIRECTS, RedirectAction, Reg};
 
 use super::super::redirects::{Verdict, describe_verdict};
-use super::{Image, Insn, LEAF_WINDOW, Loaded, Site, disasm, is_boundary, loaded, skip};
+use super::{
+    Image, Insn, LEAF_WINDOW, Loaded, Site, disasm, is_boundary, loaded, skip, undecodable,
+};
 
 const LEAF_ROWS: &[Rva] = &[addr::CHARACTER_INDEX_CRASH];
 
@@ -13,7 +15,7 @@ fn insn_at(l: &Loaded, img: &Image, rva: u32) -> Option<Insn> {
     disasm(l, img, rva, 16)
         .into_iter()
         .next()
-        .filter(|i| i.rva == rva && !i.text.contains("(bad)"))
+        .filter(|i| i.rva == rva && !undecodable(&i.text))
 }
 
 fn memory_operand(text: &str) -> Option<&str> {
@@ -43,16 +45,21 @@ fn leaf_problem(l: &Loaded, img: &Image, fault: u32, resume: u32) -> Option<Stri
     if img.function_of(fault).is_some() || img.function_of(resume).is_some() {
         return Some(String::from("a leaf row inside a .pdata function"));
     }
-    let span = resume
+    let Some(span) = resume
         .checked_sub(fault)
-        .filter(|s| (1..LEAF_WINDOW).contains(s))?;
+        .filter(|s| (1..LEAF_WINDOW).contains(s))
+    else {
+        return Some(String::from(
+            "the resume is not after the fault within the leaf window",
+        ));
+    };
     let list = disasm(l, img, fault, span.saturating_add(1));
     let Some(end) = list.iter().position(|i| i.rva == resume) else {
         return Some(format!("resume 0x{resume:X} is not an instruction start"));
     };
     let body = list.get(..end)?;
     if let Some(i) = body.iter().find(|i| {
-        i.text.contains("(bad)") || super::matcher::leaves_the_run(i.mnemonic()) || moves_rsp(i)
+        undecodable(&i.text) || super::matcher::leaves_the_run(i.mnemonic()) || moves_rsp(i)
     }) {
         return Some(format!(
             "0x{:X} `{}` lies between fault and resume",
@@ -163,6 +170,10 @@ fn every_redirect_row_resumes_in_its_own_frame_on_its_own_register() {
     );
     assert!(jump_problem(l, &img, leaf, leaf_resume + 1).is_some());
     assert!(jump_problem(l, &img, leaf, r0).is_some());
+    assert!(
+        jump_problem(l, &img, leaf, leaf).is_some(),
+        "a resume at the fault passed"
+    );
     assert!(
         fault_problem(l, &img, leaf_resume).is_some(),
         "a RIP-relative load passed"

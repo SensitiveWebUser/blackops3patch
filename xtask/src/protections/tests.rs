@@ -141,6 +141,41 @@ fn an_entry_needs_a_test() {
 }
 
 #[test]
+fn empty_text_and_missing_or_malformed_anchors_are_refused() {
+    const RUST_ANCHOR: &str = "rust = [\"crates/x/src/guard.rs#guard\"]";
+    let refused = |from: &str, to: &str, message: &str| {
+        let f = Fixture::good().with_net(|t| t.replace(from, to));
+        assert!(has(&f.problems(), message), "{to}: {:?}", f.problems());
+    };
+    refused(RUST_ANCHOR, "rust = []", "needs at least one rust anchor");
+    refused("\"Oversized value dropped\"", "\" \"", "title is empty");
+    refused(
+        "\"an oversized value in a remote message\"",
+        "\" \"",
+        "guards is empty",
+    );
+    for bad in [
+        "x.rs",
+        "../x.rs#f",
+        "/x.rs#f",
+        "x.txt#f",
+        "x.rs#1f",
+        "x.rs#",
+    ] {
+        refused(
+            RUST_ANCHOR,
+            &format!("rust = [\"{bad}\"]"),
+            &format!("rust `{bad}` is not `<path>.rs#<fn>`"),
+        );
+        refused(
+            "crates/x/src/guard.rs#rejects_oversized",
+            bad,
+            &format!("test `{bad}` is not `<path>.rs#<test_fn>`"),
+        );
+    }
+}
+
+#[test]
 fn missing_required_field_and_unknown_field() {
     let f = Fixture::good()
         .with_net(|t| t.replace("guards = \"an oversized value in a remote message\"\n", ""));

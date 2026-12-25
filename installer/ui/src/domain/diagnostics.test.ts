@@ -53,10 +53,22 @@ test('report has a last session line with IDs only, never the reason text', () =
   const r = diagnosticsReport({ info: INFO, state: STATES.full, lastSession })
   expect(r).toContain('last session: v1, 20 counted, 1 not active (STEAM-020), confirmed no')
   expect(r).not.toContain('hkX')
+  expect(r).toContain('last start: degraded\n')
+  for (const [kind, words] of [['no_log', 'no log'], ['no_checklist', 'no checklist']] as const) {
+    expect(diagnosticsReport({ info: INFO, state: STATES.full, lastSession: { session: { kind }, launch_option_confirmed: false } }))
+      .toContain(`last session: ${words}, confirmed no`)
+  }
   expect(diagnosticsReport({ info: INFO, state: STATES.full, lastSession: { ...lastSession, launch_option_confirmed: true } })).toContain('confirmed yes')
   expect(diagnosticsReport({ info: INFO, state: STATES.full, lastSession: { session: { kind: 'unknown_format', version: 0 }, launch_option_confirmed: false } }))
     .toContain('last session: unknown format v0, confirmed no')
   expect(diagnosticsReport({ info: INFO, state: STATES.full })).toContain('last session: unknown')
+  expect(diagnosticsReport({ info: INFO, state: STATES.full })).toContain('last start: no record\n')
+})
+
+test('report names a foreign dsound.dll, and says whether the conf is there', () => {
+  expect(diagnosticsReport({ info: INFO, state: STATES.foreign })).toContain('dsound proxy: another dsound.dll is in place\n')
+  expect(diagnosticsReport({ info: INFO, state: STATES.full })).toContain('conf: present\n')
+  expect(diagnosticsReport({ info: INFO, state: STATES.fullNoConf })).toContain('conf: missing\n')
 })
 
 test('a non-empty dsound log tail is appended under its own heading; an empty one adds nothing', () => {

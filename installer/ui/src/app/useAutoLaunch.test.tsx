@@ -144,6 +144,40 @@ test('a folder that is not fully protected never counts down, and neither does u
   }
 })
 
+test('a last start that was not fully protected never counts down, asks or launches', async () => {
+  const session = { session: { kind: 'no_log' as const }, beta_activity: [], launch_option_confirmed: false }
+  const starts = (['degraded', 'unfinished', 'unsupported_build', 'hooking_failed', 'integrity_failed'] as const)
+    .map((outcome) => ({ ...session, last_start: { outcome, secs: 1 } }))
+  const notActive = {
+    session: { kind: 'checked' as const, counted: 1, off: 0, not_active_count: 1, not_active: [], online_refused: false, rows_missing: false },
+    beta_activity: [], log_modified_secs: 2, launch_option_confirmed: true, last_start: { outcome: 'active' as const, secs: 1 },
+  }
+  for (const lastSession of [...starts, notActive]) {
+    const { host, backend: fake } = await mountApp({
+      state: STATES.full, lastSession, prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
+      overrides: { launch_game: () => null },
+    })
+    expect(host.textContent).not.toContain('Starting the game')
+    await advance(6000)
+    expect(fake.lastConfirmText()).toBe(null)
+    expect(fake.callsOf('launch_game')).toHaveLength(0)
+    unmount(host)
+  }
+})
+
+test('Linux auto-launch waits for the platform check, and a failed check never starts it', async () => {
+  for (const linux_launch_option of [() => new Promise(() => {}), () => { throw 'IO_OTHER' }]) {
+    const { host, backend: fake } = await mountApp({
+      state: STATES.full, info: { ...INFO, os: 'linux' }, prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
+      overrides: { linux_launch_option, launch_game: () => null },
+    })
+    expect(host.textContent).not.toContain('Starting the game')
+    await advance(10_000)
+    expect(fake.callsOf('launch_game')).toHaveLength(0)
+    unmount(host)
+  }
+})
+
 test('Linux auto-launch unlocks only with a confirmed session', async () => {
   const linux = { state: STATES.full, launchOption: 'WINEDLLOVERRIDES="dsound=n,b" %command%', prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true } }
   const session = { session: { kind: 'checked' as const, counted: 1, off: 0, not_active_count: 0, not_active: [], online_refused: false, rows_missing: false } }

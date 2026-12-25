@@ -5,9 +5,10 @@ import { useInterval } from '@mantine/hooks'
 import { msg } from '../i18n'
 import type { Log } from './useActivityLog'
 
-type Options = { enabled: boolean, allowed: boolean, seconds?: number, launch: () => void, log: Log }
+/** `late` once the tool has been used: opening it may start the game, coming back to it may not. */
+type Options = { enabled: boolean, allowed: boolean, late?: boolean, seconds?: number, launch: () => void, log: Log }
 
-export function useAutoLaunch({ enabled, allowed, seconds = 5, launch, log }: Options) {
+export function useAutoLaunch({ enabled, allowed, late = false, seconds = 5, launch, log }: Options) {
   const [remaining, setRemaining] = useState<number | null>(null)
   const left = useRef<number | null>(null)
   const over = useRef(false)
@@ -32,8 +33,8 @@ export function useAutoLaunch({ enabled, allowed, seconds = 5, launch, log }: Op
   const go = enabled === true && allowed === true
   useEffect(() => {
     if (over.current) return
-    if (!go) {
-      if (left.current !== null) end()
+    if (!go || (late && left.current === null)) {
+      if (late || left.current !== null) end()
       return
     }
     if (left.current === null) {
@@ -43,7 +44,7 @@ export function useAutoLaunch({ enabled, allowed, seconds = 5, launch, log }: Op
     setRemaining(left.current)
     timer.start()
     return timer.stop
-  }, [go, seconds])
+  }, [go, late, seconds])
   useEffect(() => { if (remaining === null) timer.stop() }, [remaining])
 
   const cancel = () => {

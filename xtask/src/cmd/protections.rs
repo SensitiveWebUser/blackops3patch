@@ -121,15 +121,16 @@ impl Workspace {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::locate::DEFAULT_DUMP;
+    use crate::locate::default_dump;
 
     #[test]
     fn listed_tests_run_with_the_default_dump() {
         let root = std::env::temp_dir().join(format!("xtask-listed-{}", std::process::id()));
         std::fs::create_dir_all(root.join("a/src")).unwrap();
-        std::fs::create_dir_all(root.join("game")).unwrap();
         std::fs::write(root.join("a/Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
-        std::fs::write(root.join(DEFAULT_DUMP), b"").unwrap();
+        let dump = root.join(default_dump());
+        std::fs::create_dir_all(dump.parent().unwrap()).unwrap();
+        std::fs::write(dump, b"").unwrap();
         std::fs::write(
             root.join("test"),
             "[ -n \"$BO3P_EXE\" ] && echo 'test reads_image ... ok'\n",

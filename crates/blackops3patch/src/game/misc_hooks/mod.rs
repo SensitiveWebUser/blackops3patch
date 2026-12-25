@@ -9,8 +9,8 @@
 
 use core::ffi::{CStr, c_char};
 
-use game_data::Game;
-use game_data::patches::BytePatch;
+use game_data::patches::{Around, BytePatch};
+use game_data::{Game, Memory};
 
 use crate::hooks::Hook;
 use crate::protections::activity::{self, Verdict};
@@ -147,6 +147,7 @@ pub struct PatchWrite {
     pub protect_at: usize,
     pub protect_len: usize,
     pub bytes: &'static [u8],
+    pub around: Around,
 }
 
 pub fn memory_patch_writes<'a>(
@@ -159,7 +160,18 @@ pub fn memory_patch_writes<'a>(
         protect_at: game.addr(p.protect_at),
         protect_len: p.protect_len,
         bytes: p.bytes,
+        around: p.around,
     })
+}
+
+/// Writes a patch only where the code around it is the game's own, then reads it back.
+pub fn apply_patch(w: &PatchWrite, mem: &impl Memory, write: impl FnOnce(&PatchWrite)) -> bool {
+    if !w.around.matches(mem, w.at, w.bytes.len()) {
+        return false;
+    }
+    write(w);
+    let mut now = vec![0u8; w.bytes.len()];
+    mem.read(w.at, &mut now).is_ok() && now == w.bytes
 }
 
 pub fn apply_memory_patches(done: impl FnMut(&'static str, bool)) {

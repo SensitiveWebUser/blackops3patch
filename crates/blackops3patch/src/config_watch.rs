@@ -25,7 +25,6 @@ pub trait WatchEnv {
     fn sleep_ms(&self, ms: u32);
     fn keep_running(&self) -> bool;
     fn arxan_maintain(&self);
-    fn arxan_maintenance_pending(&self) -> bool;
     fn apply(&self, conf: &Conf);
     fn retry_password(&self);
     fn write_seed(&self, value: i32);
@@ -37,10 +36,6 @@ pub trait WatchEnv {
     fn write_crash_log(&self, line: fmt::Arguments<'_>);
     fn recheck_lobby_vmt(&self) -> Option<Recheck>;
     fn reload_mod_answers(&self);
-    #[cfg(feature = "devdump")]
-    fn devdump_requested(&self) -> bool;
-    #[cfg(feature = "devdump")]
-    fn devdump_run(&self) -> Option<bool>;
 }
 
 #[derive(Debug, Default)]
@@ -130,8 +125,6 @@ pub fn run(mut conf: Conf, mut watch: ConfWatch, fs: &impl ConfFs, env: &impl Wa
     }
     let mut recoveries = [0u32; ROWS];
     let mut elsewhere = SeenTables::default();
-    #[cfg(feature = "devdump")]
-    let mut dump = crate::devdump::Once::default();
     loop {
         env.check_log_file();
         env.emit_activity();
@@ -150,17 +143,6 @@ pub fn run(mut conf: Conf, mut watch: ConfWatch, fs: &impl ConfFs, env: &impl Wa
         if let Some(found) = env.recheck_lobby_vmt() {
             report_vmt(found, &mut elsewhere, env);
         }
-        #[cfg(feature = "devdump")]
-        dump.tick(
-            changed,
-            || env.devdump_requested(),
-            || {
-                if env.arxan_maintenance_pending() {
-                    return None;
-                }
-                env.devdump_run()
-            },
-        );
         env.sleep_ms(PERIOD_MS);
     }
 }
@@ -298,9 +280,6 @@ pub mod live {
         fn arxan_maintain(&self) {
             ARXAN.maintain(&crate::arxan::live::LiveImage);
         }
-        fn arxan_maintenance_pending(&self) -> bool {
-            ARXAN.maintenance_pending()
-        }
         fn apply(&self, conf: &Conf) {
             crate::settings::apply(conf, &SETTINGS, &crate::exports::LiveEffects);
         }
@@ -340,20 +319,6 @@ pub mod live {
         }
         fn reload_mod_answers(&self) {
             crate::lua::consent::live::reload();
-        }
-        #[cfg(feature = "devdump")]
-        fn devdump_requested(&self) -> bool {
-            StdConfFs::new(crate::paths::data_dir())
-                .read()
-                .is_some_and(|b| crate::devdump::requested(&b))
-        }
-        #[cfg(feature = "devdump")]
-        fn devdump_run(&self) -> Option<bool> {
-            let game = crate::state::GAME.get()?;
-            crate::devdump::guarded(&crate::state::LIFECYCLE, || {
-                let dir = crate::paths::known_data_dir();
-                crate::devdump::live::dump(game.base, dir)
-            })
         }
     }
 
@@ -440,7 +405,6 @@ mod tests {
         log: &'a RefCell<Vec<Ev>>,
         sleeps: Cell<u32>,
         stop_after_sleeps: u32,
-        pending: Cell<u32>,
         seed: u32,
         notices: RefCell<Vec<usize>>,
         counts: RefCell<VecDeque<[u32; ROWS]>>,
@@ -453,23 +417,14 @@ mod tests {
         vmt_calls: Cell<u32>,
         mod_answer_reloads: Cell<u32>,
         password_retries: Cell<u32>,
-        #[cfg(feature = "devdump")]
-        devdump_wanted: Cell<bool>,
-        #[cfg(feature = "devdump")]
-        devdump_answers: RefCell<VecDeque<Option<bool>>>,
-        #[cfg(feature = "devdump")]
-        devdump_runs: Cell<u32>,
-        #[cfg(feature = "devdump")]
-        devdump_ticks: RefCell<Vec<u32>>,
     }
 
     impl<'a> FakeEnv<'a> {
-        fn new(log: &'a RefCell<Vec<Ev>>, stop_after_sleeps: u32, pending: u32) -> Self {
+        fn new(log: &'a RefCell<Vec<Ev>>, stop_after_sleeps: u32) -> Self {
             Self {
                 log,
                 sleeps: Cell::new(0),
                 stop_after_sleeps,
-                pending: Cell::new(pending),
                 seed: 1,
                 notices: RefCell::new(Vec::new()),
                 counts: RefCell::new(VecDeque::new()),
@@ -482,14 +437,6 @@ mod tests {
                 vmt_calls: Cell::new(0),
                 mod_answer_reloads: Cell::new(0),
                 password_retries: Cell::new(0),
-                #[cfg(feature = "devdump")]
-                devdump_wanted: Cell::new(false),
-                #[cfg(feature = "devdump")]
-                devdump_answers: RefCell::new(VecDeque::new()),
-                #[cfg(feature = "devdump")]
-                devdump_runs: Cell::new(0),
-                #[cfg(feature = "devdump")]
-                devdump_ticks: RefCell::new(Vec::new()),
             }
         }
     }
@@ -512,14 +459,6 @@ mod tests {
         }
         fn arxan_maintain(&self) {
             self.log.borrow_mut().push(Ev::Maintain);
-        }
-        fn arxan_maintenance_pending(&self) -> bool {
-            let p = self.pending.get();
-            if p == 0 {
-                return false;
-            }
-            self.pending.set(p - 1);
-            true
         }
         fn apply(&self, conf: &Conf) {
             let file = String::from_utf8(conf.to_bytes(Eol::Lf)).unwrap();
@@ -568,16 +507,6 @@ mod tests {
             self.mod_answer_reloads
                 .set(self.mod_answer_reloads.get() + 1);
         }
-        #[cfg(feature = "devdump")]
-        fn devdump_requested(&self) -> bool {
-            self.devdump_wanted.get()
-        }
-        #[cfg(feature = "devdump")]
-        fn devdump_run(&self) -> Option<bool> {
-            self.devdump_runs.set(self.devdump_runs.get() + 1);
-            self.devdump_ticks.borrow_mut().push(self.sleeps.get());
-            self.devdump_answers.borrow_mut().pop_front().flatten()
-        }
     }
 
     fn conf_dir(tag: &str) -> PathBuf {
@@ -623,7 +552,7 @@ mod tests {
         setup: impl FnOnce(&FakeEnv<'a>),
     ) -> FakeEnv<'a> {
         let fs = FakeFs::new(&[stat], file, log);
-        let env = FakeEnv::new(log, sleeps, 0);
+        let env = FakeEnv::new(log, sleeps);
         setup(&env);
         let mut watch = ConfWatch::default();
         assert!(watch.det.observe(T1));
@@ -650,7 +579,7 @@ mod tests {
     fn initial_load_writes_crlf_defaults_when_the_file_is_missing_then_applies() {
         let log = RefCell::new(Vec::new());
         let fs = FakeFs::new(&[Stat::Missing, T1], None, &log);
-        let env = FakeEnv::new(&log, 0, 0);
+        let env = FakeEnv::new(&log, 0);
         let mut conf = Conf::default();
         let mut watch = ConfWatch::default();
         load_initial(&mut conf, &mut watch, &fs, &env);
@@ -666,7 +595,7 @@ mod tests {
     fn initial_load_reads_an_existing_file_and_applies() {
         let log = RefCell::new(Vec::new());
         let fs = FakeFs::new(&[T1], Some(b"isfriendsonly=1\n"), &log);
-        let env = FakeEnv::new(&log, 0, 0);
+        let env = FakeEnv::new(&log, 0);
         let mut conf = Conf::default();
         let mut watch = ConfWatch::default();
         load_initial(&mut conf, &mut watch, &fs, &env);
@@ -678,7 +607,7 @@ mod tests {
     fn initial_load_applies_even_when_the_file_cannot_be_opened() {
         let log = RefCell::new(Vec::new());
         let fs = FakeFs::new(&[T1], None, &log);
-        let env = FakeEnv::new(&log, 0, 0);
+        let env = FakeEnv::new(&log, 0);
         load_initial(&mut Conf::default(), &mut ConfWatch::default(), &fs, &env);
         let mut want = vec![Ev::Stat, Ev::Read, Ev::Stat];
         for _ in 1..START_TRIES {
@@ -755,7 +684,7 @@ mod tests {
     ) -> FakeEnv<'a> {
         let fs = FakeFs::new(stats, Some(REAL), log);
         *fs.first_reads.borrow_mut() = first_reads.iter().map(|r| r.map(<[u8]>::to_vec)).collect();
-        let env = FakeEnv::new(log, ticks, 0);
+        let env = FakeEnv::new(log, ticks);
         let mut conf = Conf::default();
         let mut watch = ConfWatch::default();
         load_initial(&mut conf, &mut watch, &fs, &env);
@@ -858,7 +787,7 @@ mod tests {
         let log = RefCell::new(Vec::new());
         let fs = FakeFs::new(&[Stat::Missing, T1], Some(REAL), &log);
         fs.taken.set(true);
-        let env = FakeEnv::new(&log, 3, 0);
+        let env = FakeEnv::new(&log, 3);
         let mut conf = Conf::default();
         let mut watch = ConfWatch::default();
         load_initial(&mut conf, &mut watch, &fs, &env);
@@ -1008,7 +937,7 @@ mod tests {
         let sequence = |file: &[u8]| {
             let log = RefCell::new(Vec::new());
             let fs = FakeFs::new(&[T2], Some(file), &log);
-            let env = FakeEnv::new(&log, 2, 0);
+            let env = FakeEnv::new(&log, 2);
             let mut conf = Conf::default();
             conf.load_into(file);
             let bytes = conf.to_bytes(Eol::CrLf);
@@ -1022,39 +951,5 @@ mod tests {
             sequence(b"playername=A\ndevdump=1\n"),
             sequence(b"playername=A\n")
         );
-    }
-
-    #[cfg(feature = "devdump")]
-    #[test]
-    fn devdump_runs_once_after_activation() {
-        let log = RefCell::new(Vec::new());
-        let env = run_ticks(&log, T1, Some(b""), 6, |env| {
-            env.devdump_wanted.set(true);
-            *env.devdump_answers.borrow_mut() =
-                VecDeque::from([None, None, Some(true), Some(true)]);
-        });
-        assert_eq!(env.devdump_runs.get(), 3);
-    }
-
-    #[cfg(feature = "devdump")]
-    #[test]
-    fn devdump_never_runs_unrequested() {
-        let log = RefCell::new(Vec::new());
-        let env = run_ticks(&log, T1, Some(b""), 3, |env| {
-            *env.devdump_answers.borrow_mut() = VecDeque::from([Some(true); 5]);
-        });
-        assert_eq!(env.devdump_runs.get(), 0, "not requested");
-    }
-
-    #[cfg(feature = "devdump")]
-    #[test]
-    fn devdump_waits_for_arxan_post_ready_reapply() {
-        let log = RefCell::new(Vec::new());
-        let env = run_ticks(&log, T1, Some(b""), 5, |env| {
-            env.pending.set(2);
-            env.devdump_wanted.set(true);
-            *env.devdump_answers.borrow_mut() = VecDeque::from([Some(true)]);
-        });
-        assert_eq!(*env.devdump_ticks.borrow(), [2]);
     }
 }

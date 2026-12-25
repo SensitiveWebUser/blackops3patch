@@ -176,6 +176,9 @@ impl Protect for Live {
     fn mark_peer_auth_unavailable(&self) {
         crate::net::auth::mark_unavailable();
     }
+    fn install_dedicated(&self, hooks: &crate::hooks::Report) -> bool {
+        crate::net::auth::dedicated::install(|n| hooks.is_live(n))
+    }
     fn start_config_watcher(&self) -> bool {
         let started = crate::config_watch::live::start();
         #[cfg(feature = "devdump")]
@@ -198,6 +201,9 @@ impl Protect for Live {
     }
     fn patch_applied(&self, name: &str) -> bool {
         checklist::INSTALL_RESULTS.applied(name)
+    }
+    fn image_policy_skipped(&self) -> bool {
+        checklist::INSTALL_RESULTS.image_policy_skipped()
     }
     fn arxan_active(&self) -> bool {
         ARXAN.active()

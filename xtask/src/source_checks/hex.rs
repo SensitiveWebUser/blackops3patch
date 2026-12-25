@@ -365,10 +365,10 @@ mod tests {
     fn an_rva_in_any_radix_is_found() {
         let src = "let a = 32417120;\nlet b = 0o173525140;\nlet c = 0b1_1110_1110_1010_0101_0110_0000;\n\
                    let d = 5368709120u64;\nlet e = 65535;\nlet f = 65536;\nlet g = 494_256_128;\n\
-                   let h = 494_255_104;\n";
+                   let h = 494_255_104;\nlet i = 0..0x1EEA560;\n";
         assert_eq!(
             hits(src).iter().map(|h| h.0).collect::<Vec<_>>(),
-            [1, 2, 3, 4, 6, 8]
+            [1, 2, 3, 4, 6, 8, 9]
         );
     }
 

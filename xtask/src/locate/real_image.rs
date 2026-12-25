@@ -23,13 +23,16 @@ use game_data::layout::{self, Field, FieldKind, LobbyMsg, MsgT};
 use game_data::patches::MEMORY_PATCHES;
 
 use super::image::{Image, Site};
-use super::{EXE_ENV, EXE_REQUIRED_ENV, OBJDUMP, image_tests_may_skip, objdump_args};
+use super::{
+    EXE_ENV, EXE_REQUIRED_ENV, MAX_INSN_LEN, OBJDUMP, image_tests_may_skip, objdump_args,
+    undecodable,
+};
 
 mod matcher;
 
 use matcher::{
     Expect, Insn, Shows, call_setup, call_target, callee, jmp_target, leaves_the_run, load_width,
-    rip_target, sets, shows, store_width, traced_from, traced_furthest,
+    negative_imm, operands, rip_target, sets, shows, store_width, traced_from, traced_furthest,
 };
 
 struct Loaded {
@@ -92,7 +95,7 @@ fn disasm(l: &Loaded, img: &Image, rva: u32, len: u32) -> Vec<Insn> {
             let rva = u32::try_from(a.checked_sub(base)?).ok()?;
             Some(Insn {
                 rva,
-                text: rest.trim().to_owned(),
+                text: matcher::insn_text(rest),
             })
         })
         .collect()
@@ -143,8 +146,9 @@ fn insn_end(list: &[Insn], i: usize) -> Option<u32> {
 }
 
 fn is_boundary(l: &Loaded, img: &Image, chunk_begin: u32, rva: u32) -> bool {
-    let list = disasm(l, img, chunk_begin, rva - chunk_begin + 1);
-    list.iter().any(|i| i.rva == rva) && !list.iter().any(|i| i.text.contains("(bad)"))
+    let list = disasm(l, img, chunk_begin, rva - chunk_begin + MAX_INSN_LEN);
+    let mut upto = list.iter().take_while(|i| i.rva <= rva);
+    upto.clone().any(|i| i.rva == rva) && !upto.any(|i| undecodable(&i.text))
 }
 
 fn mid_instruction_patch(rva: Rva) -> bool {
@@ -521,39 +525,10 @@ fn return_checked_functions_are_exactly_the_tail_jump_detours() {
 }
 
 #[test]
-fn every_byte_patch_holds_its_bytes_over_the_expected_opcode() {
-    image_or_skip!(img);
-    img.require_supported().expect("not the supported build");
-    for p in MEMORY_PATCHES {
-        let at = p.write_at.0;
-        assert!(
-            at >= p.protect_at.0
-                && at + p.bytes.len() as u32 <= p.protect_at.0 + p.protect_len as u32,
-            "patch at 0x{at:X} writes outside its protected range"
-        );
-        assert_eq!(
-            img.bytes_at(at, p.bytes.len()),
-            Some(p.bytes),
-            "the dump does not hold the patch at 0x{at:X}"
-        );
-        if matches!(p.bytes, [0xB6 | 0xB7]) {
-            assert_eq!(
-                img.bytes_at(at - 1, 1),
-                Some(&[0x0F][..]),
-                "0x{at:X} is not the second byte of a 0F opcode"
-            );
-        }
-    }
-}
-
-#[test]
 fn every_hook_target_is_a_hookable_function_entry() {
     image_or_skip!(l, img);
     img.require_supported().expect("not the supported build");
-    let end = img.image_end();
-    let base = img.image_base();
     let mut bad = Vec::new();
-    let mut detoured = 0usize;
     for e in addr::ALL.iter().filter(|e| e.kind == Kind::Hook) {
         let rva = e.rva.0;
         let chunk = match function_entry(&img, rva) {
@@ -568,27 +543,15 @@ fn every_hook_target_is_a_hookable_function_entry() {
             continue;
         }
         let list = disasm(l, &img, rva, 16);
-        let Some(first) = list.first() else {
+        if list.is_empty() {
             bad.push(format!("{}: nothing decodes", e.name));
             continue;
-        };
-        if first.mnemonic() == "jmp" {
-            let target = first
-                .text
-                .split_whitespace()
-                .nth(1)
-                .and_then(|t| u64::from_str_radix(t.trim_start_matches("0x"), 16).ok());
-            let outside = target.is_some_and(|t| t < base || t >= base + u64::from(end));
-            if outside {
-                detoured += 1;
-                continue;
-            }
         }
         for (i, insn) in list.iter().enumerate() {
             if insn.rva >= rva + 5 {
                 break;
             }
-            if insn.text.contains("(bad)") || leaves_the_run(insn.mnemonic()) {
+            if undecodable(&insn.text) || leaves_the_run(insn.mnemonic()) {
                 bad.push(format!(
                     "{}: `{}` within the first 5 bytes",
                     e.name,
@@ -611,7 +574,6 @@ fn every_hook_target_is_a_hookable_function_entry() {
             ));
         }
     }
-    eprintln!("hook targets already detoured in the dump: {detoured}");
     assert!(
         bad.is_empty(),
         "{} hook targets off:\n{}",
@@ -2022,14 +1984,19 @@ fn hex_after(text: &str, prefix: &str) -> Option<u64> {
     u64::from_str_radix(&v, 16).ok()
 }
 
+fn rebase(insn: &Insn) -> Option<u64> {
+    let (m, _, src) = operands(&insn.text)?;
+    (m == "add").then(|| negative_imm(src))?
+}
+
 fn im_switch(l: &Loaded, img: &Image) -> ImSwitch {
     let base = img.image_base();
     let list = function_insns(l, img, addr::DW_INSTANT_DISPATCH_MESSAGE.0).expect("dispatcher");
     let at = list
         .iter()
-        .position(|i| i.mnemonic() == "add" && i.text.contains(",-0x"))
+        .position(|i| rebase(i).is_some())
         .expect("the type switch's rebase");
-    let first = hex_after(&list[at].text, ",-0x").expect("rebase immediate");
+    let first = rebase(&list[at]).expect("rebase immediate");
     let span = hex_after(&list[at + 1].text, ",0x").expect("the switch's range compare");
     assert_eq!(list[at + 1].mnemonic(), "cmp", "{}", list[at + 1].text);
     assert_eq!(list[at + 2].mnemonic(), "ja", "{}", list[at + 2].text);
@@ -2932,8 +2899,12 @@ mod arxan_counts;
 mod asset_stream_pins;
 mod fastfile_chunk_pins;
 mod identities;
+mod layout_pins;
+mod patch_pins;
 mod redirect_rows;
 mod runtime_layout;
+mod shapes;
+mod site_pins;
 
 #[test]
 fn the_address_check_windows_hold_every_game_address() {

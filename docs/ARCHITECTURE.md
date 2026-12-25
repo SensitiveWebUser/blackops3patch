@@ -12,7 +12,8 @@ game starts -> dsound.dll (loader) -> game window appears -> blackops3patch_acti
 
 - **The loader** forwards every DirectSound call to the system DLL, waits for the game window and calls
   the patch's one export. If the patch cannot be loaded, it tells the player.
-- **The game build** is identified before anything is read or written. An unknown build is refused.
+- **The game build** is identified before anything is read or written. An unknown build is refused, and the
+  player chooses between closing the game (the default) and playing unprotected.
 - **A step that fails before anything is changed** can be tried again. After that, activation never runs
   twice.
 - **Hooks** are all created first, then enabled together. A failed hook is logged and the rest go on.
@@ -66,11 +67,12 @@ The exception hook handles faults in this order:
 | --- | --- |
 | Access violation at a known crash site | Continue at a safe point, and count it |
 | C++ or .NET exception | Leave it to its own handler |
-| Any other access violation, or an exception that cannot continue | Write an entry to `crashes.log`, and end the game if it is fatal |
+| Any other access violation, or an exception that cannot continue | Write an entry to `crashes.log`, and freeze the game if it is fatal |
 | Anything else | Leave it alone |
 
-The crash path does not allocate, lock or open files: `crashes.log` is opened at install. An entry holds
-the exception, module name, offset, a likely culprit and the protections that fired.
+The crash path takes none of the patch's locks and opens no files: `crashes.log` is opened at install. The
+exception is written before the details are gathered. An entry holds the exception, module name, offset, a
+likely culprit and the protections that fired.
 
 ## Threads and locks
 
@@ -91,6 +93,9 @@ behaviour).
 
 - **Commands** accept a game folder, which is checked first, and otherwise only fixed choices. The web
   view cannot widen what the tool does.
+- **The game version** in the chosen folder is read again before every launch and when the window regains
+  focus. An unknown or unreadable one is not started. If Steam would start another copy, the player is
+  asked first.
 - **Files** are replaced through a temporary file and a rename. Links are refused.
 - **Administrator rights** are asked for only when the folder needs them. The elevated copy receives only
   the folder, confirms it with the player and refuses to start programs or open pages.

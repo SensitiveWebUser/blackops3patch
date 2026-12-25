@@ -169,17 +169,27 @@ fn stall(h: &Side, j: &Side, lat: u64, len: u64, gap: u64) {
     let mut net = Net::new(lat);
     net.stalls.push((A, from, to));
     let mut n = 0u32;
+    let mut from_h = Vec::new();
     net.run(&[h, j], T0 + STEP, to + 60_000, |now| {
         if (now - T0).is_multiple_of(gap) && now < to + 50_000 {
             n += 1;
             let _ = say(j, A, &n.to_le_bytes(), now);
             if !(from..to).contains(&now) {
-                let _ = say(h, B, &n.to_le_bytes(), now);
+                assert!(matches!(
+                    say(h, B, &n.to_le_bytes(), now),
+                    Sent::Sent(true) | Sent::Queued
+                ));
+                from_h.push(n.to_le_bytes().to_vec());
             }
         }
     });
     let want: Vec<_> = (1..=n).map(|k| k.to_le_bytes().to_vec()).collect();
     once_each(&ims(h), &want, &format!("lat {lat} stall {len} gap {gap}"));
+    once_each(
+        &ims(j),
+        &from_h,
+        &format!("lat {lat} stalled {len} gap {gap}"),
+    );
     assert!(agreed(h, j));
     for s in [h, j] {
         assert_eq!(s.env.told(Event::LocalLockout), 0);
@@ -265,7 +275,7 @@ fn both_at_once(h: &Side, j: &Side, lat: u64, skew: u64) {
     }
     for s in [h, j] {
         assert_eq!(s.env.told(Event::LocalLockout), 0);
-        assert!(s.env.fires.lock().unwrap().is_empty());
+        no_alarms(s);
     }
 }
 
@@ -346,7 +356,7 @@ fn former_host(me: &Side, x: &Side, wait: u64) {
         }
     };
     net.run(&[me, x], T0 + 1_010, change, ask);
-    me.password(b"secret");
+    me.password_at(b"secret", change);
     let end = change + 2 * MEMBER_GRACE_MS + 5_000;
     net.run(&[me, x], change, end, ask);
     let _ = ims(me);
@@ -391,14 +401,16 @@ fn eighteen_players_with_delay_and_loss() {
                 for k in (0..N).filter(|k| here(i.max(*k)) && *k != i && (i == 0 || *k == 0)) {
                     let n = sent.entry((i, k)).or_default();
                     let r = say(from, id(k), &(*n as u32).to_le_bytes(), now);
-                    if matches!(r, Sent::Sent(true) | Sent::Queued) {
-                        *n += 1;
-                    }
+                    assert!(
+                        matches!(r, Sent::Sent(true) | Sent::Queued),
+                        "{i} to {k}: {r:?}"
+                    );
+                    *n += 1;
                 }
             }
             if talk(t) && due(200) {
                 for k in (0..N).filter(|k| here(i.max(*k)) && *k != i) {
-                    let _ = from.send_dg(id(k), &[0x10; 60], now);
+                    let _ = from.send_dg(id(k), &[i as u8; 60], now);
                 }
             }
         }
@@ -413,7 +425,10 @@ fn eighteen_players_with_delay_and_loss() {
                 assert!(!s.env.story_of(peer).contains(&Event::TimedOut), "{i}");
             }
         }
-        assert!(!a.env.got_dg.lock().unwrap().is_empty());
+        let heard = a.env.got_dg.lock().unwrap();
+        for k in (0..N).filter(|k| *k != i) {
+            assert!(heard.iter().any(|d| d[0] == k as u8), "{k} to {i}");
+        }
         let got = a.env.got_im.lock().unwrap();
         for k in (0..N).filter(|k| sent.contains_key(&(*k, i))) {
             let from: Vec<_> = got.iter().filter(|g| g.0 == id(k)).map(|g| &g.2).collect();

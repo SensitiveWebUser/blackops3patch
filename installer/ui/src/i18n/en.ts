@@ -28,8 +28,7 @@ export default {
   'action.repair': 'Repair',
   'action.play': 'Play',
 
-  'basic.installedIn': 'Installed in {folder}',
-  'basic.installedInSupported': 'Installed in {folder} · game build supported',
+  'basic.installedInSupported': 'Installed in {folder} · game version supported',
   'basic.startOnOpen': 'Start on open',
   'basic.startOnOpenInfo': 'Launches the game when this tool opens, after a short countdown you can cancel.',
 
@@ -82,6 +81,7 @@ export default {
   'settings.notGameFolder': 'This folder has no BlackOps3.exe. Choose the game folder.',
   'settings.loading': 'Reading this folder\'s settings…',
   'settings.unread': 'Your settings file could not be read. It is left as it is, and the settings are locked.',
+  'settings.updating': 'Settings are locked while Steam updates the game.',
   'settings.uninstalling': 'Settings are locked while the uninstall runs.',
   'field.counter': '{used}/{max}',
 
@@ -190,11 +190,13 @@ export default {
   'state.detailNotActive': { one: '{count} protection was not active last session.', other: '{count} protections were not active last session.' },
   'state.partial': 'Half installed: {present} is here but {missing} is not, so the patch will not load. Repair to fix it.',
 
-  'build.unsupportedBadge': 'This game build is not supported yet.',
-  'build.unsupportedTitle': 'BlackOps3Patch does not support this game build yet; the patch will not apply.',
-  'build.unsupportedBody': 'Game updated? Protection is off until a new release supports it.',
+  'build.unsupportedBadge': 'BlackOps3Patch does not know this game version yet.',
+  'build.unsupportedTitle': 'The game has probably been updated',
+  'build.unsupportedBody': 'You can still start the game from Steam, but you are not protected, so avoid playing online. Check for a new version of BlackOps3Patch.',
+  'build.unreadable': 'The game file could not be read just now.',
+  'build.unreadableTip': 'Steam may be updating the game. Wait for it to finish, then choose Play again.',
   'build.reportDetails': 'Report details',
-  'build.supported': 'This game build is supported.',
+  'build.supported': 'This game version is supported.',
 
   'install.exportsVerified': { one: 'Installed. {count} export verified.', other: 'Installed. {count} exports verified.' },
   'install.displacedDsound': 'There was already a dsound.dll here that was not ours, so it was renamed to {backup} rather than overwritten. Uninstalling puts it back, unless the file is damaged.',
@@ -330,6 +332,8 @@ export default {
   'error.READ_ONLY_FILESYSTEM': 'That folder is on a read-only drive.',
   'error.INVALID_HASH': 'That entry is not a valid SHA-256.',
   'error.LAUNCH_FAILED': 'Steam could not be started. Is it installed?',
+  'error.GAME_VERSION_UNSUPPORTED': 'The game has probably been updated, and BlackOps3Patch does not know this version yet. Check for a new version of BlackOps3Patch.',
+  'error.GAME_VERSION_UNREADABLE': 'The game file could not be read. Steam may be updating it. Wait for it to finish, then try again.',
   'error.PREFS_DIR_UNAVAILABLE': "There is no folder to keep this tool's preferences in.",
   'error.NOT_A_GAME_DIR': 'That folder has no BlackOps3.exe, so nothing was changed. Choose the game folder.',
   'error.LINKED_FILE': 'blackops3patch.dll, dsound.dll, the blackops3patch folder or a file in it is a link, so nothing was changed. Replace the link with a plain copy, or delete it.',

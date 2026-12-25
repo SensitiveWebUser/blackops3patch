@@ -330,6 +330,8 @@ fn locked_switch_ignores_set() {
     );
     assert_eq!(sw.mode(), Mode::Enforce);
     assert_eq!(sw.set(Mode::Enforce), SetOutcome::Unchanged);
+    sw.mode.store(Mode::Off as u8, Relaxed);
+    assert_eq!(sw.mode(), Mode::Enforce);
 
     let free = Switch::new("NET-003", Stage::Beta, Mode::Observe, Lock::Free);
     assert_eq!(free.set(Mode::Observe), SetOutcome::Unchanged);

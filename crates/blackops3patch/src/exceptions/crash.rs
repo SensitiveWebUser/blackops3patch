@@ -89,7 +89,7 @@ const STATUS_FLOAT_UNDERFLOW: u32 = 0xC000_0093;
 const STATUS_INTEGER_DIVIDE_BY_ZERO: u32 = 0xC000_0094;
 const STATUS_INTEGER_OVERFLOW: u32 = 0xC000_0095;
 const STATUS_PRIVILEGED_INSTRUCTION: u32 = 0xC000_0096;
-const STATUS_STACK_OVERFLOW: u32 = 0xC000_00FD;
+pub const STATUS_STACK_OVERFLOW: u32 = 0xC000_00FD;
 const STATUS_HEAP_CORRUPTION: u32 = 0xC000_0374;
 const STATUS_STACK_BUFFER_OVERRUN: u32 = 0xC000_0409;
 const STATUS_BREAKPOINT: u32 = 0x8000_0003;
@@ -456,21 +456,21 @@ fn render_fired_line(l: &mut Line<FIRED_LINE_MAX>, out: &mut impl LineOut, fired
     l.crlf().emit(out);
 }
 
-pub fn render_crash_entry(
-    out: &mut impl LineOut,
-    h: &CrashHeader,
-    e: &CrashEntry,
-    stack: &impl StackReader,
-) {
+/// The start of an entry. Written before the details are gathered, so a crash that breaks the
+/// gathering still leaves a trace.
+pub fn render_crash_start(out: &mut impl LineOut, h: &CrashHeader, code: u32) {
     render_header(out, h);
-    let mut l = Line::<FIRED_LINE_MAX>::new();
-    l.push(fmt::EXCEPTION.as_bytes()).code(e.code);
-    let name = exception_name(e.code);
+    let mut l = Line::<80>::new();
+    l.push(fmt::EXCEPTION.as_bytes()).code(code);
+    let name = exception_name(code);
     if !name.is_empty() {
         l.push(b" ").push(name.as_bytes());
     }
     l.crlf().emit(out);
+}
 
+pub fn render_crash_details(out: &mut impl LineOut, e: &CrashEntry, stack: &impl StackReader) {
+    let mut l = Line::<FIRED_LINE_MAX>::new();
     l.push(fmt::MODULE.as_bytes());
     let file = basename(e.module.as_bytes());
     if e.module_base != 0 && !file.is_empty() {
@@ -498,6 +498,17 @@ pub fn render_crash_entry(
     #[cfg(not(feature = "devdump"))]
     let _ = stack;
     out.write(b"\r\n");
+}
+
+#[cfg(feature = "devdump")]
+pub fn render_hook_reached(out: &mut impl LineOut, address: u64, thread: u32) {
+    let mut l = Line::<80>::new();
+    l.push(b"devdump: exception hook reached, fault at ")
+        .x(address)
+        .push(b", thread ")
+        .dec(u64::from(thread), 1)
+        .crlf()
+        .emit(out);
 }
 
 #[cfg(feature = "devdump")]
@@ -821,7 +832,8 @@ mod tests {
 
     fn render(e: &CrashEntry, stack: &Stack) -> String {
         let mut out = Out::default();
-        render_crash_entry(&mut out, &header(0x6916_7100), e, stack);
+        render_crash_start(&mut out, &header(0x6916_7100), e.code);
+        render_crash_details(&mut out, e, stack);
         out.text()
     }
 

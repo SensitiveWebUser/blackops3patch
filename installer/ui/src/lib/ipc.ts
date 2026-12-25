@@ -26,7 +26,7 @@ export type Code = CodeOf<ErrorCode> | UpdateErrorCode | 'SAVE_UNFINISHED' | 'UN
 const KNOWN_CODES = {
   GAME_IS_RUNNING: 1, NEEDS_ELEVATION: 1, ACCESS_DENIED: 1, EMBEDDED_PAYLOAD_MISSING: 1, EMBEDDED_PAYLOAD_INVALID: 1,
   PAYLOAD_UNREADABLE: 1, NOT_FOUND: 1, ALREADY_EXISTS: 1, DISK_FULL: 1, READ_ONLY_FILESYSTEM: 1, INVALID_HASH: 1,
-  LAUNCH_FAILED: 1, PREFS_DIR_UNAVAILABLE: 1, NOT_A_GAME_DIR: 1, LINKED_GAME_DIR: 1, LINKED_FILE: 1,
+  LAUNCH_FAILED: 1, GAME_VERSION_UNSUPPORTED: 1, GAME_VERSION_UNREADABLE: 1, PREFS_DIR_UNAVAILABLE: 1, NOT_A_GAME_DIR: 1, LINKED_GAME_DIR: 1, LINKED_FILE: 1,
   RELEASE_NOT_CONFIGURED: 1, BAD_TAG: 1, OPEN_FAILED: 1, NOT_A_LOG: 1, LOG_MISSING: 1, RUNS_ELEVATED: 1, IO_OTHER: 1,
   UPDATE_TIMEOUT: 1, UPDATE_NETWORK: 1, UPDATE_HTTP: 1, UPDATE_RATE_LIMITED: 1, UPDATE_MALFORMED: 1,
   UPDATE_NOT_CONFIGURED: 1,
@@ -86,10 +86,12 @@ export const confirmUser = (text: string, { title, okLabel, cancelLabel }: Confi
 const windowApi = seam({
   setTitle: async (title: string) => getCurrentWindow().setTitle(title),
   onClose: async (before: () => Promise<void>) => getCurrentWindow().onCloseRequested(before),
+  onFocus: async (changed: (focused: boolean) => unknown) => getCurrentWindow().onFocusChanged(({ payload }) => { changed(payload) }),
 })
 export const setWindowApi = windowApi.set
 
 export const setWindowTitle = (title: string) => windowApi.get().setTitle(title)
+export const onWindowFocus = (changed: (focused: boolean) => unknown) => windowApi.get().onFocus(changed)
 export const exitApp = (code = 0) => exit(code)
 
 const CLOSE_WAIT_MS = 3500

@@ -20,6 +20,11 @@ pub const DEVDUMP_MARKER: &[u8] = b"BO3P-DEVDUMP";
 pub const HANG_MARKER: &[u8] = b"BO3P-HANGDUMP";
 pub const DEVDUMP_FILE: &str = "BlackOps3.devdump.bin";
 
+/// The folder a developer dump of a game version is kept in, named by its TimeDateStamp.
+pub fn dump_folder(time_date_stamp: u32) -> String {
+    format!("dump-{time_date_stamp:08X}")
+}
+
 pub fn data_dir(game_dir: &Path) -> PathBuf {
     game_dir.join(DATA_DIR)
 }

@@ -7,6 +7,7 @@ import en from '../i18n/en'
 import { useDom } from './dom'
 import { PREFS, STATES, ANSWERED } from './fixtures'
 import { MOCK_MARKER, installMock, previewOptionsFromSearch } from './mockPreview'
+import { noPreviewBackend } from '../../vite.config'
 
 useDom()
 afterEach(() => clearMocks())
@@ -91,4 +92,17 @@ test('errors=1 makes a write fail with a code errorText knows', async () => {
   expect(ipc.errorText(err)).toBe(en['error.ACCESS_DENIED'])
 })
 
-test('the marker is a plain string', () => { expect(MOCK_MARKER).toBe('BO3P_MOCK_PREVIEW') })
+test('gameupdate changes the game under an open tool, noticed at Play', async () => {
+  installMock('?gameupdate=unsupported')
+  expect(await ipc.installState('/game')).toEqual(STATES.full)
+  expect(await ipc.launchGame('/game').then(() => null, (e) => e)).toBe('GAME_VERSION_UNSUPPORTED')
+  expect(await ipc.installState('/game')).toEqual(STATES.unsupported)
+})
+
+test('a release build that contains the preview backend fails, a preview build does not', () => {
+  const bundle = (code: string) => ({ 'index.js': { type: 'chunk' as const, code }, 'index.css': { type: 'asset' as const } })
+  expect(() => noPreviewBackend.generateBundle({}, bundle(`x("${MOCK_MARKER}")`))).toThrow('index.js contains the preview backend')
+  expect(() => noPreviewBackend.generateBundle({}, bundle('x()'))).not.toThrow()
+  expect(noPreviewBackend.apply({}, { command: 'build', mode: 'production' })).toBe(true)
+  expect(noPreviewBackend.apply({}, { command: 'build', mode: 'mock' })).toBe(false)
+})

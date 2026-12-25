@@ -372,7 +372,7 @@ fn sim_rekey() {
     let ab = net.p(b).adr;
     let mut sent = Vec::new();
     for i in 0..60u8 {
-        let p = game_dg(64, i);
+        let p = game_dg(64, i * 2);
         assert_eq!(net.send_dg(a, &ab, &p), 1);
         sent.push(p);
         net.frame();

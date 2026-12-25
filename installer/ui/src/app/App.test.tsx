@@ -316,7 +316,7 @@ test('Generate fills the password and saves it at once', async () => {
   await openOnline(host)
   await user.click(within(host).getByRole('button', { name: t('action.generate') }))
   const value = within(host).getByLabelText<HTMLInputElement>(t('online.password')).value
-  expect(value.length).toBeGreaterThan(0)
+  expect(value).toHaveLength(32)
   await settle()
   expect(fake.saves.at(-1)?.cfg.networkpassword).toBe(value)
 })
@@ -466,6 +466,20 @@ test('an edit still waiting when Uninstall runs is dropped, so it cannot write t
   expect(fake.callsOf('uninstall')).toEqual([{ dir: '/game' }])
   await advance(750)
   expect(fake.callsOf('save_config')).toEqual([])
+})
+
+test('Uninstall waits for a save already on its way', async () => {
+  let finish: (v: null) => void = () => {}
+  const { host, backend: fake } = await mountApp({ state: STATES.full, confirms: [true], overrides: {
+    save_config: () => new Promise((resolve) => { finish = resolve }), uninstall: () => ({}) } })
+  await openTab(user, host, 'advanced')
+  await user.click(field(host, t('settings.debugLog')))
+  expect(fake.callsOf('save_config')).toHaveLength(1)
+  await user.click(within(host).getByRole('button', { name: t('install.uninstall') }))
+  expect(fake.lastConfirmText()).toBe(t('uninstall.confirmBody', { folder: '/game' }))
+  expect(fake.callsOf('uninstall')).toEqual([])
+  finish(null); await settle()
+  expect(fake.callsOf('uninstall')).toEqual([{ dir: '/game' }])
 })
 
 test('an edit waiting when the uninstall confirm is declined is still saved', async () => {
