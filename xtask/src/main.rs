@@ -20,7 +20,7 @@ mod verify;
 mod zip;
 
 use cli::Command;
-use locate::{DEFAULT_DUMP, EXE_ENV};
+use locate::{EXE_ENV, default_dump};
 use verify::Artifact;
 
 const USAGE: &str = "\
@@ -56,7 +56,8 @@ commands:
                      --run also runs every listed test. BO3P_PROTECTIONS_ADVISORY=1 turns
                      failures into warnings (not with --run)
   locate <addr-name | --string <text> | --pattern <hex, ?? wildcards>>
-                     address discovery on the local exe ($BO3P_EXE, default game/BlackOps3.exe):
+                     address discovery on the local exe ($BO3P_EXE, default
+                     game/dump-<stamp>/BlackOps3.exe, the supported version):
                      an addr.rs name's live RVA and .pdata function, a string's RIP-relative
                      xrefs, or a byte pattern's matches in code. Prints only; writes nothing
   disasm <rva | addr-name> [len]
@@ -139,7 +140,7 @@ impl Workspace {
         std::env::var_os(EXE_ENV)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| Some(self.root.join(DEFAULT_DUMP)).filter(|p| p.is_file()))
+            .or_else(|| Some(self.root.join(default_dump())).filter(|p| p.is_file()))
     }
 
     fn cargo_test_cmd(&self, args: &[String]) -> Process {

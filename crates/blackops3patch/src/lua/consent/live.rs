@@ -204,7 +204,6 @@ pub(crate) mod sys {
     );
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IDNO, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
-        MessageBoxW,
     };
 
     pub fn ansi_to_string(bytes: &[u8]) -> Option<String> {
@@ -289,22 +288,8 @@ pub(crate) mod sys {
 
     const FLAGS: u32 = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND;
 
-    pub(crate) fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(core::iter::once(0)).collect()
-    }
-
     pub fn yes_no(text: &str) -> Option<Answer> {
-        let text = wide(text);
-        let caption = wide(crate::report::CAPTION);
-        // SAFETY: both buffers are NUL-terminated UTF-16 and outlive the call.
-        let r = unsafe {
-            MessageBoxW(
-                core::ptr::null_mut(),
-                text.as_ptr(),
-                caption.as_ptr(),
-                FLAGS,
-            )
-        };
+        let r = crate::front::message_box(text, crate::report::CAPTION, FLAGS);
         match r {
             IDYES => Some(Answer::Allow),
             IDNO => Some(Answer::Deny),

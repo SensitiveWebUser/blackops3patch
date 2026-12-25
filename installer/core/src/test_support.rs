@@ -59,6 +59,21 @@ pub fn stub_game_dir(tag: &str) -> TempDir {
     dir
 }
 
+pub fn pe64(ts: u32, size: u32, ep: u32) -> Vec<u8> {
+    let mut v = vec![0u8; 0x200];
+    v[0..2].copy_from_slice(b"MZ");
+    v[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    v[0x80..0x84].copy_from_slice(b"PE\0\0");
+    let coff = 0x84;
+    v[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes());
+    v[coff + 4..coff + 8].copy_from_slice(&ts.to_le_bytes());
+    let opt = coff + 20;
+    v[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+    v[opt + 16..opt + 20].copy_from_slice(&ep.to_le_bytes());
+    v[opt + 56..opt + 60].copy_from_slice(&size.to_le_bytes());
+    v
+}
+
 pub fn data_path(game: &Path, name: &str) -> PathBuf {
     std::fs::create_dir_all(contracts::files::data_dir(game)).unwrap();
     contracts::files::data_file(game, name)

@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { test, expect } from 'bun:test'
+import { act, useState } from 'react'
 import en from '../../i18n/en'
 import { t } from '../../i18n'
 import { within } from '../../testing/render'
 import { useDom, expectAbsent, expectSame } from '../../testing/dom'
-import { STATES, INFO } from '../../testing/fixtures'
+import { CFG, STATES, INFO } from '../../testing/fixtures'
+import { fakeBackend } from '../../testing/fakeBackend'
 import { setClipboardWriter } from '../../lib/clipboard'
 import * as ipc from '../../lib/ipc'
+import DebuggingPanel from './DebuggingPanel'
 
-const { mountApp, settle, advance, user } = useDom({ fakeTimers: true })
+const { mount, mountApp, settle, advance, user } = useDom({ fakeTimers: true })
 
 const panelNamed = (host: HTMLElement, title: string) => within(host).getByRole('region', { name: title })
 const debugging = (host: HTMLElement) => panelNamed(host, en['advanced.debugging'])
@@ -152,6 +155,33 @@ test('no crashes is a sentence; a failed read or no game folder leaves the row o
   await settle()
   expect(none.backend.callsOf('crash_log')).toEqual([])
   expectAbsent(within(debugging(none.host)).queryByRole('group', { name: en['diag.crashes'] }))
+})
+
+test('a folder change drops the shown log and crashes, and late answers for the old folder', async () => {
+  const report = (code: string) => ({ more: false, entries: [{ time_secs: null, version: null, code, exception: null, module: null, culprit: null, script: null, script_message: null, panic: null, fired: null }] })
+  const held: Record<string, (value: unknown) => void> = {}
+  const fake = fakeBackend()
+  const hold = (cmd: string) => fake.on(cmd, ({ dir }: { dir: string }) => new Promise((r) => { held[`${cmd} ${dir}`] = r }))
+  let setDir: (dir: string) => void = () => {}
+  function Host() {
+    const [dir, set] = useState('/a'); setDir = set
+    return <DebuggingPanel info={INFO} dir={dir} state={STATES.full} cfg={CFG} edit={() => {}} />
+  }
+  hold('crash_log')
+  const host = mount(<Host />); await settle()
+  await user.click(within(host).getByRole('button', { name: 'Show trace.log' })); await settle()
+  within(host).getByRole('group', { name: 'trace.log' })
+  hold('read_log_tail')
+  await user.click(within(host).getByRole('button', { name: 'Show crashes.log' }))
+  await act(async () => setDir('/b')); await settle()
+  expectAbsent(host.querySelector('pre.diag-tail'))
+  await act(async () => { held['read_log_tail /a']!('old folder\n'); held['crash_log /a']!(report('AAAAAAAA')) }); await settle()
+  expectAbsent(host.querySelector('pre.diag-tail'))
+  expectAbsent(within(host).queryByRole('group', { name: en['diag.crashes'] }))
+  await act(async () => held['crash_log /b']!(report('BBBBBBBB'))); await settle()
+  expect(within(host).getByRole('group', { name: en['diag.crashes'] }).textContent).toContain('Crash BBBBBBBB')
+  await act(async () => setDir('/c')); await settle()
+  expectAbsent(within(host).queryByRole('group', { name: en['diag.crashes'] }))
 })
 
 type Opts = Parameters<typeof mountApp>[0]

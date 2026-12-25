@@ -51,6 +51,8 @@ impl Workspace {
         step("layout literals", self.layout_problems());
         step("decimal comparisons", self.compare_problems());
         step("unsafe placement", self.unsafe_problems());
+        step("risky calls", self.risky_call_problems());
+        step("game versions in the docs", self.version_doc_problems());
         step("activity records", self.activity_record_problems());
         step(
             "comment rule",
@@ -177,6 +179,15 @@ impl Workspace {
         self.runtime_sources("crates/blackops3patch/src")
     }
 
+    fn named_sources(&self, dirs: &[&str]) -> Result<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        for dir in dirs {
+            let files = self.runtime_sources(dir)?.into_iter();
+            out.extend(files.map(|(file, text)| (self.rel(&file), text)));
+        }
+        Ok(out)
+    }
+
     fn runtime_sources(&self, dir: &str) -> Result<Vec<(std::path::PathBuf, String)>> {
         let files = rust_files(&self.root.join(dir))?;
         let mut texts = Vec::with_capacity(files.len());
@@ -235,12 +246,7 @@ impl Workspace {
     }
 
     fn layout_problems(&self) -> Result<Vec<String>> {
-        let mut files = Vec::new();
-        for dir in LAYOUT_SCOPE {
-            for (file, text) in self.runtime_sources(dir)? {
-                files.push((self.rel(&file), text));
-            }
-        }
+        let files = self.named_sources(&LAYOUT_SCOPE)?;
         Ok(source_checks::layout_problems(
             &files,
             ALLOWLIST,
@@ -249,12 +255,7 @@ impl Workspace {
     }
 
     fn compare_problems(&self) -> Result<Vec<String>> {
-        let mut files = Vec::new();
-        for dir in LAYOUT_SCOPE {
-            for (file, text) in self.runtime_sources(dir)? {
-                files.push((self.rel(&file), text));
-            }
-        }
+        let files = self.named_sources(&LAYOUT_SCOPE)?;
         Ok(source_checks::compare_problems(
             &files,
             &["crates/netauth/"],
@@ -265,17 +266,35 @@ impl Workspace {
 
     fn unsafe_problems(&self) -> Result<Vec<String>> {
         let allow = source_checks::parse_path_list(&self.read_text(UNSAFE_ALLOWLIST)?);
-        let files: Vec<(String, String)> = self
-            .dll_runtime_sources()?
-            .into_iter()
-            .map(|(file, text)| (self.rel(&file), text))
-            .collect();
+        let files = self.named_sources(&["crates/blackops3patch/src"])?;
         Ok(source_checks::unsafe_problems(
             &files,
             "crates/blackops3patch/src/",
             UNSAFE_ALLOWLIST,
             &allow,
         ))
+    }
+
+    fn risky_call_problems(&self) -> Result<Vec<String>> {
+        let allow = source_checks::parse_path_list(&self.read_text(RISKY_CALLS)?);
+        let files = self.named_sources(&RISKY_SCOPE)?;
+        Ok(source_checks::risky_call_problems(
+            &files,
+            RISKY_CALLS,
+            &allow,
+        ))
+    }
+
+    fn version_doc_problems(&self) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for name in source_checks::VERSION_DOCS {
+            out.extend(source_checks::version_doc_problems(
+                name,
+                &self.read_text(name)?,
+                &contracts::game_build::FINGERPRINTS,
+            ));
+        }
+        Ok(out)
     }
 
     fn activity_record_problems(&self) -> Result<Vec<String>> {
@@ -328,6 +347,7 @@ impl Workspace {
 }
 
 const ALLOWLIST: &str = "xtask/literal-allowlist.txt";
+const RISKY_CALLS: &str = "xtask/risky-calls.txt";
 const UNSAFE_ALLOWLIST: &str = "xtask/unsafe-allowlist.txt";
 
 const LAYOUT_SCOPE: [&str; 4] = [
@@ -346,6 +366,17 @@ const ADDRESS_SCOPE: [&str; 8] = [
     "crates/logging/src",
     "crates/pe/src",
     "installer/core/src",
+];
+
+const RISKY_SCOPE: [&str; 8] = [
+    "crates/blackops3patch/src",
+    "crates/contracts/src",
+    "crates/dsound-proxy/src",
+    "crates/game-data/src",
+    "crates/logging/src",
+    "crates/netauth/src",
+    "crates/netauth-engine/src",
+    "crates/pe/src",
 ];
 
 const TEST_SUPPORT_FILES: [&str; 2] = [

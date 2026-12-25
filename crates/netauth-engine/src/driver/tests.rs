@@ -206,6 +206,61 @@ fn responder_index_avoids_a_pending_initiator_index() {
     assert_eq!(r.d.pending(), (1, 1));
 }
 
+#[test]
+fn responder_index_avoids_a_pending_responder_index() {
+    let mut r = Rig::new();
+    let first = Script::new([idx(11), scalar(1)]);
+    assert_eq!(r.on_init(B, 5, &first), Ok(()));
+    assert_eq!(r.respond_job().0, 11);
+    let second = Script::new([idx(11), idx(12), scalar(3)]);
+    assert_eq!(r.on_init(C, 5, &second), Ok(()));
+    assert_eq!(r.respond_job(), (12, [3; 32]));
+    assert_eq!(second.left(), 0);
+    assert_eq!(r.d.pending(), (0, 2));
+}
+
+#[test]
+fn a_late_initiator_result_is_not_taken_by_the_slots_next_user() {
+    let mut r = Rig::new();
+    let rng = Script::new([idx(7), scalar(1)]);
+    assert_eq!(r.ensure(B, &rng), Ensure::Started);
+    let done = crate::worker::run(r.rings.initiator.try_pop().unwrap());
+    let JobResult::InitStarted {
+        slot,
+        slot_gen,
+        start,
+        init,
+    } = done
+    else {
+        panic!("not a start result")
+    };
+    let again = crate::worker::run(Job::InitStart {
+        slot,
+        slot_gen: slot_gen.wrapping_add(1),
+        local: A,
+        peer: B,
+        idx_i: 7,
+        prs: r.prs.current().unwrap(),
+        y: Zeroizing::new([1; 32]),
+    });
+    r.d.on_done(again, T0);
+    assert_eq!(r.d.pending(), (1, 0));
+    assert!(!r.d.has_due());
+    assert!(r.d.take_outbox(T0).sends().next().is_none());
+    r.d.on_done(
+        JobResult::InitStarted {
+            slot,
+            slot_gen,
+            start,
+            init,
+        },
+        T0,
+    );
+    assert!(r.d.has_due());
+    let out = r.d.take_outbox(T0);
+    assert_eq!(out.sends().map(|s| s.peer).collect::<Vec<_>>(), [B]);
+}
+
 fn respond_slot(r: &Rig) -> (u8, u32) {
     match r.rings.responder.try_pop() {
         Some(Job::Respond { slot, slot_gen, .. }) => (slot, slot_gen),
@@ -362,6 +417,13 @@ fn full_buffers_count_what_they_turn_away() {
         }
     );
     assert_eq!(d.take_lost(), Lost::default());
+
+    let mut d = Driver::new();
+    for _ in 0..STORY_MAX + 4 {
+        d.tell(B, Event::Established);
+    }
+    assert_eq!(d.take_story().1, 4);
+    assert_eq!(d.take_story().1, 0);
 }
 
 #[test]

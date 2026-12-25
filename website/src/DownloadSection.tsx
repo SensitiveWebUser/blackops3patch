@@ -6,7 +6,7 @@ import setupLight from './images/setup-light.webp'
 import setupDark from './images/setup-dark.webp'
 import CopyCommand from './CopyCommand'
 import Themed from './Themed'
-import { LINUX_FILE, RELEASES, SUMS_FILE, WINDOWS_FILE } from './links'
+import { GAME_VERSION, LINUX_FILE, RELEASES, SUMS_FILE, WINDOWS_FILE } from './links'
 import type { Platform } from './platform'
 import { findDetails, type Details } from './releases'
 
@@ -81,7 +81,7 @@ export default function DownloadSection({ platform, choose }: Props) {
     <section id="download" className="download">
       <div className="wrap">
         <h2>Download BlackOps3Patch</h2>
-        <p className="lead">It's free and you don't need an account. You need Black Ops III on Steam, updated to the latest version.</p>
+        <p className="lead">It's free and you don't need an account. You need Black Ops III on Steam. We support the {GAME_VERSION}, which is the one Steam installs today.</p>
         <div className="systems">
           {SYSTEMS.map(({ id, name, Icon, href, text }) => {
             const size = id === 'windows' ? details?.windowsSize : details?.linuxSize

@@ -157,6 +157,30 @@ test('after a failed write the checked radio and the drawn segment agree', async
   expect(before.checked).toEqual(['observe'])
 })
 
+test('a choice made while one is being written is ignored, and the next one after it is written', async () => {
+  let release: (ok: boolean) => void = () => {}
+  const { host, backend: fake } = await mountApp({ state: STATES.full, located: '/game',
+    overrides: { set_beta_choice: () => new Promise((r) => { release = r }) } })
+  await openLabs(host); const row = rowOf(host)
+  const enforce = (id: string) => user.click(within(row(id)).getByRole('radio', { name: en['labs.enforce'] }))
+  await enforce('NET-042')
+  await enforce('STEAM-019')
+  expect(fake.callsOf('set_beta_choice').map((c) => c.id)).toEqual(['NET-042'])
+  await act(async () => release(true)); await settle()
+  await enforce('STEAM-019')
+  expect(fake.callsOf('set_beta_choice').map((c) => c.id)).toEqual(['NET-042', 'STEAM-019'])
+})
+
+test('a failed write does not block the next one', async () => {
+  const { host, backend: fake } = await mountApp({ state: STATES.full, located: '/game',
+    overrides: { set_beta_choice: () => { throw 'ACCESS_DENIED' } } })
+  await openLabs(host); const row = rowOf(host)
+  for (const id of ['STEAM-019', 'NET-042']) {
+    await user.click(within(row(id)).getByRole('radio', { name: en['labs.enforce'] })); await settle()
+  }
+  expect(fake.callsOf('set_beta_choice').map((c) => c.id)).toEqual(['STEAM-019', 'NET-042'])
+})
+
 const confWrites = (fake: ReturnType<typeof fakeBackend>) => fake.calls.map((c: { cmd: string }) => c.cmd).filter((c: string) => c === 'save_config' || c === 'set_beta_choice')
 
 test('a pending settings edit is saved before a Labs write, and not saved twice', async () => {

@@ -110,6 +110,12 @@ mod tests {
     #[test]
     fn a_failed_export_is_an_error() {
         let out = scratch("fail");
-        assert!(fresh_export(&out, || bail!("cargo test failed")).is_err());
+        let err = fresh_export(&out, || {
+            std::fs::write(&out, b"new\n")?;
+            bail!("cargo test failed")
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("cargo test failed"), "{err}");
+        std::fs::remove_file(&out).unwrap();
     }
 }

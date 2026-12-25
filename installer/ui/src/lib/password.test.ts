@@ -75,7 +75,7 @@ test('a generated password is the requested length and drawn only from the alpha
 })
 
 test('the default length is what the shipped tool generates', () => {
-  assert.equal(generatePassword().length, DEFAULT_PASSWORD_LENGTH)
+  assert.equal(generatePassword().length, 32)
 })
 
 test('two generated passwords are not the same', () => {

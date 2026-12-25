@@ -2,9 +2,11 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use core::fmt;
+use std::path::Path;
 
 use logging::Level;
 
+use crate::lifecycle::checklist::InstallResults;
 use crate::protections::Mode;
 
 pub const PATCH_NAME: &str = "image-load-policy";
@@ -77,6 +79,12 @@ pub fn classify(path: &str, drive_type: &impl Fn(u8) -> u32) -> Location {
     }
 }
 
+/// The directory with every link followed, so one that leads to a share does not read as local.
+pub fn resolved(dir: Option<&Path>) -> Option<String> {
+    let real = std::fs::canonicalize(dir?).ok()?;
+    Some(real.to_string_lossy().into_owned())
+}
+
 pub trait Env {
     fn exe_dir(&self) -> Option<String>;
     fn dll_dir(&self) -> Option<String>;
@@ -96,11 +104,12 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    pub fn in_place(self) -> Option<bool> {
+    pub fn record(self, results: &InstallResults) {
         match self {
-            Outcome::Off => None,
-            Outcome::WouldApply | Outcome::Applied { .. } => Some(true),
-            Outcome::Skipped | Outcome::NoEffect | Outcome::Failed(_) => Some(false),
+            Outcome::Off => {}
+            Outcome::Skipped => results.record_image_policy_skipped(),
+            Outcome::WouldApply | Outcome::Applied { .. } => results.record(PATCH_NAME, true),
+            Outcome::NoEffect | Outcome::Failed(_) => results.record(PATCH_NAME, false),
         }
     }
 }
@@ -193,14 +202,14 @@ pub mod live {
     const NO_REMOTE_IMAGES: u32 = 1;
     const POLICY_SIZE: usize = core::mem::size_of::<PROCESS_MITIGATION_IMAGE_LOAD_POLICY>();
 
-    struct LiveEnv;
+    pub(super) struct LiveEnv;
 
     impl super::Env for LiveEnv {
         fn exe_dir(&self) -> Option<String> {
-            crate::paths::exe_dir().map(|p| p.to_string_lossy().into_owned())
+            super::resolved(crate::paths::exe_dir())
         }
         fn dll_dir(&self) -> Option<String> {
-            crate::paths::dll_dir().map(|p| p.to_string_lossy().into_owned())
+            super::resolved(crate::paths::dll_dir())
         }
         fn drive_type(&self, letter: u8) -> u32 {
             let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
@@ -255,9 +264,7 @@ pub mod live {
                 logging::log!(level, "{line}");
             },
         );
-        if let Some(ok) = outcome.in_place() {
-            crate::lifecycle::checklist::INSTALL_RESULTS.record(super::PATCH_NAME, ok);
-        }
+        outcome.record(&crate::lifecycle::checklist::INSTALL_RESULTS);
     }
 }
 
@@ -265,6 +272,13 @@ pub mod live {
 mod tests {
     use super::*;
     use core::cell::{Cell, RefCell};
+
+    /// Whether the checklist reads the policy as applied, and as skipped.
+    fn recorded(o: Outcome) -> (bool, bool) {
+        let r = InstallResults::new();
+        o.record(&r);
+        (r.applied(PATCH_NAME), r.image_policy_skipped())
+    }
 
     fn types(remote: &'static [u8], untyped: &'static [u8]) -> impl Fn(u8) -> u32 {
         move |d| {
@@ -374,7 +388,7 @@ mod tests {
         assert_eq!(go(Mode::Off, &env), (Outcome::Off, vec![]));
         assert!(!env.queried.get());
         assert_eq!(env.sets.get(), 0);
-        assert_eq!(Outcome::Off.in_place(), None);
+        assert_eq!(recorded(Outcome::Off), (false, false));
     }
 
     #[test]
@@ -382,7 +396,7 @@ mod tests {
         let env = FakeEnv::local();
         let (o, lines) = go(Mode::Observe, &env);
         assert_eq!(o, Outcome::WouldApply);
-        assert_eq!(o.in_place(), Some(true));
+        assert_eq!(recorded(o), (true, false));
         assert_eq!(
             lines,
             [(
@@ -405,7 +419,7 @@ mod tests {
             };
             let (o, lines) = go(mode, &env);
             assert_eq!(o, Outcome::Skipped);
-            assert_eq!(o.in_place(), Some(false));
+            assert_eq!(recorded(o), (false, true));
             assert_eq!(
                 lines,
                 [(
@@ -485,7 +499,7 @@ mod tests {
         };
         let (o, lines) = go(Mode::Enforce, &env);
         assert_eq!(o, Outcome::Failed(87));
-        assert_eq!(o.in_place(), Some(false));
+        assert_eq!(recorded(o), (false, false));
         assert_eq!(
             lines,
             [(
@@ -503,7 +517,7 @@ mod tests {
         };
         let (o, lines) = go(Mode::Enforce, &env);
         assert_eq!(o, Outcome::NoEffect);
-        assert_eq!(o.in_place(), Some(false));
+        assert_eq!(recorded(o), (false, false));
         assert_eq!(lines[0].0, Level::Warn);
 
         let env = FakeEnv {
@@ -512,7 +526,39 @@ mod tests {
         };
         let (o, _) = go(Mode::Enforce, &env);
         assert_eq!(o, Outcome::Applied { verified: false });
-        assert_eq!(o.in_place(), Some(true));
+        assert_eq!(recorded(o), (true, false));
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_resolved_is_unavailable() {
+        assert_eq!(resolved(None), None);
+        let missing = std::env::temp_dir().join("bo3p-no-such-directory");
+        assert_eq!(resolved(Some(&missing)), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_directory_reads_as_its_target() {
+        let root = std::env::temp_dir().join(format!("bo3p-link-{}", std::process::id()));
+        let (real, link) = (root.join("real"), root.join("link"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (got, want) = (resolved(Some(&link)), resolved(Some(&real)));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(want.as_deref().is_some_and(|p| p.ends_with("real")));
+        assert_eq!(got, want);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_live_directories_are_resolved_and_still_local() {
+        let env = live::LiveEnv;
+        let dt = |d| env.drive_type(d);
+        for dir in [env.exe_dir(), env.dll_dir()] {
+            let dir = dir.unwrap();
+            assert!(dir.starts_with(r"\\?\"), "{dir}");
+            assert_eq!(classify(&dir, &dt), Location::Local, "{dir}");
+        }
     }
 
     #[test]

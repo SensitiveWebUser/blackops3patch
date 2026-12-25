@@ -25,8 +25,11 @@ mod sys;
 
 pub use crash::{
     CrashEntry, CrashHeader, DebugRegs, Known, LineOut, ModuleName, ModuleTable, Regs, StackReader,
-    find_culprit, render_crash_entry, render_panic_entry, render_script_fatal,
+    find_culprit, render_crash_details, render_crash_start, render_panic_entry,
+    render_script_fatal,
 };
+#[cfg(all(windows, feature = "devdump"))]
+pub use sys::still_in_place;
 #[cfg(windows)]
 pub use sys::{install_hook, open_log, write_log_line, write_panic_entry};
 
@@ -40,6 +43,8 @@ pub struct CrashLog {
 #[derive(Debug, Clone, Copy)]
 pub struct CrashFns {
     pub nt_suspend_process: usize,
+    pub lock_loader: usize,
+    pub unlock_loader: usize,
 }
 
 pub struct State {
@@ -106,8 +111,9 @@ fn is_language_throw(code: u32) -> bool {
     matches!(code, CXX_THROW | DOTNET_THROW)
 }
 
-pub fn log_when_unhandled(flags: u32) -> bool {
-    flags & EXCEPTION_NONCONTINUABLE != 0
+/// A stack overflow leaves too little stack to log it.
+pub fn log_when_unhandled(code: u32, flags: u32) -> bool {
+    flags & EXCEPTION_NONCONTINUABLE != 0 || code != crash::STATUS_STACK_OVERFLOW
 }
 
 pub const ROWS: usize = game_data::exceptions::REDIRECTS.len();
@@ -764,7 +770,10 @@ mod tests {
             assert_eq!(classify(&SEP, &f(code, 1, 0x10)), Decision::NotHandled);
         }
         assert_eq!(classify(&SEP, &f(0xE06D_7364, 1, 0x10)), dump(0x400, true));
-        assert!(log_when_unhandled(EXCEPTION_NONCONTINUABLE) && !log_when_unhandled(0));
+        assert!(log_when_unhandled(CXX_THROW, EXCEPTION_NONCONTINUABLE));
+        assert!(log_when_unhandled(ILL, 0) && log_when_unhandled(0xC000_0094, 0));
+        assert!(log_when_unhandled(AV, 0) && log_when_unhandled(0x8000_0003, 0));
+        assert!(!log_when_unhandled(crash::STATUS_STACK_OVERFLOW, 0));
         assert_eq!(
             classify(&SEP, &f(0x8000_0003, 0, B + 0x1059)),
             Decision::NotHandled

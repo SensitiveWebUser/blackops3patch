@@ -8,10 +8,11 @@ This is an early test version.
 
 ## Before you start
 
-- **Everyone you play with needs BlackOps3Patch too.** Players without it cannot join you, and you
-  cannot join them.
-- You need the latest version of the game. If the game updates before the patch does, the patch says
-  so and stays off. The game still runs, but unprotected.
+- **Everyone you play with needs BlackOps3Patch too**, on the same version of the game. Players
+  without it cannot join you, and you cannot join them.
+- **Supported game version: September 2026** (exe from Steam build 24784313), the one Steam installs
+  now. The installer checks yours. If the game updates before the patch does, the patch says so and
+  stays off. You can still play, but unprotected.
 - Download the installer from this page's **Releases**: `BlackOps3Patch.exe` for Windows,
   `BlackOps3Patch` for Linux. The Linux one needs WebKitGTK 2.44 or later, which Ubuntu 24.04 and
   later have.

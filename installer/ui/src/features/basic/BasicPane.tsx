@@ -70,8 +70,7 @@ function StatusPanel({
   let detail: string | null = null
   if (checking) {
   } else if (fine) {
-    const folder = shortPath(dir, FOLDER_CHARS)
-    detail = build?.supported === true ? t('basic.installedInSupported', { folder }) : t('basic.installedIn', { folder })
+    detail = t('basic.installedInSupported', { folder: shortPath(dir, FOLDER_CHARS) })
   } else {
     const hint = status.detail?.key === 'state.detailStale' ? null : prot.hint
     detail = [t.say(status.detail ?? prot.text), t.say(hint)].filter(Boolean).join(' ')

@@ -348,6 +348,9 @@ fn events_render_in_plain_words() {
 fn nothing_is_kept_while_logging_is_off() {
     let t = Capture::new();
     let s = started(&t);
+    s.record(Nick::from_label(1), Event::Established, &t);
+    s.count(Nick::from_label(1), PacketCount::Sealed, &t);
+    s.lost(2, &t);
     t.on.set(false);
     s.record(Nick::from_label(1), Event::Established, &t);
     s.count(Nick::from_label(1), PacketCount::Sealed, &t);
@@ -508,6 +511,7 @@ fn packet_counts_saturate() {
 #[test]
 fn emit_never_runs_under_an_auth_lock() {
     use crate::net::auth::ENGINE;
+    let _serial = crate::net::auth::testkit::global_engine();
     let (held_tx, held_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel::<()>();
     let holder = std::thread::spawn(move || {
@@ -516,7 +520,8 @@ fn emit_never_runs_under_an_auth_lock() {
         let _a = ENGINE.addr.lock_for_test();
         let _q = ENGINE.dgq.lock_for_test();
         let _i = ENGINE.imq.lock_for_test();
-        let _p = netauth_engine::locks::leaf(netauth_engine::locks::LockId::Prs);
+        let _c = ENGINE.ctl.lock_for_test();
+        let _h = ENGINE.hold.lock_for_test();
         held_tx.send(()).unwrap();
         let _ = done_rx.recv_timeout(Duration::from_secs(10));
     });

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use game_data::layout::netadr;
@@ -16,7 +16,7 @@ use crate::locks::held_count;
 use crate::prs::PrsState;
 use crate::queue::NETADR_LEN;
 use crate::refusal::Refusal;
-use crate::testkit::{drain_jobs, splitmix_fill};
+use crate::testkit::{T0, drain_jobs, splitmix_fill};
 use crate::worker::Rng;
 
 pub const LOBBY_IM: u8 = 0x68;
@@ -121,6 +121,7 @@ pub struct TestEnv {
     pub fires: Mutex<Vec<PeerAuthClass>>,
     pub refusals: Mutex<Vec<Refusal>>,
     pub story: Mutex<Vec<(u64, Event)>>,
+    pub story_lost: AtomicU32,
     pub counts: Mutex<Vec<(Nick, PacketCount)>>,
     pub failed: Mutex<Vec<(FailKind, bool)>>,
     pub sends: AtomicUsize,
@@ -146,6 +147,7 @@ impl TestEnv {
             fires: Mutex::new(Vec::new()),
             refusals: Mutex::new(Vec::new()),
             story: Mutex::new(Vec::new()),
+            story_lost: AtomicU32::new(0),
             counts: Mutex::new(Vec::new()),
             failed: Mutex::new(Vec::new()),
             sends: AtomicUsize::new(0),
@@ -256,8 +258,9 @@ impl Env for TestEnv {
         self.story.lock().unwrap().push((peer, e));
     }
 
-    fn story_lost(&self, _n: u32) {
+    fn story_lost(&self, n: u32) {
         assert_eq!(held_count(), 0);
+        self.story_lost.fetch_add(n, Ordering::Relaxed);
     }
 
     fn count(&self, peer: Nick, c: PacketCount) {
@@ -311,7 +314,11 @@ impl Side {
     }
 
     pub fn password(&self, pw: &[u8]) -> u32 {
-        match self.prs.configure(Some(pw), 0) {
+        self.password_at(pw, T0)
+    }
+
+    pub fn password_at(&self, pw: &[u8], now: u64) -> u32 {
+        match self.prs.configure(Some(pw), now) {
             crate::prs::Configure::Set { pw_gen } | crate::prs::Configure::Cleared { pw_gen } => {
                 pw_gen
             }
@@ -500,6 +507,15 @@ pub fn established(a: &Side, b: &Side, now: u64) {
     assert_eq!(a.ensure(b.local(), now), Ensure::Started);
     settle(&[a, b], now, &all);
     assert!(a.live(b.local()).is_some() && b.live(a.local()).is_some());
+}
+
+pub fn no_alarms(s: &Side) {
+    assert!(s.env.fires.lock().unwrap().is_empty());
+    let open_fail = s.env.open_fail.lock().unwrap();
+    assert!(
+        !open_fail.iter().any(|f| matches!(f, OpenFail::Fire(_))),
+        "{open_fail:?}"
+    );
 }
 
 pub fn knows_adr(s: &Side, peer: u64) -> bool {

@@ -10,6 +10,7 @@ use netauth::limits::{
     TRAILER,
 };
 use netauth::session::Kind;
+use netauth_engine::event::DropWhy;
 use netauth_engine::refusal::Refusal;
 use netauth_engine::test_engine;
 use netauth_engine::testkit::fixture::{Packet, TestEnv};
@@ -18,7 +19,7 @@ use netauth_engine::testkit::{A, B, T0, drain_jobs};
 use super::*;
 use crate::net::auth::dedicated;
 use crate::net::auth::resolve;
-use crate::net::auth::testkit::{global_dedicated, test_env};
+use crate::net::auth::testkit::{dropped, global_dedicated, label, test_env};
 
 const C: u64 = 0x0110_0001_0000_0003;
 const LOBBY_IM: u8 = 0x68;
@@ -197,6 +198,7 @@ fn p2p_size_boundary() {
 
 #[test]
 fn info_response_fits_p2p() {
+    use game_data::layout::{Field, FieldKind, info_response};
     const T: usize = 1;
     const fn int(w: usize) -> usize {
         T + w
@@ -210,17 +212,25 @@ fn info_response_fits_p2p() {
     const fn array(n: usize, entry: usize) -> usize {
         T + n * (1 + entry) + 1
     }
-    const ENTRY: usize = int(1)
-        + int(8)
-        + string(32)
-        + int(4)
-        + int(4)
-        + blob(8)
-        + blob(16)
-        + blob(37)
-        + string(32)
-        + int(4);
-    const INFO_RESPONSE_MAX: usize = int(4) + int(4) + int(1) + array(2, array(2, ENTRY));
+    const fn fields(rows: &[Field]) -> usize {
+        match rows {
+            [] => 0,
+            [f, rest @ ..] => {
+                let n = match f.kind {
+                    FieldKind::String { .. } => string(f.width()),
+                    FieldKind::Glob { .. } => blob(f.width()),
+                    _ => int(f.width()),
+                };
+                n + fields(rest)
+            }
+        }
+    }
+    const ENTRY: usize = int(1) + fields(info_response::LOBBY);
+    const LOBBIES: usize = array(
+        info_response::LOBBIES,
+        array(info_response::LOBBY_READS, ENTRY),
+    );
+    const INFO_RESPONSE_MAX: usize = fields(info_response::HEADER) + LOBBIES;
     const _: () = assert!(INFO_RESPONSE_MAX + IM_HDR + TRAILER <= IM_P2P_CAP);
     const _: () = assert!(INFO_RESPONSE_MAX <= IM_DATA_MAX);
     assert_eq!(INFO_RESPONSE_MAX + IM_HDR + TRAILER, 698);
@@ -300,9 +310,12 @@ fn sender_must_be_session_peer() {
     let b = Side::new(test_engine!(), B);
     link(&a, &b);
     b.install(C, 0x3000_0003, 0x4000_0004, [0xC1; 16], [0xC2; 16]);
+    label(b.e, A, 1);
+    label(b.e, C, 2);
     assert!(a.send(B, LOBBY_IM, b"hello", T0));
     let m = frame(&a.take_out()[0]);
     assert_eq!(b.open(C, &m, T0), ImOpen::Drop(PeerAuthClass::ImIdentity));
+    assert_eq!(dropped(&b.env), []);
     assert_eq!(b.open(A, &m, T0), ImOpen::Deliver { len: 7 });
 }
 
@@ -342,8 +355,10 @@ fn replay_dropped() {
     link(&a, &b);
     assert!(a.send(B, LOBBY_IM, b"hello", T0));
     let m = frame(&a.take_out()[0]);
+    let nick = label(b.e, A, 3);
     assert_eq!(b.open(A, &m, T0), ImOpen::Deliver { len: 7 });
     assert_eq!(b.open(A, &m, T0), ImOpen::Drop(PeerAuthClass::ImReplay));
+    assert_eq!(dropped(&b.env), [(nick, DropWhy::Replay)]);
 }
 
 #[test]
@@ -353,6 +368,7 @@ fn tampered_dropped() {
     link(&a, &b);
     assert!(a.send(B, LOBBY_IM, b"hello", T0));
     let m = frame(&a.take_out()[0]);
+    let nick = label(b.e, A, 4);
     for at in [1, 2, 6, m.len() - 12, m.len() - 1] {
         let mut t = m.clone();
         t[at] ^= 0x01;
@@ -361,6 +377,7 @@ fn tampered_dropped() {
             ImOpen::Drop(PeerAuthClass::ImTag),
             "{at}"
         );
+        assert_eq!(dropped(&b.env), [(nick, DropWhy::Tag)], "{at}");
     }
     assert_eq!(b.open(A, &m, T0), ImOpen::Deliver { len: 7 });
 }
@@ -441,7 +458,9 @@ fn demonware_blocked() {
     let a = Side::new(test_engine!(), A);
     let b = Side::new(test_engine!(), B);
     assert!(a.send(B, LOBBY_IM, b"x", T0));
-    let _ = settle(&a, &b, T0, &|_| true);
+    let (got_a, got_b) = settle(&a, &b, T0, &|_| true);
+    assert!(got_a.is_empty());
+    assert_eq!(got_b, [(A, b"1\x68x".to_vec())]);
 }
 
 #[test]
@@ -462,6 +481,18 @@ fn pending_recipient_queued_returns_true() {
     assert_eq!(out.len(), 1);
     assert_eq!((out[0].to, out[0].im_type), (B, HS_IM_TYPE));
     assert!(a.env.refusals.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_send_flushes_the_handshake() {
+    let a = Side::new(test_engine!(), A);
+    assert!(a.send(B, LOBBY_IM, b"x", T0));
+    drain_jobs(a.e);
+    assert!(a.take_out().is_empty());
+    assert!(a.send(B, LOBBY_IM, b"y", T0));
+    let out = a.take_out();
+    assert_eq!(out.len(), 1);
+    assert_eq!((out[0].im_type, out[0].data.len()), (HS_IM_TYPE, HS_INIT));
 }
 
 #[test]
@@ -529,10 +560,9 @@ proptest::proptest! {
         }
         m.extend_from_slice(&body);
         let r = b.open(sender, &m, T0);
-        if let ImOpen::Deliver { len } = r {
-            proptest::prop_assert!(len <= m.len());
-        }
-        if marker && ty == HS_IM_TYPE {
+        if sender == B && !m.starts_with(&[IM_MARKER, HS_IM_TYPE]) {
+            proptest::prop_assert_eq!(r, ImOpen::Local);
+        } else {
             let reached_game = matches!(r, ImOpen::Deliver { .. } | ImOpen::Local);
             proptest::prop_assert!(!reached_game);
         }

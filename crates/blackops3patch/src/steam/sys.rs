@@ -385,6 +385,8 @@ unsafe extern "system" fn get_dlc_download_progress(
         }
     };
     let steam = || {
+        let (none, unknown) = (0, 0);
+        write_out(none, unknown);
         let f = original::<DownloadProgressFn>(Replacement::DlcDownloadProgress)?;
         // SAFETY: Steam's GetDlcDownloadProgress with the caller's own arguments and outputs.
         if unsafe { f(this, appid, downloaded, total) } == 0 {

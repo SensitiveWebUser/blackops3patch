@@ -718,6 +718,46 @@ fn an_unholdable_datagram_from_an_unproven_source_is_challenged_not_held() {
 }
 
 #[test]
+fn a_response_from_an_address_the_table_gives_another_proves_nothing() {
+    use netauth::path::{Ctl, classify};
+    let h = Side::new(test_engine!(with_prs), H);
+    let j = Side::new(test_engine!(with_prs), J);
+    established(&j, &h, T0);
+    assert_eq!(j.send_dg(H, &[0x10, 1], T0), Sent::Sent(true));
+    for p in j.env.take_out().into_iter().filter(|p| !is_ctl(p)) {
+        h.receive(via(p, M2), T0);
+    }
+    for p in ctl_out(&h, T0) {
+        j.receive(p, T0);
+    }
+    let response = ctl_out(&j, T0).into_iter().find_map(|p| match p {
+        Packet::Dg { data, .. } if classify(&data).is_some_and(|c| c.ctl == Ctl::Response) => {
+            Some(data)
+        }
+        _ => None,
+    });
+    let response = response.expect("no response");
+    let open = |game_owner| {
+        h.e.open_datagram(
+            H,
+            &adr_key(M2),
+            game_owner,
+            &mut response.clone(),
+            T0,
+            &h.env,
+            &|_, _| true,
+        )
+    };
+    assert_eq!(
+        open(Some(M)),
+        Err(OpenFail::Fire(PeerAuthClass::DatagramIdentity))
+    );
+    assert!(owner(&h, M2) == Owner::None);
+    assert!(matches!(open(None), Err(OpenFail::Quiet(_))));
+    assert!(owner(&h, M2) == Owner::Xuid(J, Source::Verified));
+}
+
+#[test]
 fn a_left_players_address_goes_to_the_next() {
     const C: u64 = 0x0110_0001_0000_0003;
     let h = Side::new(test_engine!(with_prs), A);

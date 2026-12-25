@@ -252,7 +252,7 @@ test('Show reveals the password and is renamed Hide, without aria-pressed; Gener
   await user.click(within(host).getByRole('button', { name: t('action.generate') }))
   expect(pw.type).toBe('text')
   expect(edits.at(-1)?.networkpassword).toBe(pw.value)
-  expect(pw.value.length).toBeGreaterThan(0)
+  expect(pw.value).toHaveLength(15)
 })
 
 test('PasswordField says a short password is easy to guess, until it is long enough or empty', () => {

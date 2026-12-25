@@ -69,6 +69,18 @@ test('a failing save is logged once, not once per debounce', async () => {
   expect(failures('DISK_FULL')).toBe(1)
 })
 
+test('a failed save is not retried after an uninstall', async () => {
+  const { on, saves } = fakeBackend({ cfg: CFG }); on('save_config', () => { throw 'ACCESS_DENIED' })
+  let locked = false
+  const h = renderHook(() => useSettings({ dir: '/game', locked, log, onSaved() {} }))
+  await settle()
+  act(() => h.result.current.edit({ playername: 'x' })); await advance(750)
+  await act(() => h.result.current.cancelPending())
+  locked = true; await h.rerender(); await settle()
+  locked = false; await h.rerender(); await settle()
+  expect(saves).toHaveLength(1)
+})
+
 test('a new folder re-arms the failure line', async () => {
   const { on } = fakeBackend(); on('save_config', () => { throw 'ACCESS_DENIED' })
   let dir = '/game'

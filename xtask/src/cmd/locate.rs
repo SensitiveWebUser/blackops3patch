@@ -85,14 +85,16 @@ impl Workspace {
             if !have_objdump {
                 return None;
             }
-            let len = rva.checked_sub(chunk)?.checked_add(1)?;
+            let len = rva.checked_sub(chunk)?.checked_add(locate::MAX_INSN_LEN)?;
+            let site = base.wrapping_add(u64::from(rva));
             let out = Process::new(locate::OBJDUMP)
                 .args(locate::objdump_args(&path, base, chunk, len, false))
                 .output()
                 .ok()
                 .filter(|o| o.status.success())?;
-            let (starts, bad) = locate::instruction_starts(&String::from_utf8_lossy(&out.stdout));
-            Some(!bad && starts.contains(&base.wrapping_add(u64::from(rva))))
+            let (starts, bad) =
+                locate::instruction_starts(&String::from_utf8_lossy(&out.stdout), site);
+            Some(!bad && starts.contains(&site))
         };
         print!(
             "{}",

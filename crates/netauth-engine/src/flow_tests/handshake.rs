@@ -6,7 +6,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use netauth::handshake::{HsMsg, RejectReason};
-use netauth::limits::{HS_PENDING_INIT, HS_PENDING_RESP, HS_TIMEOUT_MS, RATE_INIT_GLOBAL_PER_S};
+use netauth::limits::{
+    HS_PENDING_INIT, HS_PENDING_RESP, HS_TIMEOUT_MS, RATE_INIT_GLOBAL_PER_S, UNKNOWN_IDX_HINT_MS,
+};
 use netauth::session::{Kind, SessionState};
 
 use crate::class::PeerAuthClass;
@@ -454,14 +456,14 @@ fn implicit_accept_datagram_refuses_conflicting_source() {
     lose_accept(&a, &b);
     let payload = [0x10, 1, 2, 3];
     assert_eq!(b.send_dg(A, &payload, T0 + 10), Sent::Sent(true));
-    let [Packet::Dg { data, .. }, Packet::Dg { .. }] =
+    let [Packet::Dg { data, .. }, Packet::Dg { data: ctl, .. }] =
         <[Packet; 2]>::try_from(b.env.take_out()).unwrap()
     else {
         panic!("no datagram")
     };
-    let open = |from: u64, game_owner: Option<u64>| {
+    let open_wire = |wire: &[u8], from: u64, game_owner: Option<u64>| {
         let tally = engine::Tally::default();
-        let mut wire = data.clone();
+        let mut wire = wire.to_vec();
         let r = a.e.open_datagram_counted(
             A,
             Inbound::live(
@@ -484,6 +486,7 @@ fn implicit_accept_datagram_refuses_conflicting_source() {
             tally.who.get(),
         )
     };
+    let open = |from, game_owner| open_wire(&data, from, game_owner);
     let conflict = Err(OpenFail::Fire(PeerAuthClass::DatagramIdentity));
     assert_eq!(open(B, Some(C)), (conflict.clone(), 0, Nick::UNKNOWN));
     still_awaiting_accept(&a);
@@ -494,6 +497,21 @@ fn implicit_accept_datagram_refuses_conflicting_source() {
     assert_eq!(open(C, None), (conflict, 0, Nick::UNKNOWN));
     still_awaiting_accept(&a);
     assert!(a.env.fires.lock().unwrap().is_empty());
+    let mut forged = data.clone();
+    forged[0] ^= 1;
+    let mut forged_ctl = ctl;
+    *forged_ctl.last_mut().unwrap() ^= 1;
+    for (wire, macs) in [(&forged, 1), (&forged_ctl, 2)] {
+        assert_eq!(
+            open_wire(wire, B, Some(B)),
+            (
+                Err(OpenFail::Fire(PeerAuthClass::DatagramTag)),
+                macs,
+                Nick::UNKNOWN
+            )
+        );
+        still_awaiting_accept(&a);
+    }
     let (r, macs, who) = open(B, Some(B));
     assert_eq!((r, macs), (Ok(payload.to_vec()), 1));
     assert_ne!(who, Nick::UNKNOWN);
@@ -779,8 +797,10 @@ fn falls_back_to_current_after_confirm_failure() {
     settle(&[&a, &b2], later, &all);
     assert!(a.env.failed.lock().unwrap().is_empty());
     assert_eq!(a.env.told(Event::Rejected(RejectWhy::WrongPassword)), 1);
-    hint(&a, B, later + 5_000);
-    settle(&[&a, &b2], later + 5_000, &all);
+    hint(&a, B, later + UNKNOWN_IDX_HINT_MS - 1);
+    assert!(!a.initiating(B));
+    hint(&a, B, later + UNKNOWN_IDX_HINT_MS);
+    settle(&[&a, &b2], later + UNKNOWN_IDX_HINT_MS, &all);
     assert_eq!(a.live(B).unwrap().3, g2);
     assert!(b2.live(A).is_some());
 }

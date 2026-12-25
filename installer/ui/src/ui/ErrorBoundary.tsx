@@ -29,7 +29,7 @@ export default class ErrorBoundary extends Component<{ children?: ReactNode }, S
   override state: State = { error: null, info: null }
 
   static getDerivedStateFromError(error: unknown) {
-    return { error: error ?? new Error('a falsy value was thrown') }
+    return { error: error || new Error('a falsy value was thrown') }
   }
 
   override componentDidCatch(error: unknown, info: ErrorInfo) {

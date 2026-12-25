@@ -49,12 +49,14 @@ pub const RECORDED: [&str; 13] = [
 
 pub struct InstallResults {
     applied: [AtomicBool; RECORDED.len()],
+    image_policy_skipped: AtomicBool,
 }
 
 impl InstallResults {
     pub const fn new() -> Self {
         Self {
             applied: [const { AtomicBool::new(false) }; RECORDED.len()],
+            image_policy_skipped: AtomicBool::new(false),
         }
     }
 
@@ -74,6 +76,14 @@ impl InstallResults {
     pub fn applied(&self, name: &str) -> bool {
         self.slot(name).is_some_and(|a| a.load(Ordering::Acquire))
     }
+
+    pub fn record_image_policy_skipped(&self) {
+        self.image_policy_skipped.store(true, Ordering::Release);
+    }
+
+    pub fn image_policy_skipped(&self) -> bool {
+        self.image_policy_skipped.load(Ordering::Acquire)
+    }
 }
 
 impl Default for InstallResults {
@@ -88,6 +98,7 @@ use Part::{ArxanBypass, ArxanUpkeep, AuthWorker, Conf, Hook, Patch, Watcher};
 
 const EXC_HOOK: Part = Patch(PATCH_EXCEPTION_HOOK);
 const STEAM_SWAPS: Part = Patch(PATCH_STEAM_SWAPS);
+const IMAGE_POLICY: Part = Patch(crate::image_load_policy::PATCH_NAME);
 const NATIVE_LOADS: &[Part] = &[Hook("hkHks_PackageLoadlib"), Hook("hkHks_RequireCLoader")];
 const LOBBY_READ: &[Part] = &[Hook("hkLobbyMsgRW_PrepReadMsg")];
 const INSTANT: &[Part] = &[Hook("hkdwInstantDispatchMessage")];
@@ -107,7 +118,7 @@ pub static NEEDS: &[(&str, &[Part])] = &[
     ("CFG-011", NATIVE_LOADS),
     ("CFG-015", &[Hook("hkScr_GscObjLink")]),
     ("CFG-016", &[Watcher]),
-    ("CFG-017", &[Patch(crate::image_load_policy::PATCH_NAME)]),
+    ("CFG-017", &[IMAGE_POLICY]),
     ("EXC-001", &[EXC_HOOK]),
     ("EXC-002", &[EXC_HOOK]),
     ("EXC-003", &[EXC_HOOK]),
@@ -312,6 +323,7 @@ pub struct World<'a> {
     pub hook_live: &'a dyn Fn(&str) -> bool,
     pub hook_status: &'a dyn Fn(&str) -> Option<i32>,
     pub patch_ok: &'a dyn Fn(&str) -> bool,
+    pub image_policy_skipped: bool,
     pub arxan_ok: bool,
     pub arxan_pending: bool,
     pub auth: Result<(), &'a crate::report::AuthDown>,
@@ -397,6 +409,13 @@ fn render_rows(
             out(Level::Info, format_args!("protect: {id} off"));
             continue;
         }
+        if world.image_policy_skipped && parts.contains(&IMAGE_POLICY) {
+            out(
+                Level::Info,
+                format_args!("protect: {id} {m} skipped: game or patch folder is not local"),
+            );
+            continue;
+        }
         v.counted = v.counted.saturating_add(1);
         match first_missing(parts, world) {
             None => out(Level::Info, format_args!("protect: {id} {m} active")),
@@ -459,6 +478,7 @@ mod tests {
             hook_live: live,
             hook_status: status,
             patch_ok: patch,
+            image_policy_skipped: false,
             arxan_ok: true,
             arxan_pending: true,
             auth,

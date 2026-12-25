@@ -22,8 +22,7 @@ test('a newer release logs it and reports the tag as seen', async () => {
   const h = renderHook(() => useUpdateCheck({ info: { ...INFO, update_repo: 'acme/proj' }, log, onSeen, fetchImpl }))
   await act(() => h.result.current.check())
   expect(onSeen).toHaveBeenCalledWith('v1.0.0')
-  expect(lines.map((l) => l.text)).toContain(t('update.available', { tag: 'v1.0.0' }))
-  expect(lines.some((l) => l.text.includes('v1.0.0'))).toBe(true)
+  expect(lines).toEqual([{ text: t('update.available', { tag: 'v1.0.0' }), tone: 'success' }])
 })
 
 test('no update repo logs UPDATE_NOT_CONFIGURED as information, not as a failure', async () => {
@@ -66,7 +65,7 @@ test('the launch check runs once when on and a repo exists, and shows the tag', 
   expect(h.result.current.status).toBe('available')
   expect(h.result.current.tag).toBe('v0.1.0')
   expect(onSeen).toHaveBeenCalledWith('v0.1.0')
-  expect(lines.map((l) => l.text)).toContain('Version v0.1.0 is available.')
+  expect(lines).toEqual([{ text: 'Version v0.1.0 is available.', tone: 'success' }])
 })
 
 test('the launch check never runs without a repo', async () => {
@@ -98,6 +97,12 @@ test('a tag the user has already been shown is not announced as news again on la
   const h = launchHook({ checkupdatesonlaunch: true, lastseentag: 'v0.1.0' }); await settle()
   expect(h.result.current.status).toBe('available')
   expect(lines).toEqual([{ text: 'Version v0.1.0 is available.', tone: 'info' }])
+})
+
+test('Check now announces a tag the user has already been shown', async () => {
+  const h = launchHook({ checkupdatesonlaunch: false, lastseentag: 'v0.1.0' })
+  await act(() => h.result.current.check())
+  expect(lines).toEqual([{ text: 'Version v0.1.0 is available.', tone: 'success' }])
 })
 
 test('an error is one sentence through errorText, logged once', async () => {

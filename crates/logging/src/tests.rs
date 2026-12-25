@@ -326,6 +326,7 @@ pub(crate) static GLOBAL: StdMutex<()> = StdMutex::new(());
 struct Probe {
     lines: StdMutex<Vec<(Level, &'static str, String)>>,
     closes: AtomicU32,
+    reopens: AtomicU32,
     noted: AtomicU32,
     reenter: AtomicBool,
     refuse: AtomicBool,
@@ -355,7 +356,9 @@ impl Target for Probe {
     fn close(&self) {
         self.closes.fetch_add(1, Ordering::Relaxed);
     }
-    fn reopen_if_missing(&self) {}
+    fn reopen_if_missing(&self) {
+        self.reopens.fetch_add(1, Ordering::Relaxed);
+    }
     fn note_dropped(&self) {
         self.noted.fetch_add(1, Ordering::Relaxed);
     }
@@ -483,6 +486,14 @@ fn a_second_install_is_ignored() {
     assert!(other.lines.lock().unwrap().is_empty());
 }
 
+#[test]
+fn reopen_if_missing_reaches_the_installed_target() {
+    let (_g, p) = global();
+    let before = p.reopens.load(Ordering::Relaxed);
+    reopen_if_missing();
+    assert_eq!(p.reopens.load(Ordering::Relaxed), before + 1);
+}
+
 fn file_logger(dir: &TempDir) -> Logger<FileSink, FakeClock> {
     Logger::new(
         FileSink::new(dir.path(), "trace.log", "trace.log.1"),
@@ -523,6 +534,11 @@ fn a_log_deleted_while_open_is_started_again() {
     l.emit(Level::Info, "net", format_args!("one"));
     std::fs::remove_file(&path).unwrap();
     if std::fs::File::open(&path).is_ok() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "a deleted open file can still be opened"
+        );
+        eprintln!("skipped: a deleted open file can still be opened");
         return;
     }
     l.reopen_if_missing();

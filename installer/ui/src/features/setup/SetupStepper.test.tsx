@@ -197,6 +197,10 @@ test('the settings step says why it is locked and locks its fields', async () =>
   await advance(host, 1)
   expect(stepOf(host, 'settings').textContent).toContain('Locked for a reason.')
   expect(within(host).getByRole<HTMLInputElement>('textbox', { name: en['online.playerName'] }).disabled).toBe(true)
+  expect(within(host).getByLabelText<HTMLInputElement>(en['online.password']).disabled).toBe(true)
+  expect(button(host, 'action.generate').disabled).toBe(true)
+  const off = (name: string) => within(host).getByRole<HTMLInputElement>('switch', { name }).disabled
+  expect([t('online.friendsOnly'), t('online.privacyMode'), t('setup.checkUpdates')].map(off)).toEqual([true, true, false])
 })
 
 async function atInstall(host: HTMLElement) {

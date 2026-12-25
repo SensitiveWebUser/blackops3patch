@@ -3,7 +3,7 @@
 
 use super::image::{Image, StringHit, Xref};
 use super::redirects::{
-    Target, Verdict, describe_verdict, downgrade, frame_codes, redirect_sites, verdict,
+    Tally, Target, Verdict, describe_verdict, downgrade, frame_codes, redirect_sites, verdict,
 };
 use super::*;
 use contracts::game_build::GameBuild::September2026;
@@ -33,6 +33,7 @@ fn an_unknown_fingerprint_is_refused() {
 }
 
 const NEEDLE: &[u8] = b"needle string\0";
+const CODE_IN_DATA: &[u8] = &[0x48, 0x8D, 0x0D, 0x79, 0x01];
 
 fn xref_image() -> Vec<u8> {
     let mut text = vec![0xCCu8; 0x200];
@@ -46,10 +47,18 @@ fn xref_image() -> Vec<u8> {
     text[0x1A0..0x1A0 + NEEDLE.len()].copy_from_slice(NEEDLE);
     let spec = Spec {
         text,
+        exports: vec![(CODE_IN_DATA.to_vec(), 0x1000)],
         exception_directory: Some((0x1100, 12)),
         ..Spec::default()
     };
     build(&spec, pe::Layout::File).bytes
+}
+
+#[test]
+fn a_truncated_image_is_refused() {
+    let mut bytes = xref_image();
+    bytes.pop();
+    assert_eq!(Image::parse(&bytes).err(), Some(pe::Error::Truncated));
 }
 
 #[test]
@@ -115,6 +124,7 @@ fn locate_finds_a_wildcard_pattern_in_code_only() {
     let bytes = xref_image();
     let img = Image::parse(&bytes).unwrap();
     let pat = parse_pattern("48 8D ?? 79 01").unwrap();
+    assert_eq!(img.cstr_copies(CODE_IN_DATA).len(), 1);
     assert_eq!(img.find_pattern(&pat), vec![0x1000]);
     assert_eq!(parse_pattern("488d??7901"), Ok(pat));
     assert!(parse_pattern("48 8").is_err());
@@ -280,6 +290,7 @@ fn verify_redirects_flags_cross_function_resume() {
     assert_eq!(v(0x1010, 0x1020), Verdict::SameFunction);
     assert_eq!(v(0x1090, 0x1010), Verdict::SameChainedRoot);
     assert_eq!(v(0x1010, 0x1002), Verdict::InPrologue);
+    assert_eq!(v(0x1002, 0x1010), Verdict::InPrologue);
     assert!(matches!(v(0x1010, 0x10F0), Verdict::Unverifiable(_)));
     assert!(matches!(v(0x10F0, 0x1010), Verdict::Unverifiable(_)));
     assert!(
@@ -376,6 +387,17 @@ fn a_site_that_is_not_an_instruction_boundary_is_unverifiable() {
         Verdict::Unverifiable(String::from(NOT_A_BOUNDARY))
     );
     assert_eq!(
+        downgrade(verdict(&fault, &resume), Some(false), Some(true)),
+        Verdict::Unverifiable(String::from(NOT_A_BOUNDARY))
+    );
+    for site in [0x1010, 0x1020] {
+        assert_eq!(
+            img.check_pair(0x1010, 0x1020, &|_, rva| Some(rva != site)),
+            Verdict::Unverifiable(String::from(NOT_A_BOUNDARY)),
+            "0x{site:X}"
+        );
+    }
+    assert_eq!(
         downgrade(verdict(&fault, &resume), Some(true), Some(true)),
         Verdict::SameFunction
     );
@@ -383,6 +405,22 @@ fn a_site_that_is_not_an_instruction_boundary_is_unverifiable() {
         downgrade(verdict(&fault, &resume), None, None),
         Verdict::SameFunction
     );
+}
+
+#[test]
+fn only_a_same_frame_verdict_is_counted_as_the_same_function() {
+    let mut t = Tally::default();
+    t.add(&Verdict::SameFunction);
+    t.add(&Verdict::SameChainedRoot);
+    assert_eq!((t.same, t.cross, t.unverifiable), (2, 0, 0));
+    t.add(&Verdict::InPrologue);
+    t.add(&Verdict::CrossFunction {
+        fault_function: 1,
+        resume_function: 2,
+    });
+    assert_eq!((t.same, t.cross, t.unverifiable), (2, 2, 0));
+    t.add(&Verdict::Unverifiable(String::new()));
+    assert_eq!((t.same, t.cross, t.unverifiable), (2, 2, 1));
 }
 
 #[test]
@@ -396,10 +434,13 @@ fn instruction_starts_come_from_objdump_lines() {
         \x20  140001000:\tsub    rsp,0x28\n\
         \x20  140001004:\tlea    rcx,[rip+0x179]\n\
         \x20  14000100b:\t(bad)\n";
-    let (starts, bad) = instruction_starts(out);
+    let (starts, bad) = instruction_starts(out, u64::MAX);
     assert_eq!(starts, vec![0x1_4000_1000, 0x1_4000_1004, 0x1_4000_100B]);
     assert!(bad);
-    assert!(!instruction_starts("   140001000:\tret\n").1);
+    let upto = (vec![0x1_4000_1000, 0x1_4000_1004], false);
+    assert_eq!(instruction_starts(out, 0x1_4000_1004), upto);
+    assert!(instruction_starts("140001000:\t<unknown>\n", u64::MAX).1);
+    assert!(!instruction_starts("   140001000:\tret\n", u64::MAX).1);
 }
 
 #[test]
@@ -419,7 +460,11 @@ fn redirect_sites_are_the_table() {
 #[test]
 fn exe_path_defaults_next_to_the_workspace() {
     let root = std::path::Path::new("/w/blackops3patch");
-    assert_eq!(exe_path(root, None), Ok(root.join("game/BlackOps3.exe")));
+    assert_eq!(
+        exe_path(root, None),
+        Ok(root.join("game/dump-6A7B6355/BlackOps3.exe"))
+    );
+    assert_eq!(default_dump(), "game/dump-6A7B6355/BlackOps3.devdump.bin");
     assert_eq!(
         exe_path(root, Some(std::ffi::OsString::from("/x/BO3.exe"))),
         Ok(std::path::PathBuf::from("/x/BO3.exe"))

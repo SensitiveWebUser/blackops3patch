@@ -14,7 +14,7 @@ A gap in the numbers is an unused ID.
 - Bad input is dropped, or cut to a safe size, before the game reads it.
 - If a part that filters other players' traffic fails to start, **online play is blocked** for that
   session and a message says so. Campaign, offline and split-screen still work.
-- The patch supports one game version, the latest. On any other it changes nothing and says so.
+- Supported game version: September 2026 (exe from Steam build 24784313). On any other the patch changes nothing and says so.
 
 ### Modes
 
@@ -39,7 +39,8 @@ game started.
 
 With **Debug log** on (`debuglog=1`), `blackops3patch_trace.log` shows:
 
-- at the start, one line per protection: `protect: <ID> <mode> active`, `off` or `NOT ACTIVE: <part>`;
+- at the start, one line per protection: `protect: <ID> <mode> active`, `off`, `NOT ACTIVE: <part>` or, for
+  CFG-017 only, `skipped: game or patch folder is not local`;
 - while you play, counts: `protect: <ID> last Ns: checked N, passed N, blocked N`;
 - each block, or `would block` for a beta that observes, at most once every 5 seconds per protection.
 
@@ -169,7 +170,7 @@ short entry in `crashes.log`.
 | EXC-022 | A crashed game that keeps running | It stops once the entry is written |
 | EXC-023 | A crash handler that is only half installed |  |
 | EXC-028 | The patch starting twice or only in part |  |
-| EXC-029 | Game builds the patch does not know | Nothing is changed and a message says so |
+| EXC-029 | Game builds the patch does not know | Nothing is changed, and a message offers to close the game |
 | EXC-031 | Protections installed twice or out of order |  |
 | EXC-033 | Votes started by other players, and incoming voice | Voice is off until you turn it on |
 | EXC-034 | Game hooks that are missing or misplaced | Groundwork |

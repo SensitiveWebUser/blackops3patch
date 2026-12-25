@@ -330,6 +330,8 @@ impl Parser {
                 id: id.to_owned(),
                 reason: reason.to_owned(),
             });
+        } else if rest.ends_with(" active") {
+            self.forget(id);
         }
     }
 
@@ -833,6 +835,34 @@ mod tests {
                 not_active: vec![NotActive {
                     id: "STEAM-020".into(),
                     reason: "hook hkY not installed".into()
+                }],
+                online_refused: false,
+                rows_missing: false,
+            }
+        );
+    }
+
+    #[test]
+    fn an_active_row_replaces_one_left_by_a_cut_short_block() {
+        let log = [
+            warn("protect: STEAM-020 enforce NOT ACTIVE: hook hkX not installed"),
+            info("protect: NET-034 off"),
+            info("protect: STEAM-020 enforce active"),
+            info("protect: NET-034 enforce active"),
+            warn("protect: NET-042 enforce NOT ACTIVE: its worker is not active"),
+            warn("protect: checklist v1: 1 of 20 NOT ACTIVE; online play unaffected"),
+        ]
+        .concat();
+        assert_eq!(
+            p(&log),
+            LastSession::Checked {
+                at: Some("2026-11-23 15:00:00".into()),
+                counted: 20,
+                off: 0,
+                not_active_count: 1,
+                not_active: vec![NotActive {
+                    id: "NET-042".into(),
+                    reason: "its worker is not active".into()
                 }],
                 online_refused: false,
                 rows_missing: false,

@@ -105,8 +105,7 @@ pub fn subscribed_app(lock: &Mutex<DlcCaches>, appid: i32, steam: impl FnOnce() 
     store_first_wins(lock, Ownership::Subscribed, appid, owns)
 }
 
-/// A hit writes cached outputs only for a cached true answer, so a false answer never hands the
-/// caller bytes Steam did not write.
+/// A hit always writes the outputs, zeros for a cached false answer.
 pub fn download_progress(
     lock: &Mutex<DlcCaches>,
     appid: i32,
@@ -120,13 +119,9 @@ pub fn download_progress(
         g.progress.get(&appid).copied().filter(|p| now < p.next_ms)
     };
     if let Some(p) = hit {
-        return match p.outputs {
-            Some((downloaded, total)) => {
-                write_out(downloaded, total);
-                true
-            }
-            None => false,
-        };
+        let (downloaded, total) = p.outputs.unwrap_or((0, 0));
+        write_out(downloaded, total);
+        return p.outputs.is_some();
     }
     let outputs = steam();
     let entry = Progress {
@@ -337,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn download_progress_false_never_replays_outputs() {
+    fn download_progress_cached_false_writes_zeros() {
         let lock = Mutex::new(DlcCaches::new());
         let first = Outputs::new(33, 44);
         assert!(!download_progress(
@@ -349,7 +344,7 @@ mod tests {
         ));
         assert_eq!(first.get(), (33, 44));
 
-        let later = Outputs::new(0, 0);
+        let later = Outputs::new(33, 44);
         assert!(!download_progress(
             &lock,
             1,
@@ -360,7 +355,7 @@ mod tests {
         assert_eq!(
             later.get(),
             (0, 0),
-            "a cached false answer writes no outputs"
+            "the game reads the outputs without checking the answer"
         );
     }
 }

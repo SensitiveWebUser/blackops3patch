@@ -253,6 +253,50 @@ fn an_export_name_cut_off_by_the_end_of_the_file_is_unterminated() {
 }
 
 #[test]
+fn a_name_longer_than_the_cap_is_unterminated() {
+    for layout in [Layout::File, Layout::Mapped] {
+        for (len, fits) in [(MAX_NAME - 1, true), (MAX_NAME, false)] {
+            let long = "n".repeat(len);
+            let want = (!fits).then_some(Error::UnterminatedName);
+
+            let img = build(&Spec::with_exports(&[(&long, 0x1010)]), layout);
+            let pe = Pe::parse(&img.bytes[..], layout).unwrap();
+            assert_eq!(pe.exports().err(), want, "{layout:?} {len}");
+
+            let present = "a".repeat(300);
+            let spec = Spec {
+                imports: vec![ImportSpec::new("a.dll", &[&present, &long])],
+                ..Spec::default()
+            };
+            let img = build(&spec, layout);
+            let pe = Pe::parse(&img.bytes[..], layout).unwrap();
+            assert_eq!(pe.imports().err(), want, "{layout:?} {len}");
+            assert_eq!(
+                pe.iat_slot(present.as_bytes()),
+                Ok(Some(img.offsets.iat_rvas[0]))
+            );
+            let absent = "b".repeat(300);
+            assert_eq!(
+                pe.iat_slot(absent.as_bytes()),
+                want.map_or(Ok(None), Err),
+                "{layout:?} {len}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_ordinal_index_past_the_function_table_gives_rva_and_ordinal_zero() {
+    let img = build(&Spec::with_exports(&THREE), Layout::File);
+    let mut b = img.bytes.clone();
+    put_u32(&mut b, img.offsets.export_dir_file + 20, 1);
+    let pe = Pe::parse(&b[..], Layout::File).unwrap();
+    let got = pe.exports().unwrap();
+    let got: Vec<_> = got.iter().map(|e| (e.rva, e.ordinal)).collect();
+    assert_eq!(got, [(0, 0), (0, 0), (0x1030, 1)]);
+}
+
+#[test]
 fn an_unreadable_function_or_ordinal_table_gives_rva_zero_not_an_error() {
     let img = build(&Spec::with_exports(&THREE), Layout::File);
     for (field, ordinals) in [(28, [3, 2, 1]), (36, [0; 3])] {

@@ -173,10 +173,21 @@ pub fn redirect_sites() -> Vec<RedirectSite> {
 }
 
 #[derive(Default)]
-struct Tally {
-    same: usize,
-    cross: usize,
-    unverifiable: usize,
+pub(super) struct Tally {
+    pub(super) same: usize,
+    pub(super) cross: usize,
+    pub(super) unverifiable: usize,
+}
+
+impl Tally {
+    pub(super) fn add(&mut self, v: &Verdict) {
+        let t = match v {
+            Verdict::SameFunction | Verdict::SameChainedRoot => &mut self.same,
+            Verdict::CrossFunction { .. } | Verdict::InPrologue => &mut self.cross,
+            Verdict::Unverifiable(_) => &mut self.unverifiable,
+        };
+        *t = t.saturating_add(1);
+    }
 }
 
 impl<'a> Image<'a> {
@@ -212,12 +223,7 @@ impl<'a> Image<'a> {
             let what = match s.target {
                 Target::Resume(resume) => {
                     let v = self.check_pair(s.fault, resume, boundary);
-                    let t = match v {
-                        Verdict::SameFunction | Verdict::SameChainedRoot => &mut tally.same,
-                        Verdict::CrossFunction { .. } | Verdict::InPrologue => &mut tally.cross,
-                        Verdict::Unverifiable(_) => &mut tally.unverifiable,
-                    };
-                    *t = t.saturating_add(1);
+                    tally.add(&v);
                     format!("-> 0x{resume:07X}  {}", describe_verdict(&v))
                 }
                 Target::RipUnchanged => {

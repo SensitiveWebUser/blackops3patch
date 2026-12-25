@@ -19,7 +19,31 @@ die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 step() { printf '\n\033[36m==>\033[0m %s\n' "$*"; }
 note() { printf '    \033[90m%s\033[0m\n' "$*"; }
 
-usage() { sed -n '/^# usage:$/,/^#$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() {
+    cat <<'EOF'
+usage: ./build [options]
+
+With no build option, builds the DLLs and the installers, like --all.
+Options combine; checks and tests run first.
+
+  --all         --dll and --installer
+  --dll         blackops3patch.dll and dsound.dll into out/, PDBs into out/symbols/
+  --installer   the Linux and Windows installers, with the DLLs embedded, into out/
+  --check       formatting, lints, source rules and dependency checks
+  --test        host tests and installer UI tests
+  --debug       build the loose DLLs with full debug info; installers keep release DLLs
+  --release     build release DLLs (the default; the last of --debug and --release wins)
+  --zip         also pack the release DLLs and licence files into a zip in out/
+  --devdump     DLLs that dump the game image, into out/devdump/; never distribute them
+  --native      use the host toolchain instead of a container (Linux only)
+  --shell       open a shell in the build container
+  --clean       remove build output and container caches; takes no other option
+  --print-plan  print what the other options would do, then exit
+  -h, --help    print this help
+
+The container build is the release build; a --native build is not.
+EOF
+}
 
 sha256_stdin() {
     if   command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1

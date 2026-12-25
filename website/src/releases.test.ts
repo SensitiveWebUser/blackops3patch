@@ -37,7 +37,7 @@ test('missing files and files from elsewhere are left out', () => {
 
 test('an error, no network and a stalled reply give no details, and soon', async () => {
   expect(await findDetails(async () => Response.json(release('v0.1.0')))).toMatchObject({ version: '0.1.0' })
-  expect(await findDetails(async () => new Response('{}', { status: 403 }))).toBeNull()
+  expect(await findDetails(async () => Response.json(release('v0.1.0'), { status: 403 }))).toBeNull()
   expect(await findDetails(async () => { throw new TypeError('offline') })).toBeNull()
   const stalled = (_: string, { signal }: RequestInit) => new Promise<Response>((_, reject) => {
     signal!.addEventListener('abort', () => reject(signal!.reason))

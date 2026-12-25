@@ -130,8 +130,12 @@ test('a clear announces nothing new, and a later entry is announced', () => {
   const live = polite(host)
   act(() => set([]))
   expect(live.textContent).toBe(en['log.launching'])
-  act(() => set([keyed(2, { key: 'log.launching' })]))
-  expect(live.textContent).toBe(en['log.launching'])
+  act(() => set([e(2, 'info', 'Checking.')]))
+  expect(live.textContent).toBe('Checking.')
+  const said = live.firstChild
+  act(() => set((all) => [...all, e(3, 'info', 'Checking.')]))
+  expect(live.textContent).toBe('Checking.')
+  expect(live.firstChild === said).toBe(false)
 })
 
 test('an error entry is worded from its raw error', () => {

@@ -6,7 +6,7 @@ use netauth::keys::ClassKey;
 use netauth::limits::*;
 use netauth::session::Kind;
 
-use crate::engine::Sent;
+use crate::engine::{OpenFail, Quiet, Sent};
 use crate::event::{Event, RejectWhy};
 use crate::refusal::Refusal;
 use crate::test_engine;
@@ -33,7 +33,7 @@ fn inits(s: &Side) -> usize {
 fn quiet_failures(s: &Side) {
     assert!(s.env.failed.lock().unwrap().is_empty());
     assert_eq!(s.env.told(Event::LocalLockout), 0);
-    assert!(s.env.fires.lock().unwrap().is_empty());
+    no_alarms(s);
 }
 
 fn first_message_reaches(new: &Side, old: &Side, quiet: u64) {
@@ -115,6 +115,19 @@ fn datagrams_reach_a_restarted_host() {
     }
     assert!(!h.env.got_dg.lock().unwrap().is_empty());
     assert_eq!(inits(&j), 1, "one handshake replaced it");
+}
+
+#[test]
+fn a_resent_message_already_opened_is_dropped_quietly() {
+    let h = Side::new(test_engine!(with_prs), A);
+    let j = Side::new(test_engine!(with_prs), B);
+    established(&h, &j, T0);
+    first_message_reaches(&h, &j, 30_000);
+    assert_eq!(inits(&j), 1);
+    assert_eq!(
+        *h.env.open_fail.lock().unwrap(),
+        [OpenFail::Quiet(Quiet::default())]
+    );
 }
 
 #[test]
@@ -354,6 +367,7 @@ fn a_restarted_hosts_new_password_locks_nobody_out() {
         run(&[&h, &j], at, at + 5_000);
     }
     assert!(ims(&h).is_empty());
+    assert!(j.env.told(Event::Rejected(RejectWhy::WrongPassword)) > 1);
     for s in [&h, &j] {
         assert_eq!(s.env.told(Event::LocalLockout), 0);
         assert_eq!(s.env.told(Event::Rejected(RejectWhy::LockedOut)), 0);

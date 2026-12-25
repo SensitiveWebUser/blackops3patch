@@ -22,11 +22,12 @@ use netauth_engine::refusal::Refusal;
 use netauth_engine::test_engine;
 use netauth_engine::testkit::fixture::{Packet, TestEnv};
 use netauth_engine::testkit::{A, B, T0, drain_jobs, e0};
+use proptest::prelude::{Just, Strategy, any};
 
 use super::*;
 use crate::net::auth::im::LocalSet;
 use crate::net::auth::resolve::{DgGame, JoinHint};
-use crate::net::auth::testkit::test_env;
+use crate::net::auth::testkit::{dropped, label, test_env};
 
 const O: u64 = 0x0110_0001_0000_0099;
 const M: u64 = 0x0110_0001_0000_0042;
@@ -367,6 +368,7 @@ fn tampered_rejected() {
     let (a, b) = (Side::new(test_engine!(), A), Side::new(test_engine!(), B));
     link(&a, &b, 6, T0);
     tables(&a, &b);
+    let nick = label(b.e, A, 3);
     a.send_to(&ip(B), &payload(64, 1), T0);
     let w = a.wire();
     for i in [0, 10, w.len() - 17, w.len() - 9, w.len() - 1] {
@@ -376,7 +378,11 @@ fn tampered_rejected() {
     }
     let mut t = w.clone();
     t[10] ^= 0x01;
+    let _ = dropped(&b.env);
     assert_eq!(b.recv(A, &t, T0), Err(Some(PeerAuthClass::DatagramTag)));
+    assert_eq!(dropped(&b.env), [(nick, DropWhy::Tag)]);
+    assert_eq!(b.recv(O, &t, T0), Err(Some(PeerAuthClass::DatagramTag)));
+    assert_eq!(dropped(&b.env), []);
     assert!(b.recv(A, &w, T0).is_ok());
 }
 
@@ -385,10 +391,12 @@ fn replay_rejected() {
     let (a, b) = (Side::new(test_engine!(), A), Side::new(test_engine!(), B));
     link(&a, &b, 7, T0);
     tables(&a, &b);
+    let nick = label(b.e, A, 4);
     a.send_to(&ip(B), &payload(30, 1), T0);
     let w = a.wire();
     assert!(b.recv(A, &w, T0).is_ok());
     assert_eq!(b.recv(A, &w, T0), Err(Some(PeerAuthClass::DatagramReplay)));
+    assert_eq!(dropped(&b.env), [(nick, DropWhy::Replay)]);
 }
 
 #[test]
@@ -1357,6 +1365,22 @@ fn bundle_hook_sends_an_unsealable_bundle_as_pieces() {
 }
 
 #[test]
+fn bundle_hook_splits_for_the_demonware_limit() {
+    let first = entry(600, 1);
+    let rest = DG_LIMIT_DW - TRAILER + 1 - BUNDLE_PREFIX - first.len() - BUNDLE_ENTRY_HDR;
+    let t = BundleTx::of(bundle(&[first, entry(rest, 2), entry(4, 3)]));
+    let to = raw(B, netadr::TYPE_DEMONWARE);
+    assert_eq!(super::bundle(&to, t.msg(), &t), 1);
+    assert_eq!(t.passed.get(), 0);
+    let mut joined = Vec::new();
+    for (_, p) in t.pieces.borrow().iter() {
+        assert_ne!(send_frame(p, Transport::Demonware), SendFrame::Refuse);
+        joined.extend_from_slice(&p[BUNDLE_PREFIX..]);
+    }
+    assert_eq!(joined, t.bytes[BUNDLE_PREFIX..]);
+}
+
+#[test]
 fn bundle_hook_stops_at_the_first_piece_not_sent() {
     let mut t = BundleTx::of(unsealable());
     t.sends = 0;
@@ -1416,30 +1440,51 @@ fn hooks_never_block_under_contention() {
     assert!(b.recv(A, &w, T0).is_ok());
 }
 
+fn any_netadr() -> impl Strategy<Value = [u8; NETADR_LEN]> {
+    let ty = proptest::prop_oneof![
+        4 => Just(Some(netadr::TYPE_IP)),
+        4 => Just(Some(netadr::TYPE_DEMONWARE)),
+        1 => Just(None),
+    ];
+    (any::<[u8; NETADR_LEN]>(), ty).prop_map(|(mut a, ty)| {
+        if let Some(ty) = ty {
+            a[0] |= 1;
+            a[8..12].copy_from_slice(&ty.to_le_bytes());
+        }
+        a
+    })
+}
+
 proptest::proptest! {
     #[test]
     fn proptest_open_never_panics(
         wire in proptest::collection::vec(proptest::num::u8::ANY, 0..1400),
-        from in proptest::prelude::any::<[u8; NETADR_LEN]>(),
+        from in any_netadr(),
         idx_hit: bool,
     ) {
         let b = Side::new(test_engine!(), B);
         if b.e.sessions.try_read().unwrap().live_for(A).is_none() {
             install(&b, A, 77, 78, [1; 16], [2; 16], T0);
         }
+        b.g.set(&[(A, adr_key(&from))]);
         let mut w = wire;
         let n = w.len();
         if idx_hit && n >= TRAILER {
             w[n - 16..n - 12].copy_from_slice(&77u32.to_le_bytes());
+            w[n - 12..n - 8].copy_from_slice(&1u32.to_le_bytes());
         }
-        let _ = open_received_in(&b.cx(T0), &from, &mut w, 0, &mut RecvCall::default());
+        let mut call = RecvCall::default();
+        let _ = open_received_in(&b.cx(T0), &from, &mut w, 0, &mut call);
+        if idx_hit && adr_key(&from).is_some() && (TRAILER..=DG_RECV_MAX).contains(&n) {
+            proptest::prop_assert!(call.macs > 0);
+        }
         proptest::prop_assert_eq!(held_count(), 0);
     }
 
     #[test]
     fn proptest_seal_never_panics(
         payload in proptest::collection::vec(proptest::num::u8::ANY, 0..1400),
-        to in proptest::prelude::any::<[u8; NETADR_LEN]>(),
+        to in any_netadr(),
     ) {
         let a = Side::new(test_engine!(), A);
         if a.e.sessions.try_read().unwrap().live_for(B).is_none() {
@@ -1447,7 +1492,12 @@ proptest::proptest! {
         }
         a.g.set(&[(B, adr_key(&to))]);
         let _ = send_packet(&a.cx(T0), 0, &to, Some(&payload), || 1);
-        let _ = a.env.take_dg();
+        let sent = a.env.take_dg().len();
+        let sealable = seal::transport_of(&to)
+            .is_some_and(|t| !payload.is_empty() && send_frame(&payload, t) != SendFrame::Refuse);
+        if adr_key(&to).is_some() && sealable && payload[0] != E0_MARKER {
+            proptest::prop_assert_eq!(sent, 1);
+        }
         proptest::prop_assert_eq!(held_count(), 0);
     }
 }
@@ -1638,6 +1688,14 @@ fn new_local_player_found_by_one_fresh_read() {
         Verdict::Accept(_)
     ));
     assert_eq!(reads.load(Ordering::Relaxed), 2);
+    let _ = b.env.fired();
+    b.g.set(&[(A, Some(key(A))), (M, Some(key(M)))]);
+    a.send_to(&ip(B), &e0(M, A, &payload(30, 5)), T0);
+    let mut w = a.wire();
+    let mut call = RecvCall::default();
+    let _ = open_received_in(&cx, &ip(M), &mut w, 0, &mut call);
+    assert_eq!(b.env.fired(), [PeerAuthClass::DatagramIdentity]);
+    assert_eq!((call.macs, reads.load(Ordering::Relaxed)), (0, 2));
 }
 
 #[test]
@@ -1697,6 +1755,18 @@ impl LocalOnlyFeed {
 
 fn loopback() -> [u8; NETADR_LEN] {
     raw(0, netadr::TYPE_LOOPBACK)
+}
+
+#[test]
+fn only_ready_reads_remote_datagrams() {
+    use crate::net::auth::AuthMode;
+    assert_eq!(recv_route(AuthMode::Ready, true), RecvRoute::Auth);
+    for m in [AuthMode::Starting, AuthMode::Unavailable] {
+        assert_eq!(recv_route(m, true), RecvRoute::LocalOnly, "{m:?}");
+    }
+    for m in [AuthMode::Starting, AuthMode::Ready, AuthMode::Unavailable] {
+        assert_eq!(recv_route(m, false), RecvRoute::PassThrough, "{m:?}");
+    }
 }
 
 #[test]
@@ -2028,6 +2098,10 @@ fn a_held_datagram_comes_back_through_the_hook_as_it_arrived() {
     b.g.set(&[(A, Some(key(A)))]);
     rx.left.push_back((ip(A), 0x23, w2));
     let reads = rx.reads;
+    rx.rx.from = ip(M);
+    rx.rx.msg.readcount = 99;
+    rx.rx.msg.target_local_net_id = -1;
+    rx.rx.buf.fill(0xEE);
     let (r, seen) = rx.call(&b);
     assert_eq!((r, rx.reads), (1, reads));
     assert!(seen == want, "{seen:?}\n{want:?}");

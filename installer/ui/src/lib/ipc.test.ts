@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { test, expect, afterEach } from 'bun:test'
+import { readdirSync } from 'node:fs'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 
 import { fakeBackend } from '../testing/fakeBackend'
@@ -31,7 +32,7 @@ test('every command sends the name and argument shape Rust declares', async () =
     await ipc.saveConfig('/games/bo3', { playername: 'Tester' })
     await ipc.install('/games/bo3')
     await ipc.uninstall('/games/bo3')
-    await ipc.launchGame()
+    await ipc.launchGame('/games/bo3')
     await ipc.linuxLaunchOption()
     await ipc.elevate('C:\\Games\\BO3\\', 'uninstall')
     await ipc.startupArgs()
@@ -54,7 +55,7 @@ test('every command sends the name and argument shape Rust declares', async () =
     { cmd: 'save_config', args: { dir: '/games/bo3', cfg: { playername: 'Tester' } } },
     { cmd: 'install', args: { dir: '/games/bo3' } },
     { cmd: 'uninstall', args: { dir: '/games/bo3' } },
-    { cmd: 'launch_game', args: {} },
+    { cmd: 'launch_game', args: { dir: '/games/bo3' } },
     { cmd: 'linux_launch_option', args: {} },
     { cmd: 'elevate', args: { dir: 'C:\\Games\\BO3\\', resume: 'uninstall' } },
     { cmd: 'startup_args', args: {} },
@@ -255,7 +256,7 @@ test('without a webview, setWindowTitle rejects instead of throwing', async () =
 
 test('setWindowTitle goes through the window api', async () => {
   const seen: string[] = []
-  const previous = ipc.setWindowApi({ setTitle: async (s: string) => { seen.push(s) }, onClose: async () => () => {} })
+  const previous = ipc.setWindowApi({ setTitle: async (s: string) => { seen.push(s) }, onClose: async () => () => {}, onFocus: async () => () => {} })
   try {
     await ipc.setWindowTitle('X')
     expect(seen).toEqual(['X'])
@@ -266,7 +267,7 @@ test('setWindowTitle goes through the window api', async () => {
 
 test('work that fails before a close does not stop the window closing', async () => {
   let close: () => Promise<void> = async () => { throw new Error('no listener') }
-  const previous = ipc.setWindowApi({ setTitle: async () => {}, onClose: async (before) => { close = before; return () => {} } })
+  const previous = ipc.setWindowApi({ setTitle: async () => {}, onClose: async (before) => { close = before; return () => {} }, onFocus: async () => () => {} })
   try {
     await ipc.beforeWindowClose(async () => { throw new Error('save failed') })
     await close()
@@ -277,8 +278,13 @@ test('work that fails before a close does not stop the window closing', async ()
   }
 })
 
-test('the page may make exactly the calls it needs, destroying the window on close included', async () => {
-  const capability = await Bun.file(new URL('../../../src-tauri/capabilities/default.json', import.meta.url)).json()
+test('only the main window\'s own page may make calls, and exactly those it needs, destroying the window on close included', async () => {
+  const folder = new URL('../../../src-tauri/capabilities/', import.meta.url)
+  expect(readdirSync(folder)).toEqual(['default.json'])
+  const capability = await Bun.file(new URL('default.json', folder)).json()
+  expect(capability.windows).toEqual(['main'])
+  expect(capability.webviews).toBeUndefined()
+  expect(capability.remote).toBeUndefined()
   expect(capability.permissions.toSorted()).toEqual([
     'clipboard-manager:allow-write-text', 'core:event:allow-listen', 'core:event:allow-unlisten',
     'core:window:allow-destroy', 'core:window:allow-set-title', 'dialog:allow-message', 'dialog:allow-open',

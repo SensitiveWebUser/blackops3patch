@@ -226,7 +226,7 @@ mod sys {
     }
 
     fn shell_open(url: &str) -> bool {
-        use crate::lua::consent::live::sys::wide;
+        use crate::front::wide;
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
         type ShellExecuteWFn = unsafe extern "system" fn(
             *mut c_void,

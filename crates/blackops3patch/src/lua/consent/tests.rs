@@ -186,6 +186,7 @@ struct Fake {
     gated: RefCell<Vec<Option<Answer>>>,
     located: Cell<u32>,
     nameless: bool,
+    unhashable: bool,
     behind_another_box: bool,
     unnameable: Cell<u32>,
     unidentified: Cell<u32>,
@@ -202,6 +203,7 @@ impl Fake {
             gated: RefCell::new(Vec::new()),
             located: Cell::new(0),
             nameless: false,
+            unhashable: false,
             behind_another_box: false,
             unnameable: Cell::new(0),
             unidentified: Cell::new(0),
@@ -218,9 +220,16 @@ impl ConsentEnv for Fake {
         let Ok(path) = core::str::from_utf8(path) else {
             return Located::Unreadable;
         };
-        locate_in(library_paths(path, None, None), open_file, |p| {
-            (!self.nameless).then(|| p.as_bytes().to_vec())
-        })
+        locate_in(
+            library_paths(path, None, None),
+            |p| {
+                File::options()
+                    .read(!self.unhashable)
+                    .write(self.unhashable)
+                    .open(p)
+            },
+            |p| (!self.nameless).then(|| p.as_bytes().to_vec()),
+        )
     }
     fn lookup(&self, sha256: &[u8; 32]) -> Option<Answer> {
         self.answers.borrow().lookup(sha256)
@@ -413,6 +422,51 @@ fn an_unidentified_loadlib_is_asked_once_per_session() {
 }
 
 #[test]
+fn a_found_file_that_cannot_be_hashed_is_asked_about_once_per_session() {
+    let (_d, path) = lib("unhashable", b"MZ unhashable");
+    let load = Verdict::Load {
+        at: Some(path.clone()),
+    };
+    for missing in [Missing::Unanswered, Missing::Skip] {
+        for (reply, verdict) in [
+            (Some(Answer::Allow), &load),
+            (Some(Answer::Deny), &Verdict::Refuse),
+            (None, &Verdict::Refuse),
+        ] {
+            let mut env = Fake::new(Mode::Enforce, reply);
+            env.unhashable = true;
+            for _ in 0..2 {
+                let mut held = Vec::new();
+                assert_eq!(&screen(&path, missing, &env, &mut held), verdict);
+                assert_eq!(held.len(), 1, "held until the original returns");
+            }
+            assert_eq!(
+                env.asked.borrow().as_slice(),
+                [(b"lib.dll".to_vec(), None, path.clone())]
+            );
+            assert!(env.answers.borrow().entries().is_empty());
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_located_file_cannot_be_replaced_while_it_is_held() {
+    let (dir, path) = lib("locked", b"MZ locked");
+    let file = dir.join("lib.dll");
+    let moved = dir.join("moved.dll");
+    let held = live::Live.locate(&path);
+    assert_eq!(located_at(&held).as_deref(), Some(&path[..]));
+    assert!(File::options().write(true).open(&file).is_err());
+    assert!(std::fs::rename(&file, &moved).is_err());
+    assert!(std::fs::remove_file(&file).is_err());
+    drop(held);
+    drop(File::options().write(true).open(&file).unwrap());
+    std::fs::rename(&file, &moved).unwrap();
+    std::fs::remove_file(&moved).unwrap();
+}
+
+#[test]
 fn require_skips_missing_and_unopenable_candidates_without_asking() {
     let dir = lib_dir("skip");
     let gone = dir.join("gone.dll");
@@ -543,7 +597,7 @@ fn paths_in(dir: &std::path::Path, rels: &[&str]) -> Vec<Vec<u8>> {
 fn screen_require_off_and_observe_pass_through() {
     let dir = lib_dir("req-obs");
     std::fs::write(dir.join("m.dll"), b"MZ").unwrap();
-    for mode in [Mode::Off, Mode::Observe] {
+    for (mode, gated) in [(Mode::Off, &[][..]), (Mode::Observe, &[None])] {
         let env = Fake::new(mode, Some(Answer::Deny));
         let mut held = Vec::new();
         assert_eq!(
@@ -552,6 +606,7 @@ fn screen_require_off_and_observe_pass_through() {
         );
         assert_eq!(env.located.get(), 0);
         assert!(held.is_empty());
+        assert_eq!(env.gated.borrow().as_slice(), gated, "{mode:?}");
     }
 }
 
@@ -1242,6 +1297,13 @@ fn an_answers_file_past_the_read_cap_answers_nothing() {
         held.lookup(&[3; 32]),
         None,
         "deleting the file clears a Yes"
+    );
+    held.unsaved.set([4; 32], Answer::Deny, b"no.dll");
+    held.reloaded(Answers::default());
+    assert_eq!(
+        held.lookup(&[4; 32]),
+        Some(Answer::Deny),
+        "the file is readable again"
     );
 }
 

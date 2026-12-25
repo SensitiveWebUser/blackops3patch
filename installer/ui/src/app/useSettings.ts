@@ -114,6 +114,11 @@ export function useSettings({ dir, reloadKey, locked = false, log, onSaved, defa
     setCfg((c) => (c.playername === '' ? { ...c, playername: defaultPlayername } : c))
   }, [defaultPlayername, setCfg])
 
+  const retryFailedSave = useEffectEvent(() => {
+    if (dir && loadedFor.current === dir && lastFailed.current !== null) save(dir, cfg)
+  })
+  useEffect(() => { if (!locked) retryFailedSave() }, [locked])
+
   const edit = (patch: Partial<Config>, options?: EditOptions) => {
     if (dir && loadedFor.current !== dir) return
     const values = mergeCfg(patch)
@@ -146,6 +151,7 @@ export function useSettings({ dir, reloadKey, locked = false, log, onSaved, defa
   const cancelPending = async () => {
     if (dir) drop(dir)
     await lastWrite.current
+    lastFailed.current = null
   }
 
   const retryLoad = () => setRetries((n) => n + 1)

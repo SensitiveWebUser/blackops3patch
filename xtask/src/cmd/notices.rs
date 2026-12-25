@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::notices::{self, NOTICE_FILE, Package, Packages, UNKNOWN};
-use crate::{Workspace, capture, plan, report};
+use crate::{Workspace, capture, plan, report, source_checks};
 
 const SKIPPED_DIRS: [&str; 6] = [
     "src",
@@ -115,20 +115,50 @@ impl Workspace {
         let node_modules = self.root.join(plan::UI_DIR).join("node_modules");
         let mut out = Packages::new();
         for pkg in self.ui_runtime()? {
-            let dir = node_modules.join(&pkg.0);
-            let json = std::fs::read_to_string(dir.join("package.json")).ok();
+            let dir = installed(&node_modules, &pkg);
+            let json = dir
+                .as_ref()
+                .and_then(|d| std::fs::read_to_string(d.join("package.json")).ok());
             let licence = json.as_deref().and_then(notices::package_json_licence);
             let why = if json.is_none() {
-                "not installed (`bun install` in installer/ui first?)"
+                "this version is not installed (`bun install` in installer/ui first?)"
             } else {
                 "no license in its package.json"
             };
-            let dir = dir.is_dir().then_some(dir);
             acc.add(&pkg, dir.as_deref(), licence.as_deref(), "", why)?;
             out.insert(pkg, licence.unwrap_or_else(|| UNKNOWN.to_owned()));
         }
         Ok(out)
     }
+}
+
+/// Finds the copy of `pkg` with its exact version, at the top level or nested in another package.
+fn installed(node_modules: &Path, pkg: &Package) -> Option<PathBuf> {
+    let dir = node_modules.join(&pkg.0);
+    let json = std::fs::read_to_string(dir.join("package.json")).unwrap_or_default();
+    if source_checks::json_version(&json).as_ref() == Some(&pkg.1) {
+        return Some(dir);
+    }
+    subdirs(node_modules)
+        .into_iter()
+        .flat_map(|d| {
+            let scope = d
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('@'));
+            if scope { subdirs(&d) } else { vec![d] }
+        })
+        .find_map(|d| installed(&d.join("node_modules"), pkg))
+}
+
+fn subdirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    out.sort();
+    out
 }
 
 #[derive(Default)]
@@ -217,4 +247,31 @@ fn registry_dirs() -> Result<Vec<PathBuf>> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_dir())
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_js_package_is_read_from_the_copy_with_its_version() {
+        let root = std::env::temp_dir().join(format!("xtask-notices-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, version) in [
+            ("is", "17.0.2"),
+            ("types/node_modules/is", "16.13.1"),
+            ("@s/types/node_modules/is", "15.0.0"),
+        ] {
+            let dir = root.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let json = format!("{{\"name\": \"is\", \"version\": \"{version}\"}}");
+            std::fs::write(dir.join("package.json"), json).unwrap();
+        }
+        let find = |version: &str| installed(&root, &("is".to_owned(), version.to_owned()));
+        assert_eq!(find("17.0.2"), Some(root.join("is")));
+        assert_eq!(find("16.13.1"), Some(root.join("types/node_modules/is")));
+        assert_eq!(find("15.0.0"), Some(root.join("@s/types/node_modules/is")));
+        assert_eq!(find("1.0.0"), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

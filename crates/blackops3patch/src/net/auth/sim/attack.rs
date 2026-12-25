@@ -181,7 +181,7 @@ fn sim_outsider_claims_member_address() {
     assert_eq!(net.p(b).fired(PeerAuthClass::DatagramIdentity), 2);
     let fresh = fixture::adr(0x55);
     let held = net.p(b).refused(Refusal::PathUnverified);
-    send_from(&mut net, o, fresh, &ab, &game_dg(30, 4));
+    send_from(&mut net, o, fresh, &ab, &game_dg(30, 8));
     send_from(&mut net, m, fresh, &ab, &game_dg(30, 5));
     net.frames(6);
     assert!(net.p(b).take_got().is_empty());
@@ -197,7 +197,7 @@ fn sim_outsider_claims_member_address() {
     );
     *net.p(b).table.lock().unwrap() = vec![(xuid(2), adr_key(&fresh))];
     send_from(&mut net, m, fresh, &ab, &game_dg(30, 6));
-    send_from(&mut net, o, fresh, &ab, &game_dg(30, 7));
+    send_from(&mut net, o, fresh, &ab, &game_dg(30, 10));
     net.frames(6);
     let g: Vec<Vec<u8>> = net.p(b).take_got().into_iter().map(|g| g.bytes).collect();
     assert_eq!(g, [game_dg(30, 5), game_dg(30, 6)]);

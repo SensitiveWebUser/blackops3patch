@@ -78,11 +78,16 @@ export function fakeBackend({
 
   const titles: string[] = []
   const closeHandlers = new Set<() => Promise<void>>()
+  const focusHandlers = new Set<(focused: boolean) => unknown>()
   const windowApi = {
     setTitle: async (title: string) => { titles.push(title) },
     onClose: async (before: () => Promise<void>) => {
       closeHandlers.add(before)
       return () => { closeHandlers.delete(before) }
+    },
+    onFocus: async (changed: (focused: boolean) => unknown) => {
+      focusHandlers.add(changed)
+      return () => { focusHandlers.delete(changed) }
     },
   }
 
@@ -107,6 +112,8 @@ export function fakeBackend({
     titles,
     closeListeners: () => closeHandlers.size,
     closeWindow: async () => { await Promise.all([...closeHandlers].map((before) => before())) },
+    focusListeners: () => focusHandlers.size,
+    focusWindow: (...changes: boolean[]) => { for (const f of changes) for (const changed of focusHandlers) changed(f) },
     callsOf: (cmd: string) => calls.filter((c) => c.cmd === cmd).map((c) => c.args),
     on: (cmd: string, fn: Handler) => { handlers[cmd] = fn },
     confirmAnswers: (...bools: boolean[]) => { answers.push(...bools) },

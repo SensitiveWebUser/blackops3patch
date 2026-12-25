@@ -63,11 +63,9 @@ pub fn comment_rule_applicable(rel: &str) -> bool {
     )
 }
 
-const GAME_IMAGE_SIZE: u64 = contracts::game_build::FINGERPRINTS[0].size_of_image[0] as u64;
-
 fn in_game_image(v: u64) -> bool {
-    let base = contracts::game_build::IMAGE_BASE;
-    v < GAME_IMAGE_SIZE || (base..base.saturating_add(GAME_IMAGE_SIZE)).contains(&v)
+    let image = super::hex::address_image();
+    v < image.rva_end || (image.base..image.base.saturating_add(image.rva_end)).contains(&v)
 }
 
 fn round_number(digits: &str) -> bool {
@@ -431,8 +429,8 @@ mod tests {
         assert!(comment_hits("a.rs", "// status 0xC000001D\n").is_empty());
         assert_eq!(comment_hits("a.rs", "// at 0x1D1C594\n").len(), 1);
         assert_eq!(comment_hits("a.rs", "// at 0x2F44198\n").len(), 1);
-        assert_eq!(comment_hits("a.rs", "// at 0x1D75BBFF\n").len(), 1);
-        assert!(comment_hits("a.rs", "// at 0x1D75BC00\n").is_empty());
+        assert_eq!(comment_hits("a.rs", "// at 0x1D75BFFF\n").len(), 1);
+        assert!(comment_hits("a.rs", "// at 0x1D75C000\n").is_empty());
     }
 
     #[test]

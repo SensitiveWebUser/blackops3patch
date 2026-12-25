@@ -2,7 +2,10 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { test, expect, afterEach } from 'bun:test'
 import { render as rtlRender } from '@testing-library/react'
-import { Accordion, Button, Loader, MantineProvider, NativeSelect, Notification, Paper, PasswordInput, Radio, SegmentedControl, Switch, Tabs, TextInput } from '@mantine/core'
+import {
+  Accordion, ActionIcon, Alert, Badge, Button, Code, Group, HoverCard, Loader, MantineProvider, NativeSelect, Notification, Paper, PasswordInput, Radio, SegmentedControl,
+  Stack, Switch, Table, Tabs, Text, TextInput, ThemeIcon, Title, UnstyledButton, VisuallyHidden,
+} from '@mantine/core'
 import en from '../i18n/en'
 import { ACCENT, colorSchemeOf, providerProps, theme } from './theme'
 import { contrastRatio } from '../testing/contrast'
@@ -106,6 +109,7 @@ test('the theme names the parts bridge.css and base.css style, in the shape thei
       <Loader />
       <Button>B</Button>
       <SegmentedControl data={['a', 'b']} />
+      <Alert color="warn" title="T">A</Alert>
     </MantineProvider>,
   )
   const one = (sel: string) => {
@@ -124,6 +128,20 @@ test('the theme names the parts bridge.css and base.css style, in the shape thei
   one('.ui-loader')
   one('button.ui-button')
   one('.ui-segments')
+  one('.ui-alert .ui-alert-title')
+  one('.ui-alert .ui-alert-message')
+})
+
+test('an alert takes its colours from its tone', () => {
+  const { container } = rtlRender(
+    <MantineProvider {...providerProps} env="test"><Alert color="warn">W</Alert><Alert color="note">N</Alert></MantineProvider>,
+  )
+  const colours = [...container.querySelectorAll<HTMLElement>('.ui-alert')]
+    .map(({ style }) => ['--alert-bg', '--alert-bd', '--alert-color'].map((name) => style.getPropertyValue(name)))
+  expect(colours).toEqual([
+    ['var(--warn-soft)', '1px solid var(--warn-line)', 'var(--warn-text)'],
+    ['var(--surface-2)', '1px solid var(--line)', 'var(--text)'],
+  ])
 })
 
 test('our stylesheets reach Mantine only through those class names, never its generated .mantine-* ones', async () => {
@@ -154,12 +172,40 @@ test('every input puts its hint under the control, from the theme rather than pe
   expect(input.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })
 
-test('a NativeSelect finds every Mantine class it renders in a stylesheet mantine.css imports', async () => {
+test('the Mantine components the app uses find every class they render in a stylesheet mantine.css imports', async () => {
   const css = await readCss('mantine/mantine.css')
   const layers = [...css.matchAll(/@import '(@mantine\/[^']+)';/g)].map(([, path = '']) => path)
   const imported = (await Promise.all(layers.map((path) => Bun.file(new URL(`../../node_modules/${path}`, import.meta.url)).text()))).join('\n')
-  const { container } = rtlRender(<MantineProvider {...providerProps} env="test"><NativeSelect aria-label="Theme" data={['Light']} /></MantineProvider>)
+  const { container } = rtlRender(
+    <MantineProvider {...providerProps} env="test">
+      <NativeSelect aria-label="Theme" data={['Light']} />
+      <TextInput label="Name" description="Hint" />
+      <PasswordInput label="Secret" />
+      <Switch label="On" />
+      <Radio label="R" value="r" />
+      <SegmentedControl data={['a', 'b']} />
+      <Tabs value="a"><Tabs.List><Tabs.Tab value="a">A</Tabs.Tab></Tabs.List><Tabs.Panel value="a">P</Tabs.Panel></Tabs>
+      <Accordion value="x"><Accordion.Item value="x"><Accordion.Control>X</Accordion.Control><Accordion.Panel>Y</Accordion.Panel></Accordion.Item></Accordion>
+      <HoverCard initiallyOpened withinPortal={false}><HoverCard.Target><button>H</button></HoverCard.Target><HoverCard.Dropdown>D</HoverCard.Dropdown></HoverCard>
+      <Table><Table.Thead><Table.Tr><Table.Th>H</Table.Th></Table.Tr></Table.Thead><Table.Tbody><Table.Tr><Table.Td>D</Table.Td></Table.Tr></Table.Tbody></Table>
+      <Alert title="T">A</Alert>
+      <Notification>N</Notification>
+      <Button>B</Button>
+      <ActionIcon>I</ActionIcon>
+      <UnstyledButton>U</UnstyledButton>
+      <Title>T</Title>
+      <Text>T</Text>
+      <Code block>C</Code>
+      <Badge>B</Badge>
+      <ThemeIcon>I</ThemeIcon>
+      <Loader />
+      <Group><Stack><Paper>P</Paper></Stack></Group>
+      <VisuallyHidden>V</VisuallyHidden>
+    </MantineProvider>,
+  )
+  await settle()
   const classes = new Set([...container.querySelectorAll('*')].flatMap((el) => [...el.classList].filter((c) => /^m_[\da-f]+$/.test(c))))
   expect([...classes].filter((c) => !imported.includes(`.${c}`))).toEqual([])
+  expect(container.querySelector('[role="dialog"]')).not.toBe(null)
   expect(classes.size).toBeGreaterThan(1)
 })

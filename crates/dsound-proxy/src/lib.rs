@@ -7,6 +7,10 @@
 pub mod activation;
 pub mod attach;
 pub mod forwarders;
+#[cfg(windows)]
+#[path = "../../blackops3patch/src/front.rs"]
+#[allow(dead_code)]
+mod front;
 mod paths;
 pub mod proxy_log;
 pub mod real;

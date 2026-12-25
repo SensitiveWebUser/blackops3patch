@@ -139,9 +139,7 @@ fn shrink(t: &Target, mut b: Vec<u8>, why: &str, current: &Current) -> Vec<u8> {
 }
 
 fn save(t: &Target, b: &[u8]) -> String {
-    let hash = b.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &x| {
-        (h ^ u64::from(x)).wrapping_mul(0x100_0000_01B3)
-    });
+    let hash = game_data::patches::code_hash(b.iter());
     let dir = std::env::var_os("BO3P_FUZZ_OUT").map_or_else(std::env::temp_dir, PathBuf::from);
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(format!("{}-{hash:016x}", t.name));
@@ -336,7 +334,7 @@ mod tests {
         assert!(text.contains("too long"), "{text}");
         assert!(text.contains(&hex(&[1; 20])), "{text}");
         assert!(saved.contains(&vec![1; 20]), "{saved:?}");
-        assert!(text.contains("hangs"), "{text}");
+        assert!(text.contains("panics-then-hangs: hangs; input"), "{text}");
     }
 
     #[test]
@@ -353,7 +351,8 @@ mod tests {
     fn a_hang_prints_and_saves_its_input() {
         let (code, text, saved) = run_child("hangs");
         assert_eq!(code, Some(1), "{text}");
-        assert!(text.contains("hangs") && text.contains("ababab"), "{text}");
+        assert!(text.contains("hangs: hangs; input"), "{text}");
+        assert!(text.contains("ababab"), "{text}");
         assert_eq!(saved, [[0xAB; 3]]);
     }
 

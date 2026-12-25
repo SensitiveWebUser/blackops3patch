@@ -51,6 +51,20 @@ test('uninstall that needs elevation offers it, like install', async () => {
   expect(lines.at(-1)?.text).toBe(t('error.elevateFailed'))
 })
 
+test('an accepted elevation closes this window without an error of its own', async () => {
+  for (const action of ['install', 'uninstall'] as const) {
+    lines.length = 0
+    const b = fakeBackend({ state: STATES.full, confirms: action === 'uninstall' ? [true] : [], overrides: {
+      [action]: () => { throw ipc.NEEDS_ELEVATION }, elevate: () => true, 'plugin:process|exit': () => null } })
+    const h = renderHook(() => useInstaller({ log, onFirstProbe() {} }))
+    await settle(); await act(() => h.result.current[action]())
+    expect(b.callsOf('elevate')).toEqual([{ dir: '/game', resume: action }])
+    expect(b.callsOf('plugin:process|exit')).toEqual([{ code: 0 }])
+    expect(lines.map((l) => l.text)).not.toContain(t('error.elevateFailed'))
+    h.unmount()
+  }
+})
+
 test('a denied install that is not NEEDS_ELEVATION offers no elevation', async () => {
   const { callsOf } = fakeBackend({ overrides: { install: () => { throw 'ACCESS_DENIED' } } })
   const h = renderHook(() => useInstaller({ log, onFirstProbe() {} }))
@@ -275,12 +289,14 @@ test('an uninstall that kept a damaged dsound.dll aside names the file', async (
   expect(lines.at(-1)?.text).toContain(kept)
 })
 
-test('an install that kept an earlier backup names the file', async () => {
+test('an install that kept an earlier backup names both files', async () => {
+  const moved = 'dsound.dll.before-blackops3patch'
   const kept = 'dsound.dll.before-blackops3patch.older'
   fakeBackend({ state: STATES.notInstalled, overrides: {
-    install: () => ({ exports_verified: 2, displaced_dsound: 'dsound.dll.before-blackops3patch', older_backup: kept }) } })
+    install: () => ({ exports_verified: 2, displaced_dsound: moved, older_backup: kept }) } })
   const h = renderHook(() => useInstaller({ log, onFirstProbe() {} }))
   await settle(); await act(() => h.result.current.install(CFG))
+  expect(lines.map((l) => l.text)).toContain(t('install.displacedDsound', { backup: moved }))
   expect(lines.some((l) => l.text.includes(kept))).toBe(true)
 })
 
@@ -464,6 +480,37 @@ test('mod answers arrive as entries plus the file time in milliseconds', async (
   const h = renderHook(() => useInstaller({ log, onFirstProbe: () => {} }))
   await settle()
   expect(h.result.current.modAnswers).toEqual({ entries: [MOD_A, MOD_B], modifiedMs: 1_790_000_000_000 })
+})
+
+test('a new folder whose mod answers cannot be read does not show the last folder\'s', async () => {
+  const fake = fakeBackend({ candidates: ['/a', '/b'], modAnswers: [MOD_A] })
+  const h = renderHook(() => useInstaller({ log, onFirstProbe: () => {} })); await settle()
+  expect(h.result.current.modAnswers.entries).toEqual([MOD_A])
+  fake.on('list_mod_answers', () => { throw 'ACCESS_DENIED' })
+  await act(() => h.result.current.choose('/b'))
+  expect(h.result.current.modAnswers.entries).toEqual([])
+  expect(lines.filter((l) => l.tone === 'error').map((l) => l.text)).toEqual([t('mods.loadFailed', { reason: t('error.ACCESS_DENIED') })])
+})
+
+test('coming back to the window lists the mod answers given in game, and logs a lasting read failure once', async () => {
+  const fake = fakeBackend({ state: STATES.full })
+  const h = renderHook(() => useInstaller({ log, onFirstProbe: () => {} })); await settle()
+  const comeBack = async () => { act(() => fake.focusWindow(false, true)); await settle() }
+  fake.on('list_mod_answers', () => ({ entries: [MOD_A], modified_secs: null }))
+  await comeBack()
+  expect(h.result.current.modAnswers.entries).toEqual([MOD_A])
+  fake.on('list_mod_answers', () => { throw 'ACCESS_DENIED' })
+  const failures = () => lines.filter((l) => l.error === 'ACCESS_DENIED').length
+  await comeBack(); await comeBack()
+  expect(h.result.current.modAnswers.entries).toEqual([MOD_A])
+  expect(failures()).toBe(1)
+  fake.on('list_mod_answers', () => ({ entries: [MOD_A], modified_secs: null }))
+  await comeBack()
+  fake.on('list_mod_answers', () => { throw 'ACCESS_DENIED' })
+  await comeBack()
+  expect(failures()).toBe(2)
+  await act(() => h.result.current.choose('/b')); await settle()
+  expect(failures()).toBe(3)
 })
 
 test('a mod answers file with no time keeps modifiedMs null', async () => {

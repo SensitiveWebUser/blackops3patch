@@ -9,10 +9,10 @@ use std::os::windows::io::{FromRawHandle as _, IntoRawHandle as _, RawHandle};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD, RtlPcToFileHeader, SetUnhandledExceptionFilter,
+    CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD, SetUnhandledExceptionFilter,
 };
 use windows_sys::Win32::System::LibraryLoader::{
-    GetModuleFileNameA, GetModuleHandleA, GetProcAddress,
+    GetModuleFileNameW, GetModuleHandleA, GetProcAddress,
 };
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_IMAGE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ,
@@ -170,35 +170,106 @@ struct LiveModules;
 
 impl ModuleTable for LiveModules {
     fn code_image_base(&self, addr: u64) -> Option<u64> {
-        let a = usize::try_from(addr).ok()?;
-        // SAFETY: MEMORY_BASIC_INFORMATION is plain data; all-zero is a valid value.
-        let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { core::mem::zeroed() };
-        let want = core::mem::size_of::<MEMORY_BASIC_INFORMATION>();
-        // SAFETY: VirtualQuery fails for addresses it cannot describe; `mbi` is a valid out-buffer.
-        let got = unsafe { VirtualQuery(a as *const c_void, &mut mbi, want) };
         let exec =
             PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        (got == want && mbi.State == MEM_COMMIT && mbi.Type == MEM_IMAGE && mbi.Protect & exec != 0)
-            .then_some(mbi.AllocationBase as u64)
+        image_region(addr)
+            .filter(|m| m.Protect & exec != 0)
+            .map(|m| m.AllocationBase as u64)
     }
 
     fn file_name(&self, base: u64, out: &mut ModuleName) -> bool {
-        module_file_name(base as *mut c_void, out)
+        crash_module_name(base, out)
     }
 }
 
+/// The memory region of a loaded image that holds `addr`, without the loader's lock.
+fn image_region(addr: u64) -> Option<MEMORY_BASIC_INFORMATION> {
+    // SAFETY: MEMORY_BASIC_INFORMATION is plain data; all-zero is a valid value.
+    let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { core::mem::zeroed() };
+    let want = core::mem::size_of::<MEMORY_BASIC_INFORMATION>();
+    // SAFETY: VirtualQuery fails for addresses it cannot describe; `mbi` is a valid out-buffer.
+    let got = unsafe { VirtualQuery(addr as *const c_void, &mut mbi, want) };
+    (got == want && mbi.State == MEM_COMMIT && mbi.Type == MEM_IMAGE).then_some(mbi)
+}
+
+fn image_base(addr: u64) -> u64 {
+    image_region(addr).map_or(0, |m| m.AllocationBase as u64)
+}
+
+/// Runs `f` with the loader's lock, or not at all: a stuck thread may hold it for good.
+fn with_loader_lock(f: impl FnOnce() -> bool) -> bool {
+    type Lock = unsafe extern "system" fn(u32, *mut u32, *mut usize) -> i32;
+    type Unlock = unsafe extern "system" fn(u32, usize) -> i32;
+    const TRY_ONLY: u32 = 2;
+    const ACQUIRED: u32 = 1;
+    const TRIES: u32 = 20;
+    let Some(fns) = EXC.crash_fns.get() else {
+        return false;
+    };
+    if fns.lock_loader == 0 || fns.unlock_loader == 0 {
+        return false;
+    }
+    for _ in 0..TRIES {
+        let (mut state, mut cookie) = (0u32, 0usize);
+        // SAFETY: ntdll's LdrLockLoaderLock export, with valid out-pointers.
+        let status = unsafe {
+            core::mem::transmute::<usize, Lock>(fns.lock_loader)(TRY_ONLY, &mut state, &mut cookie)
+        };
+        if status == 0 && state == ACQUIRED {
+            let r = f();
+            // SAFETY: ntdll's LdrUnlockLoaderLock export, with the cookie of the lock just taken.
+            unsafe { core::mem::transmute::<usize, Unlock>(fns.unlock_loader)(0, cookie) };
+            return r;
+        }
+        // SAFETY: no preconditions; takes no lock.
+        unsafe { Sleep(1) };
+    }
+    false
+}
+
+fn crash_module_name(base: u64, out: &mut ModuleName) -> bool {
+    if let Some(k) = KNOWN.get()
+        && let Some((_, name)) = k.bases.iter().zip(&k.names).find(|(b, _)| **b == base)
+    {
+        *out = *name;
+        return out.len != 0;
+    }
+    with_loader_lock(|| module_file_name(base as *mut c_void, out))
+}
+
+/// The wide call fills the buffer directly; the ANSI one would need the process heap.
 fn module_file_name(base: *mut c_void, out: &mut ModuleName) -> bool {
-    let cap = u32::try_from(out.bytes.len()).unwrap_or(0);
-    // SAFETY: the buffer is `cap` bytes; a non-module address makes the call return 0.
-    let n = unsafe { GetModuleFileNameA(base, out.bytes.as_mut_ptr(), cap) };
-    let n = usize::try_from(n).unwrap_or(0).min(out.bytes.len());
-    let got = out.bytes.get(..n).unwrap_or(&[]);
-    out.len = got.iter().position(|&b| b == 0).unwrap_or(n);
+    let mut wide = [0u16; 260];
+    let cap = u32::try_from(wide.len()).unwrap_or(0);
+    // SAFETY: the buffer is `cap` units; a non-module address makes the call return 0.
+    let n = unsafe { GetModuleFileNameW(base, wide.as_mut_ptr(), cap) };
+    whole_path(&wide, usize::try_from(n).unwrap_or(0), out)
+}
+
+/// A path that was cut, by the system or by `out`, is no path: its last part may be a folder.
+fn whole_path(wide: &[u16], n: usize, out: &mut ModuleName) -> bool {
+    out.len = 0;
+    if n >= wide.len() {
+        return false;
+    }
+    let units = wide.iter().take(n).copied().take_while(|u| *u != 0);
+    for c in char::decode_utf16(units) {
+        let mut bytes = [0u8; 4];
+        let c = c.unwrap_or('?').encode_utf8(&mut bytes).as_bytes();
+        let end = out.len.saturating_add(c.len());
+        let Some(to) = out.bytes.get_mut(out.len..end) else {
+            out.len = 0;
+            return false;
+        };
+        to.copy_from_slice(c);
+        out.len = end;
+    }
     out.len != 0
 }
 
 struct KnownModules {
     bases: [u64; 3],
+    names: [ModuleName; 3],
     windows_dir: ModuleName,
 }
 
@@ -230,8 +301,16 @@ fn capture_known_modules() -> KnownModules {
     if n < cap {
         windows_dir.len = usize::try_from(n).unwrap_or(0);
     }
+    let bases = [game, own as u64, proxy];
+    let mut names = [ModuleName::default(); 3];
+    for (base, name) in bases.iter().zip(&mut names) {
+        if *base != 0 {
+            module_file_name(*base as *mut c_void, name);
+        }
+    }
     KnownModules {
-        bases: [game, own as u64, proxy],
+        bases,
+        names,
         windows_dir,
     }
 }
@@ -262,6 +341,8 @@ pub fn install_hook() -> bool {
     open_log();
     let _ = EXC.crash_fns.set(CrashFns {
         nt_suspend_process: proc_address(c"ntdll", c"NtSuspendProcess"),
+        lock_loader: proc_address(c"ntdll", c"LdrLockLoaderLock"),
+        unlock_loader: proc_address(c"ntdll", c"LdrUnlockLoaderLock"),
     });
     let zw = proc_address(c"ntdll.dll", c"ZwContinue");
     if zw == 0 {
@@ -281,6 +362,22 @@ pub fn install_hook() -> bool {
     ok
 }
 
+/// What a crash would meet now: whether the dispatcher hook and the last-chance filter are ours.
+#[cfg(feature = "devdump")]
+pub fn still_in_place() -> (bool, bool) {
+    let d = proc_address(c"ntdll.dll", c"KiUserExceptionDispatcher") as u64;
+    let hook = except_hook as *const () as usize as u64;
+    let ours = unhandled_filter as *const () as usize;
+    // SAFETY: a filter of the right signature in this never-unloaded module.
+    let filter = unsafe { SetUnhandledExceptionFilter(Some(unhandled_filter)) };
+    // SAFETY: puts back the filter that was just read.
+    unsafe { SetUnhandledExceptionFilter(filter) };
+    (
+        dispatcher::still_installed(&LiveCode, d, hook),
+        filter.is_some_and(|f| f as usize == ours),
+    )
+}
+
 fn install_unhandled_filter() {
     EXC.previous_filter.get_or_init(|| {
         // SAFETY: a filter of the right signature in this never-unloaded module.
@@ -298,7 +395,7 @@ unsafe extern "system" fn unhandled_filter(info: *const EXCEPTION_POINTERS) -> i
     {
         // SAFETY: just checked; nothing else uses them during the call.
         let (er, ctx) = unsafe { (&*p.ExceptionRecord, &mut *p.ContextRecord) };
-        if super::log_when_unhandled(er.ExceptionFlags) {
+        if super::log_when_unhandled(er.ExceptionCode as u32, er.ExceptionFlags) {
             crash_branch(
                 er,
                 ctx,
@@ -338,7 +435,7 @@ fn apply(ctx: &mut CONTEXT, e: Edits) {
     set(&mut ctx.Rsp, e.rsp);
 }
 
-/// Takes no lock of ours and does not allocate.
+/// Takes no lock of ours.
 pub unsafe extern "system" fn except_hook(er: *mut EXCEPTION_RECORD, ctx: *mut CONTEXT) {
     if er.is_null() || ctx.is_null() {
         return;
@@ -363,7 +460,15 @@ pub unsafe extern "system" fn except_hook(er: *mut EXCEPTION_RECORD, ctx: *mut C
                 script_branch(g, er, ctx);
             }
         }
-        Decision::Dump { stack_len, fatal } => crash_branch(er, ctx, stack_len, fatal),
+        Decision::Dump { stack_len, fatal } => {
+            #[cfg(feature = "devdump")]
+            if let Some(mut out) = crash_out() {
+                // SAFETY: no preconditions.
+                let thread = unsafe { GetCurrentThreadId() };
+                super::crash::render_hook_reached(&mut out, fault.address, thread);
+            }
+            crash_branch(er, ctx, stack_len, fatal)
+        }
     }
 }
 
@@ -413,7 +518,7 @@ fn script_branch(game: &game_data::Game, er: &EXCEPTION_RECORD, ctx: &mut CONTEX
             );
         }
         crate::report::show_fatal_script_error();
-        std::process::exit(0);
+        crate::close_game::end_now();
     }
     resume(ctx);
 }
@@ -456,8 +561,9 @@ fn crash_branch(er: &EXCEPTION_RECORD, ctx: &CONTEXT, stack_len: usize, fatal: b
     };
     if super::claim_dump(&EXC.dump_owner, self_tid, fatal, &mut wait) == Claim::Write {
         if let Some(mut out) = crash_out() {
+            super::render_crash_start(&mut out, &header(), er.ExceptionCode as u32);
             let entry = crash_entry(er, ctx, stack_len);
-            super::render_crash_entry(&mut out, &header(), &entry, &LiveStack);
+            super::render_crash_details(&mut out, &entry, &LiveStack);
         }
         EXC.dump_owner.store(0, Ordering::SeqCst);
         if fatal {
@@ -471,18 +577,16 @@ fn crash_branch(er: &EXCEPTION_RECORD, ctx: &CONTEXT, stack_len: usize, fatal: b
 
 fn crash_entry(er: &EXCEPTION_RECORD, ctx: &CONTEXT, stack_len: usize) -> CrashEntry {
     let address = er.ExceptionAddress as u64;
-    let mut module_base: *mut c_void = core::ptr::null_mut();
-    // SAFETY: RtlPcToFileHeader only walks the loader's module list; the out pointer is valid.
-    unsafe { RtlPcToFileHeader(er.ExceptionAddress, &mut module_base) };
+    let module_base = image_base(address);
     let mut module = ModuleName::default();
-    if !module_base.is_null() {
-        let _ = module_file_name(module_base, &mut module);
+    if module_base != 0 {
+        let _ = crash_module_name(module_base, &mut module);
     }
-    let game_base = match GAME.get() {
-        Some(g) => g.base as u64,
-        // SAFETY: GetModuleHandleA(NULL) reads the process image base; no preconditions.
-        None => (unsafe { GetModuleHandleA(core::ptr::null()) }) as u64,
-    };
+    let game_base = GAME
+        .get()
+        .map(|g| g.base as u64)
+        .or_else(|| KNOWN.get().and_then(|k| k.bases.first().copied()))
+        .unwrap_or(0);
     let known = match KNOWN.get() {
         Some(k) => Known {
             bases: k.bases,
@@ -499,7 +603,7 @@ fn crash_entry(er: &EXCEPTION_RECORD, ctx: &CONTEXT, stack_len: usize) -> CrashE
         game_base,
         culprit,
         module,
-        module_base: module_base as u64,
+        module_base,
         address,
         regs: Regs {
             rax: ctx.Rax,

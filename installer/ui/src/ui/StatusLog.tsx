@@ -67,7 +67,7 @@ export default function StatusLog({
 
   return (
     <>
-      <VisuallyHidden component="p" aria-live="polite" aria-atomic="true">{announced.text}</VisuallyHidden>
+      <VisuallyHidden component="p" aria-live="polite" aria-atomic="true"><span key={announced.id}>{announced.text}</span></VisuallyHidden>
 
       <div className="log" {...rest}>
         <UnstyledButton

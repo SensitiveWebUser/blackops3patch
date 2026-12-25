@@ -292,6 +292,16 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_half_open_range_pattern_is_found() {
+        let src =
+            "fn f() { matches!(n, 1..5000); match n { ..4096 => {} 2..=3000 => {} _ => {} } }";
+        assert_eq!(
+            whats(src),
+            [3000, 4096, 5000].map(|n| format!("pattern {n}"))
+        );
+    }
+
+    #[test]
     fn named_negative_numbers_are_found_too() {
         let src = "const L: i32 = -1000;\nconst M: i64 = -2000 as i64;\n\
                    fn f() { if x == L {} if x == -L {} match y { M => {} _ => {} } }";

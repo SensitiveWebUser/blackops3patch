@@ -2,6 +2,7 @@ crates/blackops3patch/src/arxan.rs SCAN_CHUNK 0x10000 address  # read chunk
 crates/blackops3patch/src/config_watch.rs MSVC_RAND_ADD 2_531_011 address  # MSVC CRT rand()
 crates/blackops3patch/src/config_watch.rs MSVC_RAND_MUL 214_013 address  # MSVC CRT rand()
 crates/blackops3patch/src/devdump.rs PAGE_NOACCESS 0x01 layout  # Win32 page protection
+crates/blackops3patch/src/devdump.rs PROGRESS_BYTES 0x4000000 address
 crates/blackops3patch/src/devdump.rs WRITE_BUFFER 0x10_0000 address  # file write buffer
 crates/blackops3patch/src/exceptions/crash.rs DAYS_PER_ERA 146_097 address  # calendar
 crates/blackops3patch/src/exceptions/crash.rs DAYS_TO_EPOCH 719_468 address  # calendar

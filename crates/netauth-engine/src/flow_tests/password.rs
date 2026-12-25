@@ -3,6 +3,7 @@
 
 use netauth::session::Kind;
 
+use crate::engine::Sent;
 use crate::event::{Event, RejectWhy};
 use crate::test_engine;
 use crate::testkit::fixture::*;
@@ -106,9 +107,26 @@ fn a_handshake_in_flight_does_not_outlive_the_password() {
     settle(&[&h, &x], T0, &|p| p.hs_kind() != Some(CONFIRM));
     assert_eq!(h.pending(), (0, 1));
     h.password(b"secret");
+    h.flush(T0 + 1_000);
+    assert_eq!(h.pending(), (0, 0));
+    assert!(h.env.failed.lock().unwrap().is_empty());
     settle(&[&h, &x], T0 + 1_000, &all);
     settle(&[&h, &x], T0 + 2_000, &all);
     assert!(h.live(B).is_none());
+}
+
+#[test]
+fn a_message_waiting_on_a_handshake_goes_out_under_the_new_password() {
+    let h = Side::new(test_engine!(with_prs), A);
+    let x = Side::new(test_engine!(with_prs), B);
+    assert_eq!(h.send_im(B, b"hello", T0), Sent::Queued);
+    settle(&[&h, &x], T0, &|p| p.hs_kind() != Some(INIT));
+    assert_eq!(h.pending(), (1, 0));
+    h.password(b"secret");
+    x.password(b"secret");
+    settle(&[&h, &x], T0 + 1_000, &all);
+    assert_eq!(got(&x), 1);
+    assert!(h.env.failed.lock().unwrap().is_empty());
 }
 
 fn left_after_a_change(h: &Side, b: &Side) {

@@ -35,7 +35,7 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
   const [tab, setTab] = useState<TabId>(TAB_IDS[0])
 
   const {
-    dir, candidates, otherCopy, adoptions, state, info, launchOption, platformKnown, probed, busy, launching, modAnswers, resumeFor, lastSession,
+    dir, candidates, otherCopy, adoptions, state, info, launchOption, platformKnown, probed, used, busy, launching, modAnswers, resumeFor, lastSession,
     refresh, browse, choose, install, uninstall, launch, clearModAnswer, clearModAnswers, resumed,
   } = useInstaller({
     log,
@@ -99,7 +99,8 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
   const autoLaunch = useAutoLaunch({
     enabled: prefs.autolaunchgame === true && !autoLaunchChosen,
     allowed: probed && platformKnown && !resumeRun && busy === null && !launching && !elevated && setup === 'closed'
-      && autoLaunchAllowed({ level: fileProt.level, isLinux: launchOption !== null, launchOptionConfirmed: confirmed, otherCopy }),
+      && autoLaunchAllowed({ level: prot.level, isLinux: launchOption !== null, launchOptionConfirmed: confirmed, otherCopy }),
+    late: used,
     launch: launchChecked,
     log,
   })

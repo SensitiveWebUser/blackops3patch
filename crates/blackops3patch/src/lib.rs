@@ -5,11 +5,15 @@
 pub mod arxan;
 #[cfg(test)]
 mod attacks;
+#[cfg(windows)]
+pub mod close_game;
 pub mod config_watch;
 #[cfg(feature = "devdump")]
 pub mod devdump;
 pub mod exceptions;
 pub mod exports;
+#[cfg(windows)]
+pub mod front;
 pub mod game;
 #[cfg(any(test, feature = "devdump"))]
 pub mod hang;

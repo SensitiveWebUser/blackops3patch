@@ -3,7 +3,9 @@
 
 use super::*;
 use contracts::game_build::GameBuild;
-use game_data::Rva;
+use game_data::memory::fake::FakeMemory;
+use game_data::patches::code_hash;
+use game_data::{MemoryExt, Rva};
 
 fn directive(input: &[u8]) -> (Directive, Vec<u8>) {
     let mut out = [0x5Au8; INPUT_CAP];
@@ -346,6 +348,11 @@ fn idle_update_only_in_campaign_case_sensitive() {
 
 #[test]
 fn memory_patch_writes_resolve_against_the_build() {
+    const AROUND: Around = Around {
+        before: 1,
+        after: 1,
+        hash: 7,
+    };
     const PATCHES: [BytePatch; 2] = [
         BytePatch {
             name: "a",
@@ -353,6 +360,7 @@ fn memory_patch_writes_resolve_against_the_build() {
             protect_len: 4,
             write_at: Rva(0x1EEA633),
             bytes: &[0xB7],
+            around: AROUND,
         },
         BytePatch {
             name: "b",
@@ -360,6 +368,7 @@ fn memory_patch_writes_resolve_against_the_build() {
             protect_len: 5,
             write_at: Rva(0x1964766),
             bytes: &[0x90; 5],
+            around: AROUND,
         },
     ];
     let base = 0x1_4000_0000usize;
@@ -374,6 +383,69 @@ fn memory_patch_writes_resolve_against_the_build() {
     assert_eq!(w[1].at, base + 0x1964766);
     assert_eq!((w[0].name, w[1].name), ("a", "b"));
     assert_eq!(w.len(), 2);
+    assert_eq!(w[0].around, AROUND);
+}
+
+const SITE: usize = 0x1000;
+const SITE_CODE: [u8; 9] = [1, 2, 3, 0xAA, 0xBB, 4, 5, 6, 7];
+
+fn site_patch() -> PatchWrite {
+    PatchWrite {
+        name: "p",
+        at: SITE + 3,
+        protect_at: SITE + 3,
+        protect_len: 2,
+        bytes: &[0x90; 2],
+        around: Around {
+            before: 3,
+            after: 4,
+            hash: code_hash([1, 2, 3, 4, 5, 6, 7].iter()),
+        },
+    }
+}
+
+fn apply_to(code: &[u8], sticks: bool) -> (bool, usize, Vec<u8>) {
+    struct Site(std::cell::RefCell<FakeMemory>);
+    impl Memory for Site {
+        fn read(&self, addr: usize, out: &mut [u8]) -> Result<(), game_data::Unreadable> {
+            self.0.borrow().read(addr, out)
+        }
+    }
+    let mut m = FakeMemory::new();
+    m.map(SITE, code);
+    let site = Site(m.into());
+    let mut writes = 0;
+    let ok = apply_patch(&site_patch(), &site, |w| {
+        writes += 1;
+        if sticks {
+            site.0.borrow_mut().write(w.at, w.bytes);
+        }
+    });
+    let left = (0..code.len()).map(|i| site.u8(SITE + i).unwrap());
+    (ok, writes, left.collect())
+}
+
+#[test]
+fn a_byte_patch_is_written_over_the_games_own_code() {
+    let want = vec![1, 2, 3, 0x90, 0x90, 4, 5, 6, 7];
+    assert_eq!(apply_to(&SITE_CODE, true), (true, 1, want.clone()));
+    assert_eq!(apply_to(&want, true), (true, 1, want));
+}
+
+#[test]
+fn a_byte_patch_is_not_written_when_the_code_around_it_differs() {
+    for i in [0, 1, 2, 5, 6, 7, 8] {
+        let mut code = SITE_CODE;
+        code[i] ^= 0xFF;
+        assert_eq!(apply_to(&code, true), (false, 0, code.to_vec()), "byte {i}");
+    }
+    let short = &SITE_CODE[..8];
+    assert_eq!(apply_to(short, true), (false, 0, short.to_vec()));
+}
+
+#[test]
+fn a_byte_patch_that_did_not_stick_is_not_applied() {
+    assert_eq!(apply_to(&SITE_CODE, false), (false, 1, SITE_CODE.to_vec()));
 }
 
 mod reference {
@@ -572,12 +644,24 @@ fn well_formed_escapes_are_untouched() {
 
 struct FakeText<'a> {
     expanded: Option<&'a [u8]>,
+    inputs: Vec<Vec<u8>>,
     out: Vec<u8>,
+}
+
+impl<'a> FakeText<'a> {
+    fn new(expanded: Option<&'a [u8]>) -> Self {
+        FakeText {
+            expanded,
+            inputs: Vec::new(),
+            out: Vec::new(),
+        }
+    }
 }
 
 impl TextCall for FakeText<'_> {
     fn original(&mut self, input: &[u8]) -> bool {
-        assert!(input.contains(&0), "NUL-terminated");
+        let text = CStr::from_bytes_until_nul(input).expect("NUL-terminated");
+        self.inputs.push(text.to_bytes().to_vec());
         self.out = self.expanded.unwrap_or_default().to_vec();
         self.expanded.is_some()
     }
@@ -592,13 +676,28 @@ impl TextCall for FakeText<'_> {
 }
 
 fn directive_hook(expanded: &[u8]) -> Vec<u8> {
-    let mut call = FakeText {
-        expanded: Some(expanded),
-        out: Vec::new(),
-    };
+    let mut call = FakeText::new(Some(expanded));
     let t = crate::protections::CountOnly;
     assert!(replace_directive_text(b"^B[{+attack}]^", &mut call, &t));
     call.out
+}
+
+#[test]
+fn the_game_expands_only_cleaned_text_and_never_refused_text() {
+    let t = crate::protections::CountOnly;
+    let long = [b'a'; INPUT_CAP];
+    for (source, done, inputs) in [
+        (&b"[{+attack"[..], true, &[b"..+attack".to_vec()][..]),
+        (&long, false, &[]),
+    ] {
+        let mut call = FakeText::new(Some(b"x"));
+        assert_eq!(replace_directive_text(source, &mut call, &t), done);
+        assert_eq!(call.inputs, inputs);
+    }
+    let mut call = FakeText::new(Some(b"x"));
+    assert!(model_string_text(b"$(open", &mut call, &t));
+    assert!(call.inputs.is_empty());
+    assert_eq!(call.out, b"..open");
 }
 
 #[test]
@@ -610,10 +709,7 @@ fn an_expanded_binding_that_breaks_a_button_is_neutralised() {
 }
 
 fn model_hook(source: &[u8], expanded: Option<&[u8]>) -> (bool, Vec<u8>) {
-    let mut call = FakeText {
-        expanded,
-        out: Vec::new(),
-    };
+    let mut call = FakeText::new(expanded);
     let done = model_string_text(source, &mut call, &crate::protections::CountOnly);
     let drawn = if done { call.out } else { source.to_vec() };
     (done, drawn)
@@ -909,6 +1005,135 @@ fn the_wrapping_hooks_hand_the_game_cleaned_text() {
         *WRAPPED.lock().unwrap(),
         [&b"plain"[..], b"text ^.wh\xF8icon", b"^.x"]
     );
+}
+
+#[cfg(windows)]
+static FORWARDED: std::sync::Mutex<Vec<[i64; 3]>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(windows)]
+fn forwards() -> Vec<[i64; 3]> {
+    std::mem::take(&mut *FORWARDED.lock().unwrap())
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn fake_qmemcpy(dest: *mut c_char, src: *mut c_char, size: i64) -> i64 {
+    FORWARDED
+        .lock()
+        .unwrap()
+        .push([dest as i64, src as i64, size]);
+    7
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn fake_character_index(a1: i64, a2: i32, a3: i32) -> f32 {
+    FORWARDED.lock().unwrap().push([a1, a2.into(), a3.into()]);
+    7.0
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn fake_model_path(parent: i64, path: *const c_char) -> i32 {
+    FORWARDED.lock().unwrap().push([parent, path as i64, 0]);
+    7
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn fake_allocate_node(a: i32, path: *const c_char, p: u8) -> i32 {
+    FORWARDED
+        .lock()
+        .unwrap()
+        .push([a.into(), path as i64, p.into()]);
+    7
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn fake_subscribe(a1: i64) -> u8 {
+    FORWARDED.lock().unwrap().push([a1, 0, 0]);
+    7
+}
+
+#[cfg(windows)]
+#[test]
+fn the_guarding_hooks_forward_only_what_they_allow() {
+    use crate::hooks::Slot as _;
+    use game_data::layout::character_index::SLOT_BASE;
+    use std::sync::atomic::Ordering::SeqCst;
+    let paths = [
+        (
+            &GET_MODEL_FROM_PATH_0,
+            hk_get_model_from_path_0 as ModelPathFn,
+        ),
+        (&GET_MODEL_FROM_PATH, hk_get_model_from_path),
+        (&CREATE_MODEL_FROM_PATH, hk_create_model_from_path),
+    ];
+    // SAFETY: each fake has its hook's exact signature.
+    unsafe {
+        QMEMCPY.publish(fake_qmemcpy as QmemcpyFn as *mut _);
+        CHARACTER_INDEX.publish(fake_character_index as CharacterIndexFn as *mut _);
+        ALLOCATE_NODE.publish(fake_allocate_node as AllocateNodeFn as *mut _);
+        SUBSCRIBE_UGC.publish(fake_subscribe as SubscribeUgcFn as *mut _);
+        for (hook, _) in paths {
+            hook.publish(fake_model_path as ModelPathFn as *mut _);
+        }
+    }
+
+    let (mut dest, mut src) = ([0x5A as c_char; 2], [1 as c_char; 2]);
+    let (d, s) = (dest.as_mut_ptr(), src.as_mut_ptr());
+    // SAFETY: a writable destination; the fake copies nothing.
+    assert_eq!(unsafe { hk_qmemcpy(d, s, 2) }, 7);
+    assert_eq!(forwards(), [[d as i64, s as i64, 2]]);
+    // SAFETY: as above.
+    assert_eq!(unsafe { hk_qmemcpy(d, s, -1) }, 0);
+    assert_eq!((forwards(), dest), (vec![], [0, 0x5A]));
+
+    let mut table = [0u64; 16];
+    table[SLOT_BASE / 8] = 1;
+    let table = table.as_ptr() as i64;
+    // SAFETY: the hook probes the table before it reads it.
+    assert_eq!(unsafe { hk_character_index(table, 0, 3) }, 7.0);
+    assert_eq!(forwards(), [[table, 0, 3]]);
+    // SAFETY: as above.
+    let refused = unsafe { hk_character_index(table, -1, 3) };
+    assert_eq!((refused, forwards()), (CHARACTER_INDEX_REJECT, vec![]));
+
+    let long = std::ffi::CString::new([b'k'; MODEL_KEY_LIMIT]).unwrap();
+    for (_, hook) in paths {
+        let good = c"a.b".as_ptr();
+        // SAFETY: a terminated string.
+        assert_eq!(unsafe { hook(5, good) }, 7);
+        assert_eq!(forwards(), [[5, good as i64, 0]]);
+        for bad in [long.as_ptr(), core::ptr::null()] {
+            // SAFETY: a terminated string or null.
+            assert_eq!(unsafe { hook(5, bad) }, 0);
+            assert_eq!(forwards(), [[0i64; 3]; 0]);
+        }
+    }
+    for bad in [long.as_ptr(), core::ptr::null()] {
+        // SAFETY: a terminated string or null.
+        assert_eq!(unsafe { hk_allocate_node(1, bad, 1) }, 0);
+        assert_eq!(forwards(), [[0i64; 3]; 0]);
+    }
+
+    let auto_install = &crate::state::SETTINGS.auto_install_mods;
+    let before = auto_install.swap(false, SeqCst);
+    // SAFETY: the hook and the fake only pass the number on.
+    let refused = unsafe { hk_subscribe_ugc(9) };
+    assert_eq!((refused, forwards()), (0, vec![]));
+    auto_install.store(true, SeqCst);
+    // SAFETY: as above.
+    let allowed = unsafe { hk_subscribe_ugc(9) };
+    auto_install.store(before, SeqCst);
+    assert_eq!((allowed, forwards()), (7, vec![[9, 0, 0]]));
+
+    // SAFETY: null clears the slots again.
+    unsafe {
+        QMEMCPY.publish(core::ptr::null_mut());
+        CHARACTER_INDEX.publish(core::ptr::null_mut());
+        ALLOCATE_NODE.publish(core::ptr::null_mut());
+        SUBSCRIBE_UGC.publish(core::ptr::null_mut());
+        for (hook, _) in paths {
+            hook.publish(core::ptr::null_mut());
+        }
+    }
 }
 
 static LUA_FORWARDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

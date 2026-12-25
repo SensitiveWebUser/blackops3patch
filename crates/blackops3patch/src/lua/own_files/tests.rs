@@ -117,7 +117,10 @@ impl Disk for FakeDisk {
         let dir = format!("{}\\", dir.to_lowercase());
         self.files
             .keys()
-            .filter(|k| k.starts_with(&dir))
+            .filter(|k| {
+                k.strip_prefix(&dir)
+                    .is_some_and(|rest| !rest.contains('\\'))
+            })
             .cloned()
             .collect()
     }

@@ -510,8 +510,12 @@ fn shape_literals(t: &[Tok<'_>], vars: &BTreeSet<&str>) -> Vec<LayoutHit> {
                     || matches!((op, o2), ("=", "=" | "!" | "<" | ">"))
             };
             let before = cmp(i.checked_sub(1), i.checked_sub(2));
-            let after = fwd(1).is_some_and(|x| x.is("<") || x.is(">") || x.is("=") || x.is("!"))
+            let masked = back(1).is_some_and(|x| x.is("&")) && !back(2).is_some_and(|x| x.is("&"));
+            let after = fwd(1).is_some_and(|x| x.is("<") || x.is(">") || x.is("="))
                 && cmp(i.checked_add(1), i.checked_add(2))
+                || fwd(1).is_some_and(|x| x.is("!"))
+                    && fwd(2).is_some_and(|x| x.is("="))
+                    && !masked
                 || fwd(1).is_some_and(|x| x.is("=")) && fwd(2).is_some_and(|x| x.is(">"))
                 || fwd(1).is_some_and(|x| x.is("|"));
             if before || after {
@@ -1034,8 +1038,10 @@ mod tests {
                    let c = b.get(24..=27);\n\
                    if n > 0x48 {}\n\
                    match t { 0x68 => {}, _ => {} }\n\
-                   if t == 0x10 || 0x20 != t {}\n";
-        assert_eq!(flagged(src), [1, 2, 3, 4, 5, 6, 7, 8]);
+                   if t == 0x10 {}\n\
+                   if 0x20 != t {}\n\
+                   if a && 0x20 != t {}\n";
+        assert_eq!(flagged(src), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     }
 
     #[test]
@@ -1047,6 +1053,7 @@ mod tests {
                    assert!(size_of::<CONTEXT>() == 0x4D0);\n\
                    const _: () = assert!(X + Y <= 0x400);\n\
                    match t { 4 => {}, _ => {} }\n\
+                   if t & 0x20 != 0 {}\n\
                    let r = a -> 0x10;\n";
         assert!(flagged(src).is_empty(), "{:?}", layout_literals(src));
     }

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
 use netauth::handshake::{HsMsg, RejectReason};
 use netauth::limits::{IM_QUEUE_SLOTS, QUERY_SESSIONS_MAX, SESSIONS_MAX};
@@ -246,6 +247,7 @@ fn refusals_past_the_event_buffer_are_counted_and_retried() {
     assert_eq!(a.env.failed.lock().unwrap().len(), EVENTS_MAX);
     assert_eq!(lost(Refusal::EventLost), refused - EVENTS_MAX);
     assert!(lost(Refusal::NoteLost) > 0);
+    assert!(a.env.story_lost.load(Ordering::Relaxed) > 0);
 
     a.flush(T0 + 1);
     assert_eq!(a.env.failed.lock().unwrap().len(), refused);
@@ -289,7 +291,12 @@ fn host_promotes_joined_peers_and_keeps_them_through_a_query_flood() {
     for m in &members {
         assert_eq!(h.live(m.local()).unwrap().2, Kind::Member);
     }
-    fill(&h, Kind::Query, QUERY_SESSIONS_MAX, later + 1);
+    let flood = 2 * QUERY_SESSIONS_MAX;
+    fill(&h, Kind::Query, flood, later + 1);
+    let kept = (0..flood as u32)
+        .filter(|i| h.live(filler(Kind::Query, *i).0).is_some())
+        .count();
+    assert_eq!(kept, QUERY_SESSIONS_MAX);
     for m in &members {
         assert_eq!(h.live(m.local()).map(|l| l.2), Some(Kind::Member));
     }

@@ -81,7 +81,7 @@ pub mod connectionless {
         b"fastrestart",
     ];
 
-    pub const CLIENT_ACCEPTS: [&[u8]; 15] = [
+    pub const CLIENT_ACCEPTS: [&[u8]; 17] = [
         b"connectResponse",
         b"statresponse",
         b"LM",
@@ -97,6 +97,8 @@ pub mod connectionless {
         b"pinga",
         b"steamAuthReq",
         b"cfl",
+        b"connectResponseMigration",
+        b"loadingnewmap",
     ];
 
     pub const REQUEST_STATS: &CStr = c"requeststats";
@@ -148,12 +150,25 @@ const _: () = {
 
 #[cfg(test)]
 mod tests {
-    use super::connectionless::{REQUEST_STATS, REQUEST_STATS_NL};
+    use super::connectionless::{
+        CLIENT_ACCEPTS, REQUEST_STATS, REQUEST_STATS_NL, SERVER_TO_CLIENT,
+    };
 
     #[test]
     fn the_newline_form_is_the_command_plus_a_newline() {
         let mut want = REQUEST_STATS.to_bytes().to_vec();
         want.push(b'\n');
         assert_eq!(REQUEST_STATS_NL.to_bytes(), want);
+    }
+
+    #[test]
+    fn the_client_accepts_every_server_command() {
+        for cmd in SERVER_TO_CLIENT {
+            assert!(
+                CLIENT_ACCEPTS.contains(&cmd),
+                "{}",
+                String::from_utf8_lossy(cmd)
+            );
+        }
     }
 }

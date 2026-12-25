@@ -1,0 +1,5 @@
+crates/blackops3patch/src/close_game.rs TerminateProcess
+crates/blackops3patch/src/exceptions/sys.rs NtSuspendProcess
+crates/blackops3patch/src/hang.rs SuspendThread
+crates/blackops3patch/src/lua/open_url.rs ShellExecuteWFn
+crates/blackops3patch/src/mem.rs process::abort

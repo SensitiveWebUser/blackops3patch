@@ -3,6 +3,8 @@
 
 use game_data::addr::Rva;
 
+use super::shapes::full_reg;
+
 #[derive(Debug)]
 pub(super) struct Insn {
     pub(super) rva: u32,
@@ -13,6 +15,25 @@ impl Insn {
     pub(super) fn mnemonic(&self) -> &str {
         self.text.split_whitespace().next().unwrap_or("")
     }
+}
+
+/// objdump's text with one tab after the mnemonic: GNU pads with spaces, llvm-objdump does not.
+pub(super) fn insn_text(raw: &str) -> String {
+    let raw = raw.trim();
+    match raw.split_once(char::is_whitespace) {
+        Some((mnemonic, operands)) => format!("{mnemonic}\t{}", operands.trim_start()),
+        None => raw.to_owned(),
+    }
+}
+
+/// The size of a negative immediate, printed by GNU as `0xffffffff` and by llvm-objdump as `-0x1`.
+pub(super) fn negative_imm(src: &str) -> Option<u64> {
+    if let Some(size) = src.strip_prefix("-0x") {
+        return u64::from_str_radix(size, 16).ok();
+    }
+    let v = u64::from_str_radix(src.strip_prefix("0x")?, 16).ok()?;
+    let v = u32::try_from(v).map_or(v.cast_signed(), |v| i64::from(v.cast_signed()));
+    (v < 0).then_some(v.unsigned_abs())
 }
 
 pub(super) fn leaves_the_run(mnemonic: &str) -> bool {
@@ -172,16 +193,6 @@ fn is_register(op: &str) -> bool {
         && op.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-fn full_reg(r: &str) -> String {
-    if let Some(n) = r.strip_suffix('d').filter(|n| n.starts_with('r')) {
-        return n.to_owned();
-    }
-    match r.strip_prefix('e') {
-        Some(rest) if r.len() == 3 => format!("r{rest}"),
-        _ => r.to_owned(),
-    }
-}
-
 fn writes(insn: &Insn, reg: &str) -> bool {
     const VOLATILE: [&str; 7] = ["rax", "rcx", "rdx", "r8", "r9", "r10", "r11"];
     let m = insn.mnemonic();
@@ -241,7 +252,7 @@ fn carried_into<'a>(list: &'a [Insn], at: usize, reg: &'a str, head: usize) -> O
     }
 }
 
-fn trip_count(list: &[Insn], head: usize, back: usize) -> Option<i64> {
+pub(super) fn trip_count(list: &[Insn], head: usize, back: usize) -> Option<i64> {
     let jne = list.get(back)?;
     let dec = list.get(back.checked_sub(1)?)?;
     if !matches!(jne.mnemonic(), "jne" | "jnz") || dec.mnemonic() != "dec" {
@@ -375,6 +386,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn both_objdump_forms_read_the_same() {
+        assert_eq!(
+            insn_text("mov    rax,QWORD PTR [rcx] "),
+            "mov\trax,QWORD PTR [rcx]"
+        );
+        assert_eq!(
+            insn_text("mov\trax,QWORD PTR [rcx]"),
+            "mov\trax,QWORD PTR [rcx]"
+        );
+        assert_eq!(insn_text("ret"), "ret");
+        for minus_five in ["-0x5", "0xfffffffb", "0xfffffffffffffffb"] {
+            assert_eq!(negative_imm(minus_five), Some(5), "{minus_five}");
+        }
+        for not_negative in ["0x5", "0x7fffffff", "0x100000000", "edx"] {
+            assert_eq!(negative_imm(not_negative), None, "{not_negative}");
+        }
+    }
+
+    #[test]
     fn branch_targets() {
         let i = |t: &str| Insn {
             rva: 0,
@@ -497,9 +527,6 @@ mod tests {
         let mixed = insns(&["mov    BYTE PTR [rdi],al", "mov    DWORD PTR [rdi],eax"]);
         assert_eq!(store_width(&mixed, "rdi"), None);
         assert_eq!(load_width(&mixed, "r8"), None);
-        assert_eq!(full_reg("r14d"), "r14");
-        assert_eq!(full_reg("esi"), "rsi");
-        assert_eq!(full_reg("r8"), "r8");
     }
 
     #[test]

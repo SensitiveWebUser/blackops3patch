@@ -2,13 +2,12 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import * as ipc from '../lib/ipc'
 import { msg } from '../i18n'
-import { folderSummary, fileNames } from '../domain/installState'
+import { folderSummary, fileNames, type FolderState } from '../domain/installState'
 import { trimmedForSave } from '../lib/trim'
 import type { RefObject } from 'react'
 import type { Descriptor, Log } from './useActivityLog'
 import type { Config } from './useSettings'
 
-export type FolderState = ipc.InstallState
 export type ModAnswers = { entries: ipc.ModAnswer[], modifiedMs: number | null }
 export type Resume = { dir: string, action: ipc.ResumeAction }
 export type Asks = { issued: number, applied: number }

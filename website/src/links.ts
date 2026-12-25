@@ -5,6 +5,8 @@ export const RELEASES = `${REPO}/releases`
 export const LATEST_API = 'https://api.github.com/repos/SensitiveWebUser/blackops3patch/releases/latest'
 export const doc = (path: string) => `${REPO}/blob/main/${path}`
 
+export const GAME_VERSION = 'September 2026 version (Steam build 24784313)'
+
 const latest = (file: string) => `${RELEASES}/latest/download/${file}`
 export const WINDOWS_FILE = latest('BlackOps3Patch.exe')
 export const LINUX_FILE = latest('BlackOps3Patch')

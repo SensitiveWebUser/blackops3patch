@@ -11,7 +11,9 @@ use game_data::caps;
 use game_data::layout::{self, player, voice_packet as voice};
 use game_data::netproto::{lobby_type, msg_type, nat_type};
 
-use super::matcher::{Insn, call_setup, call_target, operands, rip_target, traced_from};
+use super::matcher::{
+    Insn, call_setup, call_target, negative_imm, operands, rip_target, traced_from,
+};
 use super::net_pins::handler_table;
 use super::{Image, Loaded, disasm, function_insns, insns, loaded, skip};
 
@@ -32,7 +34,7 @@ fn mem(op: &str) -> Option<(&str, i64)> {
     }
 }
 
-fn names(img: &Image, i: &Insn, key: &[u8]) -> bool {
+pub(super) fn names(img: &Image, i: &Insn, key: &[u8]) -> bool {
     let base = img.image_base();
     let mut want = key.to_vec();
     want.push(0);
@@ -389,10 +391,9 @@ fn the_voice_talker_is_an_unbounded_client_slot_the_sender_searches_for() {
         .filter(|i| i.mnemonic() == "cmp")
         .filter_map(|i| operands(&i.text))
         .collect();
-    assert_eq!(
-        compares,
-        [("cmp", "edx", "-0x1")],
-        "the lookup's only bound"
+    assert!(
+        matches!(compares[..], [("cmp", "edx", src)] if negative_imm(src) == Some(1)),
+        "the lookup's only bound: {compares:?}"
     );
 
     let sender = insns(l, &img, VOICE_PACKET_SENDER);
@@ -501,7 +502,7 @@ fn the_script_vm_stack_matches_the_game() {
     );
 }
 
-fn lua_enum(l: &Loaded, img: &Image, key: &[u8]) -> Option<i64> {
+pub(super) fn lua_enum(l: &Loaded, img: &Image, key: &[u8]) -> Option<i64> {
     let list = insns(l, img, LUA_ENUM_REGISTRAR);
     let at = list.iter().position(|i| names(img, i, key))?;
     let call = at
@@ -513,7 +514,7 @@ fn lua_enum(l: &Loaded, img: &Image, key: &[u8]) -> Option<i64> {
         .iter()
         .find_map(|i| match operands(&i.text)? {
             ("xor", "edx", "edx") => Some(0),
-            ("or", "edx", "-0x1") => Some(-1),
+            ("or", "edx", src) if negative_imm(src) == Some(1) => Some(-1),
             ("mov", "edx", src) => hex(src),
             _ => None,
         })

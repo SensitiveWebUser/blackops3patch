@@ -204,7 +204,8 @@ pub fn run_patching(lc: &Lifecycle, act: &impl Activation) {
     lc.set_exception_hook(hooked);
     let mut checklist = act.protection_install(hooked, &hooks);
     drop(guard);
-    let whole = checklist.iter().all(|(level, _)| *level != Level::Warn);
+    let whole = hooks.protective_not_live() == 0
+        && checklist.iter().all(|(level, _)| *level != Level::Warn);
     act.record_start(if whole {
         Start::Active
     } else {
@@ -251,10 +252,12 @@ pub trait Protect {
     fn game_one_shots(&self, allow_incoming_voice: bool);
     fn start_peer_auth(&self) -> bool;
     fn mark_peer_auth_unavailable(&self);
+    fn install_dedicated(&self, hooks: &crate::hooks::Report) -> bool;
     fn start_config_watcher(&self) -> bool;
     fn session(&self) -> Session;
     fn modes_line(&self) -> String;
     fn patch_applied(&self, name: &str) -> bool;
+    fn image_policy_skipped(&self) -> bool;
     fn arxan_active(&self) -> bool;
     fn arxan_maintenance_pending(&self) -> bool;
     fn protection_mode(&self, id: &str) -> Option<crate::protections::Mode>;
@@ -284,7 +287,7 @@ pub fn protection_install(
     }
     p.game_one_shots(voice);
     let auth = gate_peer_auth(p, hooks, steam_ok);
-    let dedicated = crate::net::auth::dedicated::install(|n| hooks.is_live(n));
+    let dedicated = p.install_dedicated(hooks);
     if auth.is_ok() && !dedicated {
         p.log(
             Level::Info,
@@ -331,6 +334,7 @@ pub fn protection_install(
         hook_live: &|n| hooks.runs(n),
         hook_status: &|n| hooks.status(n).map(|s| s.0),
         patch_ok: &patch_ok,
+        image_policy_skipped: p.image_policy_skipped(),
         arxan_ok: p.arxan_active(),
         arxan_pending: p.arxan_maintenance_pending(),
         auth: auth.as_ref().map(|_| ()),

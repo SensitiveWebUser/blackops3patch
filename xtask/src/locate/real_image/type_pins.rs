@@ -35,6 +35,7 @@ fn each_named_message_type_has_its_game_name() {
         (msg_type::HOST_HEARTBEAT, "HostHeartbeat"),
         (msg_type::RELIABLE_DATA, "ClientReliableData"),
         (msg_type::JOIN_PARTY, "JoinLobby"),
+        (msg_type::JOIN_MEMBER_INFO, "JoinMemberInfo"),
         (msg_type::MODIFIED_STATS, "ClientStatsModified"),
         (msg_type::SERVERLIST_INFO, "ServerlistInfo"),
         (msg_type::VOICE_PACKET, "VoicePacket"),

@@ -14,7 +14,7 @@ export const commands = {
 	install: (dir: string, options?: InvokeOptions) => __TAURI_INVOKE<InstallReport>("install", { dir }, options),
 	uninstall: (dir: string, options?: InvokeOptions) => __TAURI_INVOKE<UninstallReport>("uninstall", { dir }, options),
 	installState: (dir: string, options?: InvokeOptions) => __TAURI_INVOKE<InstallState>("install_state", { dir }, options),
-	launchGame: (options?: InvokeOptions) => __TAURI_INVOKE<null>("launch_game", undefined, options),
+	launchGame: (dir: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("launch_game", { dir }, options),
 	/**  The webview sends only a tag and holds no `opener:*` permission, so it cannot open other URLs. */
 	openReleasePage: (tag: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_release_page", { tag }, options),
 	openTarget: (dir: string | null, target: OpenTarget, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_target", { dir, target }, options),
@@ -93,7 +93,7 @@ export type CrashLogReport = {
 	more: boolean,
 };
 
-export type ErrorCode = "GAME_IS_RUNNING" | "NEEDS_ELEVATION" | "ACCESS_DENIED" | "EMBEDDED_PAYLOAD_MISSING" | `EMBEDDED_PAYLOAD_INVALID:${string}` | "PAYLOAD_UNREADABLE" | "NOT_FOUND" | "ALREADY_EXISTS" | "DISK_FULL" | "READ_ONLY_FILESYSTEM" | "INVALID_HASH" | "LAUNCH_FAILED" | "PREFS_DIR_UNAVAILABLE" | "NOT_A_GAME_DIR" | "LINKED_GAME_DIR" | "LINKED_FILE" | "RELEASE_NOT_CONFIGURED" | "BAD_TAG" | "OPEN_FAILED" | "NOT_A_LOG" | "LOG_MISSING" | "RUNS_ELEVATED" | "IO_OTHER" | `IO_OTHER:${number}`;
+export type ErrorCode = "GAME_IS_RUNNING" | "NEEDS_ELEVATION" | "ACCESS_DENIED" | "EMBEDDED_PAYLOAD_MISSING" | `EMBEDDED_PAYLOAD_INVALID:${string}` | "PAYLOAD_UNREADABLE" | "NOT_FOUND" | "ALREADY_EXISTS" | "DISK_FULL" | "READ_ONLY_FILESYSTEM" | "INVALID_HASH" | "LAUNCH_FAILED" | "GAME_VERSION_UNSUPPORTED" | "GAME_VERSION_UNREADABLE" | "PREFS_DIR_UNAVAILABLE" | "NOT_A_GAME_DIR" | "LINKED_GAME_DIR" | "LINKED_FILE" | "RELEASE_NOT_CONFIGURED" | "BAD_TAG" | "OPEN_FAILED" | "NOT_A_LOG" | "LOG_MISSING" | "RUNS_ELEVATED" | "IO_OTHER" | `IO_OTHER:${number}`;
 
 export type GameBuild = {
 	time_date_stamp: number,

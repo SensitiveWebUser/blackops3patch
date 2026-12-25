@@ -34,6 +34,9 @@ test('the crash pane is translated', () => {
   within(host).getByRole('button', { name: en['crash.copy'] })
 })
 
+const attributeTexts = (root: HTMLElement) => ['aria-label', 'title', 'placeholder', 'alt']
+  .flatMap((name) => [...root.querySelectorAll(`[${name}]`)].map((el) => el.getAttribute(name)!))
+
 function textNodes(root: HTMLElement) {
   const walker = root.ownerDocument.createTreeWalker(root, 4)
   const out: Text[] = []
@@ -61,7 +64,7 @@ test('no component renders English that did not come from the catalogue', async 
   for (const [name, el] of cases) {
     const host = mount(el)
     await settle()
-    const bare = textNodes(host).map((n) => n.data.trim())
+    const bare = [...textNodes(host).map((n) => n.data), ...attributeTexts(host)].map((s) => s.trim())
       .filter((s) => s && !s.includes('\u27e6') && !DATA_VALUES.some((d) => d.includes(s) || s.includes(d)) && !/^[\d\s:.,/()-]+$/.test(s))
     expect(bare, name).toEqual([])
     unmount(host)

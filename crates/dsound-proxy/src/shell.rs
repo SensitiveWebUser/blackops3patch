@@ -26,8 +26,7 @@ use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetTick
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows_sys::Win32::System::Threading::{CreateThread, GetCurrentProcessId, Sleep};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
-    MB_TOPMOST, MessageBoxW,
+    EnumWindows, IsWindowVisible, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
 };
 use windows_sys::core::BOOL;
 
@@ -71,10 +70,6 @@ fn with_nul<T: Copy + Default>(s: &[T]) -> Vec<T> {
     v.extend_from_slice(s);
     v.push(T::default());
     v
-}
-
-fn wide_nul(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(core::iter::once(0)).collect()
 }
 
 fn load_library(path: &[u16]) -> Result<HMODULE, u32> {
@@ -205,7 +200,7 @@ struct Activation {
 impl ActivationOs for Activation {
     type Proc = usize;
     fn patch_loaded(&mut self) -> bool {
-        let name = wide_nul(PATCH_DLL);
+        let name = crate::front::wide(PATCH_DLL);
         // SAFETY: `name` is NUL-terminated and outlives the call.
         self.patch = unsafe { GetModuleHandleW(name.as_ptr()) };
         !self.patch.is_null()
@@ -230,18 +225,11 @@ impl ActivationOs for Activation {
         f();
     }
     fn show_not_protected(&mut self) {
-        let text = wide_nul(activation::NOT_PROTECTED_TEXT);
-        let caption = wide_nul(activation::NOT_PROTECTED_CAPTION);
-        let flags = MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND;
-        // SAFETY: both strings are NUL-terminated and outlive the call; a null owner is allowed.
-        unsafe {
-            MessageBoxW(
-                core::ptr::null_mut(),
-                text.as_ptr(),
-                caption.as_ptr(),
-                flags,
-            )
-        };
+        crate::front::message_box(
+            activation::NOT_PROTECTED_TEXT,
+            activation::NOT_PROTECTED_CAPTION,
+            MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND,
+        );
     }
 }
 
@@ -261,13 +249,8 @@ unsafe extern "system" fn warning_thread(_: *mut c_void) -> u32 {
 
 fn process_has_visible_window() -> bool {
     unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let mut pid = 0u32;
-        // SAFETY: `hwnd` comes from EnumWindows; `pid` is a valid out-pointer.
-        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        // SAFETY: no preconditions.
-        let ours = pid == unsafe { GetCurrentProcessId() };
         // SAFETY: `hwnd` comes from EnumWindows.
-        if ours && unsafe { IsWindowVisible(hwnd) } != 0 {
+        if crate::front::is_this_process(hwnd) && unsafe { IsWindowVisible(hwnd) } != 0 {
             // SAFETY: `lparam` points at `found` below, alive for the synchronous EnumWindows.
             unsafe { *(lparam as *mut bool) = true };
             return 0;

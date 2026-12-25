@@ -616,21 +616,37 @@ pub unsafe extern "system" fn hk_net_send_packet(
     unsafe { f(netsrc, len, data, to) }
 }
 
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RecvRoute {
+    Auth,
+    LocalOnly,
+    PassThrough,
+}
+
+#[cfg(any(windows, test))]
+fn recv_route(mode: super::AuthMode, has_args: bool) -> RecvRoute {
+    if !has_args {
+        RecvRoute::PassThrough
+    } else if mode.refuses_remote() {
+        RecvRoute::LocalOnly
+    } else {
+        RecvRoute::Auth
+    }
+}
+
 // NET-045: Forged traffic, password guessing and players posing as others.
 pub unsafe extern "system" fn hk_net_get_packet(from: *mut c_void, msg: *mut c_void) -> u32 {
     let Some(f) = NET_GET_PACKET.original() else {
         return 0;
     };
     #[cfg(windows)]
-    if !from.is_null() && !msg.is_null() {
-        if super::mode() == super::AuthMode::Ready {
-            // SAFETY: the game's own arguments, forwarded.
-            return unsafe { live::get(f, from, msg) };
-        }
-        if super::mode().refuses_remote() {
-            // SAFETY: the game's own arguments, forwarded.
-            return unsafe { live::get_local_only(f, from, msg) };
-        }
+    match recv_route(super::mode(), !from.is_null() && !msg.is_null()) {
+        // SAFETY: the game's own arguments, forwarded.
+        RecvRoute::Auth => return unsafe { live::get(f, from, msg) },
+        // SAFETY: the game's own arguments, forwarded.
+        RecvRoute::LocalOnly => return unsafe { live::get_local_only(f, from, msg) },
+        RecvRoute::PassThrough => {}
     }
     // SAFETY: the trampoline for this hook, called with the arguments the game passed.
     unsafe { f(from, msg) }
