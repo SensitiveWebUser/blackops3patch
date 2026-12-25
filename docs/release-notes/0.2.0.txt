@@ -1,0 +1,86 @@
+BlackOps3Patch @VERSION@
+
+Please report what goes wrong.
+
+What is new
+-----------
+  Game updates    after a game update the patch does not know, it stays off and asks whether to
+                  close the game or play unprotected. The installer explains it more clearly.
+  Message boxes   they now come up in front of a full-screen game.
+  Crash log       a crash is still written down when another part of the game is stuck.
+  Online          two messages a server sends, for a new map and for a change of host, are no
+                  longer blocked.
+  Installer       a new icon.
+
+How to install: close the game, download the installer and open it.
+  Windows   BlackOps3Patch.exe. Windows may warn that it does not know the program, because the
+            file is not signed: choose More info, then Run anyway.
+  Linux     BlackOps3Patch. Make it executable first (chmod +x BlackOps3Patch).
+Everyone you play with needs exactly this version.
+
+The other files: BlackOps3Patch-@VERSION@-dlls.zip holds only the two DLLs and the licence files, for
+copying next to BlackOps3.exe by hand. The check sums are in SHA256SUMS.
+
+Licence and source: AGPL-3.0-or-later. The source of this build is at
+https://github.com/SensitiveWebUser/blackops3patch (tag v@VERSION@).
+
+Protections you can switch
+--------------------------
+Every protection is on, except the betas below, which only watch (observe) until you change them. Each has an id, and each can be set in the conf:
+
+  protection.NET-047=enforce     block
+  protection.NET-047=observe     watch only (the default)
+  protection.NET-047=off         switch it off
+  protection.beta=observe        all of them at once (a line for one id wins over this)
+
+  NET-042    rare lobby message types
+  NET-047    a server changing protected game settings
+  NET-048    a player asking the host to disconnect someone else
+  NET-050    leader-only lobby commands from someone else
+  NET-051    a player setting another player's connectivity
+  NET-052    a player overwriting another player's lobby content
+  NET-054    a player answering a join question for someone else
+  NET-055    a player answering a host-migration test for someone else
+  NET-056    host migration towards someone not in the lobby
+  STEAM-019  host menu events with an impossible argument count
+  STEAM-027  maps and mods loading a DLL without asking
+  STEAM-034  floods of host menu events
+  STEAM-035  scripts opening files (records only)
+  STEAM-036  scripts starting programs
+  STEAM-037  map files that load more than they asked for (records only)
+  STEAM-040  map files that point outside their memory (records only)
+  CFG-017    DLLs loaded from a network location (read at start)
+
+Where the lines go: blackops3patch.conf, in the blackops3patch folder; the installer's Labs tab
+also moves a beta between observe and enforce. The patch re-reads the file once a second, so a
+change takes effect while the game runs. Delete a line to get the default back. A protection
+that was switched off when the game started has no hook installed; turning it on needs a game
+restart, and the trace log says so. CFG-017 is read only when the
+game starts.
+
+What the modes mean
+-------------------
+  off      the protection does nothing
+  observe  it counts and logs "would block", and lets the input through
+  enforce  it counts, logs "blocked" and drops the input the way the game already drops bad input
+
+The other protections cannot be switched off. The full list is docs/PROTECTIONS.md in the source.
+
+Please report
+-------------
+Every file below is in the blackops3patch folder next to BlackOps3.exe. Do not send
+blackops3patch.conf itself: it holds your network password.
+
+1. Set debuglog=1 in blackops3patch.conf.
+2. Play, then send the lines that start with "protect:" from blackops3patch_trace.log.
+   They contain protection ids, class names and counters only. The rest of that log contains
+   your player name (the "session:" line) and can contain folder paths (such as in the
+   "mods: loadlib path" lines), which may hold your user name; remove them if you send the whole file.
+3. After a crash, also send crashes.log. Each crash in it names the fault, the module it was
+   in and a likely culprit, with a "protections fired:" line when any protection had fired.
+   It holds no player name, register values or stack memory, but look at it before you send it.
+4. If the patch did not start at all, also send blackops3patch-dsound.log.
+
+Security problems: do not post them publicly. See SECURITY.md in the source.
+
+To remove it: click Uninstall on the installer's Advanced tab.
