@@ -531,7 +531,7 @@ fn a_release_holds_only_what_players_need() {
             "--title",
             "\"$title\"",
             "--notes-file",
-            "dist/RELEASE-NOTES.txt",
+            "notes.md",
             "dist/BlackOps3Patch.exe",
             "dist/BlackOps3Patch",
             "dist/BlackOps3Patch-*-dlls.zip",
@@ -542,22 +542,33 @@ fn a_release_holds_only_what_players_need() {
 }
 
 #[test]
-fn every_placeholder_in_the_notes_template_is_one_the_release_refuses() {
-    assert!(repo_file(".github/workflows/release.yml").contains("grep -nE '@[A-Z][A-Z0-9_ ]*@'"));
-    for (n, line) in repo_file("docs/templates/BETA-NOTES.txt")
-        .lines()
-        .enumerate()
-    {
-        let parts: Vec<&str> = line.split('@').collect();
-        assert_eq!(parts.len() % 2, 1, "line {}: {line}", n + 1);
-        for token in parts.iter().skip(1).step_by(2) {
-            let rest = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || "_ ".contains(c);
-            assert!(
-                token.starts_with(|c: char| c.is_ascii_uppercase()) && token.chars().all(rest),
-                "line {}: @{token}@",
-                n + 1
-            );
-        }
+fn the_release_fills_every_placeholder_in_the_notes() {
+    let release = repo_file(".github/workflows/release.yml");
+    assert!(release.contains("s/@VERSION@/${VERSION}/g"));
+    assert!(release.contains("${notes/@CHANGES@/"));
+    let notes = repo_file("docs/templates/RELEASE-NOTES.md");
+    assert_eq!(notes.matches("@CHANGES@").count(), 1);
+    let rest = notes.replace("@VERSION@", "").replace("@CHANGES@", "");
+    assert!(!rest.contains('@'), "{rest}");
+}
+
+#[test]
+fn the_release_notes_link_to_files_and_headings_that_exist() {
+    let notes = repo_file("docs/templates/RELEASE-NOTES.md");
+    let release = repo_file(".github/workflows/release.yml");
+    for file in ["BlackOps3Patch.exe", "BlackOps3Patch"] {
+        assert!(
+            notes.contains(&format!("/download/v@VERSION@/{file})")),
+            "{file}"
+        );
+        assert!(release.contains(&format!("dist/{file} ")), "{file}");
+    }
+    assert!(notes.contains("/download/v@VERSION@/BlackOps3Patch-@VERSION@-dlls.zip)"));
+    let readme = repo_file("README.md");
+    for heading in ["Install on Windows", "Install on Linux and Steam Deck"] {
+        let anchor = heading.to_lowercase().replace(' ', "-");
+        assert!(notes.contains(&format!("README.md#{anchor})")), "{anchor}");
+        assert!(readme.contains(&format!("\n## {heading}\n")), "{heading}");
     }
 }
 

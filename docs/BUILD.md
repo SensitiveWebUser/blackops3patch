@@ -91,18 +91,31 @@ To work on the installer interface in a browser with a fake backend, run `bun ru
 Actions, tools and container images are pinned by hash or version. Dependabot opens its updates against
 the `deps` branch, which must exist.
 
+## Pull requests
+
+Pull requests are squash-merged, one commit each. The release notes list every one merged since the last
+stable release, with its author, so write the title for players: what changed for them, in a few plain
+words. Put one or two sentences of detail in the description.
+
+| Label | In the release notes |
+|---|---|
+| `major` | Under **Major updates** |
+| none | Under **Smaller updates** |
+| `skip-notes` | Left out: website, CI, tests, version bumps |
+
+The rest of the notes comes from `docs/templates/RELEASE-NOTES.md`.
+
 ## Releasing
 
 1. Set the version, such as `0.2.0` or `0.2.0-beta.1`, in `[workspace.package]` of `Cargo.toml` and run
-   `cargo update --workspace`.
-2. Write the notes in `docs/release-notes/<version>.txt`: start from the last release's notes, or for a
-   beta from `docs/templates/BETA-NOTES.txt`. Fill in every `@...@` except `@VERSION@`.
-3. Test the build in the game, on Windows and on Linux.
-4. Merge into `main` and wait for CI to pass there.
-5. Push the tag `v<version>`. The workflow refuses a commit without a passing CI run, builds the files,
+   `cargo update --workspace`. Label that pull request `skip-notes`.
+2. Test the build in the game, on Windows and on Linux.
+3. Merge into `main` and wait for CI to pass there.
+4. Push the tag `v<version>`. The workflow refuses a commit without a passing CI run, builds the files,
    signs their provenance and creates a **draft** release.
-6. Check the files against `SHA256SUMS`, read the notes and publish the draft by hand. A published
-   release's files cannot be changed.
+5. Check the files against `SHA256SUMS`.
+6. Read the notes, reword any line a player would not understand, and publish the draft by hand. A
+   published release's files cannot be changed; its notes can.
 7. Download the run's `symbols` artifact and keep it: reading that release's crash reports needs it, and
    GitHub deletes it after 90 days.
 
