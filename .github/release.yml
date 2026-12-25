@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+changelog:
+  exclude:
+    labels: [skip-notes]
+    authors: [dependabot, "dependabot[bot]"]
+  categories:
+    - title: Major updates
+      labels: [major]
+    - title: Smaller updates
+      labels: ["*"]

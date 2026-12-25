@@ -106,17 +106,6 @@ jobs:
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: The release's notes are written and filled in
-        run: |
-          notes="docs/release-notes/${VERSION}.txt"
-          if [ ! -f "$notes" ]; then
-            echo "missing $notes (see Releasing in docs/BUILD.md)" >&2
-            exit 1
-          fi
-          if sed 's/@VERSION@//g' "$notes" | grep -nE '@[A-Z][A-Z0-9_ ]*@'; then
-            echo "$notes still has @...@ placeholders" >&2
-            exit 1
-          fi
       - name: ./build --test --all --zip
         env:
           BLACKOPS3PATCH_UPDATE_REPO: SensitiveWebUser/blackops3patch
@@ -131,7 +120,7 @@ jobs:
           cd out/release
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
-          sed "s/@VERSION@/${VERSION}/g" "../../docs/release-notes/${VERSION}.txt" > RELEASE-NOTES.txt
+          sed "s/@VERSION@/${VERSION}/g" ../../docs/templates/RELEASE-NOTES.md > RELEASE-NOTES.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets
@@ -188,12 +177,20 @@ jobs:
           (cd dist && sha256sum --strict -c SHA256SUMS)
           title="BlackOps3Patch ${TAG#v}"
           flags=(--draft)
+          intro=""
           if [[ "$TAG" == *-beta.* ]]; then
             title+=" (beta)"
             flags+=(--prerelease)
+            intro=$'**This is a test build.** Install it only if you want to help test.\n\n'
           fi
+          previous="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          changes="$(gh api "repos/$GH_REPO/releases/generate-notes" \
+            -f tag_name="$TAG" -f previous_tag_name="$previous" --jq .body)"
+          changes="$(sed -e '/^<!--.*-->$/d' -e "/^## What's Changed/d" -e 's/^### /## /' <<< "$changes")"
+          notes="$(cat dist/RELEASE-NOTES.md)"
+          printf '%s\n' "${intro}${notes/@CHANGES@/"$changes"}" > notes.md
           gh release create "$TAG" "${flags[@]}" \
             --title "$title" \
-            --notes-file dist/RELEASE-NOTES.txt \
+            --notes-file notes.md \
             dist/BlackOps3Patch.exe dist/BlackOps3Patch \
             dist/BlackOps3Patch-*-dlls.zip dist/SHA256SUMS
