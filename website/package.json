@@ -12,8 +12,8 @@
     "fmt:check": "oxfmt --check"
   },
   "dependencies": {
-    "@fontsource-variable/hanken-grotesk": "^5.3.1",
-    "@tabler/icons-react": "^3.61.0",
+    "@fontsource-variable/hanken-grotesk": "^6.0.1",
+    "@tabler/icons-react": "^3.62.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -24,6 +24,6 @@
     "@vitejs/plugin-react": "^6.4.0",
     "oxfmt": "0.84.0",
     "typescript": "^7.1.2",
-    "vite": "^8.4.5"
+    "vite": "^8.4.6"
   }
 }
