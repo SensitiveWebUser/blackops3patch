@@ -23,6 +23,7 @@ EOF_REFS
 run() {
     log=$(mktemp) || exit 1
     start=$(date +%s)
+    say "running $* (this can take a few minutes)"
     if "$@" >"$log" 2>&1 </dev/null; then
         say "ok      $* ($(($(date +%s) - start))s)"
         rm -f "$log"
