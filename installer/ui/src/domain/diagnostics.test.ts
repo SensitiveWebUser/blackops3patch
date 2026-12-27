@@ -16,7 +16,7 @@ test('CHECKLIST_VERSION is the contracts FORMAT_VERSION', () => {
 test('report has versions and state, never a name, password or folder path', () => {
   const state = {
     ...STATES.full,
-    game_build: { time_date_stamp: 0x6A7B6355, size_of_image: 0x1D75BC00, entry_point: 0, supported: true },
+    game_build: { time_date_stamp: 0x6a7b6355, size_of_image: 0x1d75bc00, entry_point: 0, supported: true },
     patch_matches_payload: true,
     dsound_matches_payload: true,
   }
@@ -47,20 +47,38 @@ test('report says what it does not know instead of guessing', () => {
 
 test('report has a last session line with IDs only, never the reason text', () => {
   const lastSession: LastSessionReport = {
-    session: { kind: 'checked', at: '2026-11-23 14:02:11', counted: 20, off: 1, not_active_count: 1, not_active: [{ id: 'STEAM-020', reason: 'hook hkX not installed' }], online_refused: false, rows_missing: false },
-    beta_activity: [], log_modified_secs: 1, installed_secs: 1, launch_option_confirmed: false, last_start: { outcome: 'degraded' as const, secs: 1 },
+    session: {
+      kind: 'checked',
+      at: '2026-11-23 14:02:11',
+      counted: 20,
+      off: 1,
+      not_active_count: 1,
+      not_active: [{ id: 'STEAM-020', reason: 'hook hkX not installed' }],
+      online_refused: false,
+      rows_missing: false,
+    },
+    beta_activity: [],
+    log_modified_secs: 1,
+    installed_secs: 1,
+    launch_option_confirmed: false,
+    last_start: { outcome: 'degraded' as const, secs: 1 },
   }
   const r = diagnosticsReport({ info: INFO, state: STATES.full, lastSession })
   expect(r).toContain('last session: v1, 20 counted, 1 not active (STEAM-020), confirmed no')
   expect(r).not.toContain('hkX')
   expect(r).toContain('last start: degraded\n')
-  for (const [kind, words] of [['no_log', 'no log'], ['no_checklist', 'no checklist']] as const) {
-    expect(diagnosticsReport({ info: INFO, state: STATES.full, lastSession: { session: { kind }, launch_option_confirmed: false } }))
-      .toContain(`last session: ${words}, confirmed no`)
+  for (const [kind, words] of [
+    ['no_log', 'no log'],
+    ['no_checklist', 'no checklist'],
+  ] as const) {
+    expect(diagnosticsReport({ info: INFO, state: STATES.full, lastSession: { session: { kind }, launch_option_confirmed: false } })).toContain(
+      `last session: ${words}, confirmed no`,
+    )
   }
   expect(diagnosticsReport({ info: INFO, state: STATES.full, lastSession: { ...lastSession, launch_option_confirmed: true } })).toContain('confirmed yes')
-  expect(diagnosticsReport({ info: INFO, state: STATES.full, lastSession: { session: { kind: 'unknown_format', version: 0 }, launch_option_confirmed: false } }))
-    .toContain('last session: unknown format v0, confirmed no')
+  expect(diagnosticsReport({ info: INFO, state: STATES.full, lastSession: { session: { kind: 'unknown_format', version: 0 }, launch_option_confirmed: false } })).toContain(
+    'last session: unknown format v0, confirmed no',
+  )
   expect(diagnosticsReport({ info: INFO, state: STATES.full })).toContain('last session: unknown')
   expect(diagnosticsReport({ info: INFO, state: STATES.full })).toContain('last start: no record\n')
 })

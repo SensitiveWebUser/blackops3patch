@@ -56,7 +56,9 @@ export default function GameFolderField({ dir, onBrowse, busy, primary = false, 
           label={t('folder.choose')}
           description={t('folder.foundMany', { count: candidates.length })}
           value={dir ?? ''}
-          onChange={(c) => { if (busy == null) onChoose?.(c) }}
+          onChange={(c) => {
+            if (busy == null) onChoose?.(c)
+          }}
         >
           <Stack gap="xs" mt="xs">
             {candidates.map((c) => (

@@ -8,7 +8,9 @@
     "build": "tsc -p . && vite build",
     "preview:mock": "vite --mode mock",
     "test": "bun test",
-    "typecheck": "tsc -p . && tsc -p tsconfig.test.json"
+    "typecheck": "tsc -p . && tsc -p tsconfig.test.json",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check"
   },
   "dependencies": {
     "@mantine/core": "^9.8.2",
@@ -36,6 +38,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "babel-plugin-react-compiler": "^1.0.0",
+    "oxfmt": "0.84.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
   }

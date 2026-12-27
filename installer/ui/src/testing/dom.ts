@@ -16,7 +16,10 @@ async function drain() {
 const unmounts = new WeakMap<Element, () => void>()
 
 export function useDom({ fakeTimers = false }: { fakeTimers?: boolean } = {}) {
-  if (fakeTimers) beforeEach(() => { jest.useFakeTimers() })
+  if (fakeTimers)
+    beforeEach(() => {
+      jest.useFakeTimers()
+    })
 
   afterEach(() => {
     cleanup()
@@ -74,12 +77,12 @@ export function useDom({ fakeTimers = false }: { fakeTimers?: boolean } = {}) {
   const session = userEvent.setup(fakeTimers ? { advanceTimers: jest.advanceTimersByTime } : {})
   const user: typeof session = fakeTimers
     ? new Proxy(session, {
-      get(target, key, receiver) {
-        const value: unknown = Reflect.get(target, key, receiver)
-        if (typeof value !== 'function' || key === 'setup') return value
-        return (...args: unknown[]) => actUser(() => value.apply(target, args))
-      },
-    })
+        get(target, key, receiver) {
+          const value: unknown = Reflect.get(target, key, receiver)
+          if (typeof value !== 'function' || key === 'setup') return value
+          return (...args: unknown[]) => actUser(() => value.apply(target, args))
+        },
+      })
     : session
 
   return { win: window, mount, unmount, advance, settle, renderHook, mountApp, user }
@@ -91,7 +94,10 @@ export function nth<T>(list: ArrayLike<T>, i: number): T {
   return item
 }
 
-const norm = (s: string | null | undefined) => String(s ?? '').replace(/\s+/g, ' ').trim()
+const norm = (s: string | null | undefined) =>
+  String(s ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
 
 export const text = (el: Node | null) => norm(el!.textContent)
 
@@ -127,15 +133,16 @@ export function panelOf(host: HTMLElement, id: string) {
   return panel
 }
 
-export const compose = (el: Element, value: string) => act(async () => {
-  fireEvent.compositionStart(el, { data: '' })
-  for (let i = 1; i <= value.length; i += 1) fireEvent.change(el, { target: { value: value.slice(0, i) } })
-  fireEvent.compositionEnd(el, { data: value })
-  await drain()
-})
+export const compose = (el: Element, value: string) =>
+  act(async () => {
+    fireEvent.compositionStart(el, { data: '' })
+    for (let i = 1; i <= value.length; i += 1) fireEvent.change(el, { target: { value: value.slice(0, i) } })
+    fireEvent.compositionEnd(el, { data: value })
+    await drain()
+  })
 
 export function logRecorder() {
-  const lines: { text: string, tone: Tone, error?: unknown }[] = []
+  const lines: { text: string; tone: Tone; error?: unknown }[] = []
   const log: Log = (message, { tone = 'info', ...rest } = {}) => {
     const words = typeof message === 'string' ? { text: message } : message
     lines.push({ text: entryText({ id: 0, at: 0, tone, ...words, error: rest.error }), tone, ...rest })

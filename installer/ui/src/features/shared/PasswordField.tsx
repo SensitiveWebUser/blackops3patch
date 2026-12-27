@@ -32,9 +32,7 @@ export default function PasswordField({ cfg, onEdit, onTrim, onCopy, max, disabl
   const value = cfg.networkpassword ?? ''
   const used = utf8Length(value)
   const nearlyFull = max && nearCap(used, max)
-  const note = nearlyFull
-    ? <span className="field-counter">{t('field.counter', { used, max })}</span>
-    : isShortPassword(value) ? t('online.passwordShort') : undefined
+  const note = nearlyFull ? <span className="field-counter">{t('field.counter', { used, max })}</span> : isShortPassword(value) ? t('online.passwordShort') : undefined
   return (
     <Field row={row} label={t('online.password')} info={`${t('online.passwordHint')} ${t('online.passwordInfo')}`}>
       {(id) => (
@@ -56,7 +54,12 @@ export default function PasswordField({ cfg, onEdit, onTrim, onCopy, max, disabl
           styles={visible ? SECRET : SECRET_MASKED}
           onChange={(e) => onValueChange(e.currentTarget.value)}
           inputContainer={(input) => (
-            <div className="row-ctl" onBlur={(e) => { if (focusLeft(e)) onTrim('networkpassword') }}>
+            <div
+              className="row-ctl"
+              onBlur={(e) => {
+                if (focusLeft(e)) onTrim('networkpassword')
+              }}
+            >
               {input}
               <Button
                 disabled={disabled}

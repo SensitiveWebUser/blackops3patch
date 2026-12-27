@@ -45,7 +45,7 @@ test('icons are imported by name from @tabler/icons-react only', async () => {
   expect(bad).toEqual([])
 })
 
-test('CopyButton keeps its text name beside the icon, and the password\'s Generate and Copy are text only', () => {
+test("CopyButton keeps its text name beside the icon, and the password's Generate and Copy are text only", () => {
   const copy = within(mount(<CopyButton value="x" />)).getByRole('button', { name: en['action.copy'] })
   expect(copy.querySelector('svg.tabler-icon-copy[aria-hidden="true"]')).not.toBe(null)
   const host = mount(<PasswordField cfg={{ networkpassword: 'x' }} onEdit={() => {}} onTrim={() => {}} />)

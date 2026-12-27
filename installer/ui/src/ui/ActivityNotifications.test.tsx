@@ -34,30 +34,40 @@ test('one alert per toast; its close button is Dismiss and reports the id', asyn
 test('closing the focused notification hands focus to the open tab', async () => {
   const host = mount(
     <div>
-      <button role="tab" aria-selected="true">Home</button>
+      <button role="tab" aria-selected="true">
+        Home
+      </button>
       <ActivityNotifications toasts={[failed]} onDismiss={none} onShowLog={none} />
     </div>,
   )
   await settle()
   const dismiss = within(alertWith(host, 'Install failed')).getByRole('button', { name: en['toast.dismiss'] })
-  await act(async () => { dismiss.focus() })
+  await act(async () => {
+    dismiss.focus()
+  })
   await user.click(dismiss)
   expect(document.activeElement?.getAttribute('role')).toBe('tab')
 })
 
-test('in setup, with no tabs, closing it hands focus to the open step\'s heading', async () => {
+test("in setup, with no tabs, closing it hands focus to the open step's heading", async () => {
   const host = mount(
     <div>
       <ol>
-        <li><h2 tabIndex={-1}>Folder</h2></li>
-        <li aria-current="step"><h2 tabIndex={-1}>Online</h2></li>
+        <li>
+          <h2 tabIndex={-1}>Folder</h2>
+        </li>
+        <li aria-current="step">
+          <h2 tabIndex={-1}>Online</h2>
+        </li>
       </ol>
       <ActivityNotifications toasts={[failed]} onDismiss={none} onShowLog={none} />
     </div>,
   )
   await settle()
   const dismiss = within(alertWith(host, 'Install failed')).getByRole('button', { name: en['toast.dismiss'] })
-  await act(async () => { dismiss.focus() })
+  await act(async () => {
+    dismiss.focus()
+  })
   await user.click(dismiss)
   expect(document.activeElement?.textContent).toBe('Online')
 })
@@ -76,14 +86,18 @@ test('an error offers Details, which calls onShowLog and dismisses itself; a suc
 test('Details leaves focus where onShowLog put it, not on the open tab', async () => {
   const host = mount(
     <div>
-      <button role="tab" aria-selected="true">Home</button>
+      <button role="tab" aria-selected="true">
+        Home
+      </button>
       <button>Log</button>
       <ActivityNotifications toasts={[failed]} onDismiss={none} onShowLog={() => screen.getByRole('button', { name: 'Log' }).focus()} />
     </div>,
   )
   await settle()
   const details = within(alertWith(host, 'Install failed')).getByRole('button', { name: en['toast.showLog'] })
-  await act(async () => { details.focus() })
+  await act(async () => {
+    details.focus()
+  })
   await user.click(details)
   expect(document.activeElement?.textContent).toBe('Log')
 })
@@ -117,13 +131,21 @@ test('after a crash and a retry the old notifications are gone, and a new error 
     if (crashed) throw new Error('boom')
     return <ActivityNotifications toasts={activity.toasts} onDismiss={activity.dismiss} onShowLog={none} />
   }
-  const host = mount(<ErrorBoundary><Harness /></ErrorBoundary>)
-  await act(async () => log('old failure', { tone: 'error' })); await settle()
+  const host = mount(
+    <ErrorBoundary>
+      <Harness />
+    </ErrorBoundary>,
+  )
+  await act(async () => log('old failure', { tone: 'error' }))
+  await settle()
   expect(alertWith(host, 'old failure')).toBeTruthy()
-  await act(async () => crash()); await settle()
-  await user.click(within(host).getByRole('button', { name: en['crash.retry'] })); await settle()
+  await act(async () => crash())
+  await settle()
+  await user.click(within(host).getByRole('button', { name: en['crash.retry'] }))
+  await settle()
   expect(alerts(host)).toHaveLength(0)
-  await act(async () => log('NEW failure', { tone: 'error' })); await advance(5000)
+  await act(async () => log('NEW failure', { tone: 'error' }))
+  await advance(5000)
   expect(alerts(host).map((el) => el.querySelector('.notify-text')?.textContent)).toEqual(['NEW failure'])
 })
 
@@ -143,9 +165,12 @@ test('a success closes itself after NOTIFY_MS and reports it; an error stays', a
   const dismissed: number[] = []
   const host = mount(<ActivityNotifications toasts={[ok, failed]} onDismiss={(id) => dismissed.push(id)} onShowLog={none} />)
   await settle()
-  await advance(NOTIFY_MS - 1); expect(dismissed).toEqual([])
-  await advance(1); expect(dismissed).toEqual([2])
-  await advance(60_000); expect(dismissed).toEqual([2])
+  await advance(NOTIFY_MS - 1)
+  expect(dismissed).toEqual([])
+  await advance(1)
+  expect(dismissed).toEqual([2])
+  await advance(60_000)
+  expect(dismissed).toEqual([2])
   expect(alertWith(host, 'Install failed')).toBeTruthy()
 })
 
@@ -164,7 +189,10 @@ test('outside the test env, notifications render in a portal at the end of body'
 test('a small window shows one notification at a time, including ones already up', async () => {
   const win = window as unknown as { happyDOM: { setViewport: (v: { width: number; height: number }) => void } }
   const [width, height] = [window.innerWidth, window.innerHeight]
-  const resize = (w: number, h: number) => act(async () => { win.happyDOM.setViewport({ width: w, height: h }) })
+  const resize = (w: number, h: number) =>
+    act(async () => {
+      win.happyDOM.setViewport({ width: w, height: h })
+    })
   try {
     await resize(1100, 760)
     const host = mount(<ActivityNotifications toasts={[ok, failed]} onDismiss={none} onShowLog={none} />)
@@ -185,7 +213,10 @@ test('a small window shows one notification at a time, including ones already up
 test('the smallest window moves notifications, including ones already up, under the tab bar', async () => {
   const win = window as unknown as { happyDOM: { setViewport: (v: { width: number; height: number }) => void } }
   const [width, height] = [window.innerWidth, window.innerHeight]
-  const resize = (w: number, h: number) => act(async () => { win.happyDOM.setViewport({ width: w, height: h }) })
+  const resize = (w: number, h: number) =>
+    act(async () => {
+      win.happyDOM.setViewport({ width: w, height: h })
+    })
   const where = (host: HTMLElement) => alerts(host)[0]?.closest('[data-position]')?.getAttribute('data-position')
   try {
     await resize(600, 600)
@@ -218,7 +249,9 @@ test('a toast held back by the one-at-a-time limit is announced by the log inste
     )
   }
   try {
-    await act(async () => { win.happyDOM.setViewport({ width: 420, height: 400 }) })
+    await act(async () => {
+      win.happyDOM.setViewport({ width: 420, height: 400 })
+    })
     const host = mount(<Harness />)
     await settle()
     const live = host.querySelector('[aria-live="polite"]')!

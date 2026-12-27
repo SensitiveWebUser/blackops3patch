@@ -64,24 +64,28 @@ test('Forget and Copy hash sit on each row, named for its file', async () => {
   expect(row.querySelector<HTMLElement>('.mod-actions')!.style.getPropertyValue('--group-wrap')).toBe('wrap')
   await user.click(forget)
   expect(props.onClear).toHaveBeenCalledWith(A)
-  await user.click(within(host).getByRole('button', { name: `Copy hash of ${en['mods.unnamed']}` })); await settle()
+  await user.click(within(host).getByRole('button', { name: `Copy hash of ${en['mods.unnamed']}` }))
+  await settle()
   expect(props.onCopyHash).toHaveBeenCalledWith(B)
 })
 
 test('Clear all is in the title bar, asks first and does nothing on cancel', async () => {
   const { props, host } = setup()
   const clearAll = within(titleBar(host)).getByRole('button', { name: en['mods.clearAll'] })
-  await user.click(clearAll); await settle()
+  await user.click(clearAll)
+  await settle()
   expect(props.confirm).toHaveBeenCalledWith('Forget all 2 answers? The game will ask again.')
   expect(props.onClearAll).not.toHaveBeenCalled()
   props.confirm.mockResolvedValue(true)
-  await user.click(clearAll); await settle()
+  await user.click(clearAll)
+  await settle()
   expect(props.onClearAll).toHaveBeenCalledTimes(1)
 })
 
 test('one answer is asked about in the singular', async () => {
   const { props, host } = setup({ answers: [TWO[0]] })
-  await user.click(within(host).getByRole('button', { name: en['mods.clearAll'] })); await settle()
+  await user.click(within(host).getByRole('button', { name: en['mods.clearAll'] }))
+  await settle()
   expect(props.confirm).toHaveBeenCalledWith('Forget the 1 answer? The game will ask again.')
 })
 
@@ -93,7 +97,11 @@ test('says once when the file last changed, and nothing when that is unknown', (
 
 test('the panel never offers to allow', () => {
   const { host } = setup()
-  expect(within(host).getAllByRole('button').some((b) => /allow/i.test(b.textContent))).toBe(false)
+  expect(
+    within(host)
+      .getAllByRole('button')
+      .some((b) => /allow/i.test(b.textContent)),
+  ).toBe(false)
 })
 
 test('no answers: the empty line under the headings, and no Clear all', () => {
@@ -105,7 +113,10 @@ test('no answers: the empty line under the headings, and no Clear all', () => {
   expect(host.textContent).not.toContain('Last changed')
 })
 
-test.each([['mods', true], ['install', false]])('busy with %s disables Forget and Clear all; spinner %p', (busy, spins) => {
+test.each([
+  ['mods', true],
+  ['install', false],
+])('busy with %s disables Forget and Clear all; spinner %p', (busy, spins) => {
   const { host } = setup({ busy })
   for (const name of ['Forget x.dll', en['mods.clearAll']]) {
     const b = within(host).getByRole<HTMLButtonElement>('button', { name })

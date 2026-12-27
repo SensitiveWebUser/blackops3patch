@@ -15,7 +15,10 @@ const { mount, mountApp, advance, settle, unmount, user } = useDom({ fakeTimers:
 
 const basic = (host: HTMLElement) => within(host).getByRole('tabpanel', { name: t('tab.basic') })
 const statusPanel = (host: HTMLElement) => basic(host).querySelector<HTMLElement>('.basic-status')!
-const online = (host: HTMLElement) => within(basic(host)).getByRole('heading', { name: t('basic.online') }).closest<HTMLElement>('section')!
+const online = (host: HTMLElement) =>
+  within(basic(host))
+    .getByRole('heading', { name: t('basic.online') })
+    .closest<HTMLElement>('section')!
 const actions = (el: HTMLElement) => [...el.querySelectorAll('button')].filter((b) => !b.classList.contains('infotip-btn') && !b.closest('[hidden], details:not([open])'))
 
 test.each([
@@ -75,13 +78,20 @@ test('checking: the checking title, the checking tone, no action', async () => {
   expect(actions(panel)).toEqual([])
 })
 
-const pane = (props: Partial<ComponentProps<typeof BasicPane>>) => mount(
-  <BasicPane
-    prot={{ text: null, hint: null }} status={{ tone: 'ok', word: { key: 'footer.protected' }, detail: null }}
-    primary="play" onPrimary={() => {}} dir="/game" cfg={CFG} edit={() => {}} trimField={() => {}}
-    {...props}
-  />,
-)
+const pane = (props: Partial<ComponentProps<typeof BasicPane>>) =>
+  mount(
+    <BasicPane
+      prot={{ text: null, hint: null }}
+      status={{ tone: 'ok', word: { key: 'footer.protected' }, detail: null }}
+      primary="play"
+      onPrimary={() => {}}
+      dir="/game"
+      cfg={CFG}
+      edit={() => {}}
+      trimField={() => {}}
+      {...props}
+    />,
+  )
 
 test('each tone has its own icon, so the state does not rely on colour', () => {
   const tones = ['checking', 'ok', 'neutral', 'warn', 'danger'] as const
@@ -115,7 +125,16 @@ const playLoading = (panel: HTMLElement) => panel.querySelector('.basic-status-a
 
 test('pressing Play says the game is starting, and keeps saying it for a while after Steam takes it', async () => {
   let done: (v: null) => void = () => {}
-  const { host } = await mountApp({ state: STATES.full, prefs: ANSWERED, overrides: { launch_game: () => new Promise((r) => { done = r }) } })
+  const { host } = await mountApp({
+    state: STATES.full,
+    prefs: ANSWERED,
+    overrides: {
+      launch_game: () =>
+        new Promise((r) => {
+          done = r
+        }),
+    },
+  })
   const panel = statusPanel(host)
   await user.click(within(panel).getByRole('button', { name: t('action.play') }))
   expect(title(panel)).toBe(t('status.launching'))
@@ -129,7 +148,15 @@ test('pressing Play says the game is starting, and keeps saying it for a while a
 })
 
 test('a failed launch stops saying it is starting at once', async () => {
-  const { host } = await mountApp({ state: STATES.full, prefs: ANSWERED, overrides: { launch_game: () => { throw 'no steam' } } })
+  const { host } = await mountApp({
+    state: STATES.full,
+    prefs: ANSWERED,
+    overrides: {
+      launch_game: () => {
+        throw 'no steam'
+      },
+    },
+  })
   const panel = statusPanel(host)
   await user.click(within(panel).getByRole('button', { name: t('action.play') }))
   await settle()
@@ -138,7 +165,11 @@ test('a failed launch stops saying it is starting at once', async () => {
 })
 
 test('an auto-launch also keeps saying it is starting after Steam takes it', async () => {
-  const { host, backend: fake } = await mountApp({ state: STATES.full, prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true }, overrides: { launch_game: () => null } })
+  const { host, backend: fake } = await mountApp({
+    state: STATES.full,
+    prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
+    overrides: { launch_game: () => null },
+  })
   const panel = statusPanel(host)
   await advance(5000)
   expect(fake.callsOf('launch_game')).toHaveLength(1)
@@ -161,7 +192,10 @@ test('the status tick pops when an install turns the panel green, not when the f
   expect(popped((await mountApp({ state: STATES.full })).host)).toBe(false)
   let installed = false
   const overrides = {
-    install: () => { installed = true; return { exports_verified: 2 } },
+    install: () => {
+      installed = true
+      return { exports_verified: 2 }
+    },
     install_state: () => (installed ? STATES.full : STATES.notInstalled),
   }
   const { host } = await mountApp({ state: STATES.notInstalled, prefs: ANSWERED, overrides })
@@ -245,7 +279,10 @@ test('a copy running as administrator shows Start on open disabled, described by
   const { host } = await mountApp({ state: STATES.full, info: { ...INFO, elevated: true } })
   const sw = startOnOpen(statusPanel(host))!
   expect(sw.disabled).toBe(true)
-  const why = sw.getAttribute('aria-describedby')!.split(' ').map((id) => host.ownerDocument.getElementById(id)!.textContent)
+  const why = sw
+    .getAttribute('aria-describedby')!
+    .split(' ')
+    .map((id) => host.ownerDocument.getElementById(id)!.textContent)
   expect(why.join(' ')).toContain(t('play.elevated'))
 })
 
@@ -258,7 +295,11 @@ test('turning Start on open on does not start a countdown in this run', async ()
 })
 
 test('turning Start on open off ends a running countdown', async () => {
-  const { host, backend: fake } = await mountApp({ state: STATES.full, prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true }, overrides: { launch_game: () => null } })
+  const { host, backend: fake } = await mountApp({
+    state: STATES.full,
+    prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
+    overrides: { launch_game: () => null },
+  })
   expect(statusPanel(host).textContent).toContain('Starting the game')
   await user.click(startOnOpen(statusPanel(host))!)
   await advance(6000)
@@ -269,7 +310,10 @@ test('turning Start on open off ends a running countdown', async () => {
 test('on Linux, while it is on and no session has confirmed the launch option, it says it waits', async () => {
   let { host } = await mountApp({ state: STATES.full, launchOption: LINUX, prefs: { ...PREFS, autolaunchgame: true } })
   const sw = startOnOpen(statusPanel(host))!
-  const said = sw.getAttribute('aria-describedby')!.split(' ').map((id) => host.ownerDocument.getElementById(id)!.textContent)
+  const said = sw
+    .getAttribute('aria-describedby')!
+    .split(' ')
+    .map((id) => host.ownerDocument.getElementById(id)!.textContent)
   expect(said).toContain(t('autolaunch.linuxNeedsConfirm'))
   ;({ host } = await mountApp({ state: STATES.full, launchOption: LINUX, prefs: { ...PREFS, autolaunchgame: false } }))
   expect(statusPanel(host).textContent).not.toContain(t('autolaunch.linuxNeedsConfirm'))
@@ -297,7 +341,7 @@ test('the Online panel holds its rows in order, each with its tip', async () => 
   }
 })
 
-test('Auto-install mods shows the file\'s value and saves a change under its own key', async () => {
+test("Auto-install mods shows the file's value and saves a change under its own key", async () => {
   const toggle = (host: HTMLElement) => within(online(host)).getByRole<HTMLInputElement>('switch', { name: t('mods.autoInstall') })
   const on = await mountApp({ state: STATES.full, cfg: { ...CFG, autoinstallmods: true } })
   expect(toggle(on.host).checked).toBe(true)
@@ -333,5 +377,9 @@ test('the form lock disables every Online control and says why once', async () =
   const inputs = [...panel.querySelectorAll('input')]
   expect(inputs.length).toBe(5)
   expect(inputs.filter((i) => !i.disabled).map((i) => i.outerHTML)).toEqual([])
-  expect(actions(panel).filter((b) => !b.disabled).map(text)).toEqual([])
+  expect(
+    actions(panel)
+      .filter((b) => !b.disabled)
+      .map(text),
+  ).toEqual([])
 })

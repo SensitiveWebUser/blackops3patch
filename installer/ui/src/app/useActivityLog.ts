@@ -7,13 +7,13 @@ import { errorText } from '../lib/ipc'
 
 export type Tone = 'info' | 'success' | 'error'
 export type Descriptor = Message
-export type Entry = { id: number, at: number, tone: Tone, key?: MessageKey, args?: Args | undefined, text?: string, error?: unknown }
-export type Toast = { id: number, entry: Entry, repeat: number }
-export type LogOptions = { tone?: Tone, error?: unknown }
+export type Entry = { id: number; at: number; tone: Tone; key?: MessageKey; args?: Args | undefined; text?: string; error?: unknown }
+export type Toast = { id: number; entry: Entry; repeat: number }
+export type LogOptions = { tone?: Tone; error?: unknown }
 export type Log = (message: string | Descriptor, opts?: LogOptions) => void
 type Translate = (key: MessageKey, args?: Args) => string
-type State = { entries: Entry[], toasts: Toast[], unreadErrors: number }
-type Action = { type: 'log', entry: Entry } | { type: 'dismiss', id: number } | { type: 'seen' } | { type: 'clear' }
+type State = { entries: Entry[]; toasts: Toast[]; unreadErrors: number }
+type Action = { type: 'log'; entry: Entry } | { type: 'dismiss'; id: number } | { type: 'seen' } | { type: 'clear' }
 
 const MAX_ENTRIES = 500
 
@@ -72,8 +72,10 @@ export function useActivityLog() {
     const id = nextId.current
     nextId.current = id + 1
     const entry: Entry = { id, at: Date.now(), tone: tone ?? (error === undefined ? 'info' : 'error') }
-    if (isDescriptor(message)) { entry.key = message.key; entry.args = message.args }
-    else entry.text = message
+    if (isDescriptor(message)) {
+      entry.key = message.key
+      entry.args = message.args
+    } else entry.text = message
     if (error !== undefined) entry.error = error
     dispatch({ type: 'log', entry })
   }

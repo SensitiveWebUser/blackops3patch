@@ -20,15 +20,7 @@ type StatusLogProps = Omit<ComponentPropsWithoutRef<'div'>, 'onClear'> & {
   onClear?: () => void
 }
 
-export default function StatusLog({
-  ref,
-  entries = [],
-  unread = 0,
-  open: openProp,
-  onOpenChange,
-  onClear,
-  ...rest
-}: StatusLogProps) {
+export default function StatusLog({ ref, entries = [], unread = 0, open: openProp, onOpenChange, onClear, ...rest }: StatusLogProps) {
   const t = useT()
   const panelId = useId()
   const [open, setOpen] = useUncontrolled({
@@ -67,16 +59,12 @@ export default function StatusLog({
 
   return (
     <>
-      <VisuallyHidden component="p" aria-live="polite" aria-atomic="true"><span key={announced.id}>{announced.text}</span></VisuallyHidden>
+      <VisuallyHidden component="p" aria-live="polite" aria-atomic="true">
+        <span key={announced.id}>{announced.text}</span>
+      </VisuallyHidden>
 
       <div className="log" {...rest}>
-        <UnstyledButton
-          ref={ref}
-          className="log-summary"
-          aria-expanded={open}
-          aria-controls={panelId}
-          onClick={() => setOpen(!open)}
-        >
+        <UnstyledButton ref={ref} className="log-summary" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>
           <span>{t('status.title')}</span>
           <span>{t('status.count', { count: entries.length })}</span>
           {unread > 0 && <span className="log-unread">{t('status.unreadErrors', { count: unread })}</span>}
@@ -85,7 +73,9 @@ export default function StatusLog({
         <Collapse id={panelId} className="log-panel" expanded={open} transitionDuration={0} keepMountedMode="display-none">
           {onClear && entries.length > 0 && (
             <div className="log-head">
-              <Button variant="subtle" color="gray" size="compact-xs" onClick={onClear}>{t('status.clear')}</Button>
+              <Button variant="subtle" color="gray" size="compact-xs" onClick={onClear}>
+                {t('status.clear')}
+              </Button>
             </div>
           )}
 

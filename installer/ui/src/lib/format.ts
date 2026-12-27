@@ -8,9 +8,5 @@ function hex32(n: number) {
 
 export function formatBuildReport(build: GameBuild | null | undefined): string | null {
   if (!build) return null
-  return [
-    `TimeDateStamp: ${hex32(build.time_date_stamp)}`,
-    `SizeOfImage:   ${hex32(build.size_of_image)}`,
-    `EntryPoint:    ${hex32(build.entry_point)}`,
-  ].join('\n')
+  return [`TimeDateStamp: ${hex32(build.time_date_stamp)}`, `SizeOfImage:   ${hex32(build.size_of_image)}`, `EntryPoint:    ${hex32(build.entry_point)}`].join('\n')
 }

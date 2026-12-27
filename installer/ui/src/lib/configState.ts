@@ -4,9 +4,7 @@ import { useRef, useState } from 'react'
 
 // Edits can run twice in one tick (trimField, then edit), so merging into a render's `cfg` would drop
 // the earlier change. Both setters return the new config.
-export function useConfigState<T extends object>(
-  initial: T,
-): [T, (next: T | ((prev: T) => T)) => T, (patch: Partial<T>) => T] {
+export function useConfigState<T extends object>(initial: T): [T, (next: T | ((prev: T) => T)) => T, (patch: Partial<T>) => T] {
   const [cfg, setState] = useState(initial)
   const latest = useRef(cfg)
   const setCfg = (next: T | ((prev: T) => T)) => {

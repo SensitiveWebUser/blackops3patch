@@ -35,7 +35,11 @@ export function FolderStep({ dir, candidates, build, buildUnsupported, done, bus
   return (
     <>
       <GameFolderField dir={dir} onBrowse={onBrowse} busy={busy} primary={!done} candidates={candidates} onChoose={onChoose} />
-      {!done && <Text className="setup-note" c="var(--text-2)" fz="var(--fs-hint)">{dir ? t('state.notGameDir') : t('protection.actionBrowse')}</Text>}
+      {!done && (
+        <Text className="setup-note" c="var(--text-2)" fz="var(--fs-hint)">
+          {dir ? t('state.notGameDir') : t('protection.actionBrowse')}
+        </Text>
+      )}
       {!done && (
         <Alert role="note" color="note" py="sm" title={t('setup.findTitle')} icon={<IconHelpCircle size={18} aria-hidden />}>
           <Text fz="var(--fs-hint)">{t('setup.findSteam')}</Text>
@@ -44,7 +48,9 @@ export function FolderStep({ dir, candidates, build, buildUnsupported, done, bus
       {!buildUnsupported && <BuildNotice build={build} quiet />}
       <Group className="setup-actions" gap="sm" justify="flex-end">
         {!done && onQuit && <Button onClick={onQuit}>{t('setup.quit')}</Button>}
-        <Button variant="filled" disabled={!done} onClick={onContinue}>{t('setup.continue')}</Button>
+        <Button variant="filled" disabled={!done} onClick={onContinue}>
+          {t('setup.continue')}
+        </Button>
       </Group>
     </>
   )
@@ -68,7 +74,11 @@ export function SettingsStep({ cfg, edit, trimField, limits, lock, updates, setU
   const off = !!lock
   return (
     <>
-      {lock && <Alert className="pane-lock" color="warn" role="note" py="sm">{lock}</Alert>}
+      {lock && (
+        <Alert className="pane-lock" color="warn" role="note" py="sm">
+          {lock}
+        </Alert>
+      )}
       <PlayerNameField cfg={cfg} onEdit={edit} onTrim={trimField} max={limits?.playername_max} disabled={off} />
       <PasswordField cfg={cfg} onEdit={edit} onTrim={trimField} onCopy={onCopyPassword} max={limits?.password_max} disabled={off} />
       <Stack gap="sm">
@@ -77,7 +87,9 @@ export function SettingsStep({ cfg, edit, trimField, limits, lock, updates, setU
       </Stack>
       <Group className="setup-actions" gap="sm" justify="flex-end">
         {back}
-        <Button variant="filled" onClick={onContinue}>{t('setup.continue')}</Button>
+        <Button variant="filled" onClick={onContinue}>
+          {t('setup.continue')}
+        </Button>
       </Group>
     </>
   )
@@ -100,9 +112,15 @@ export function InstallStep({ dir, foreignDsound, done, launchOption, proxy, bus
   return (
     <>
       <Text className="setup-note" c="var(--text-2)" fz="var(--fs-hint)">
-        {foreignDsound
-          ? <>{t('protection.foreignBlocked')} {t('setup.moveAside')}</>
-          : done ? t('setup.installDone') : t('setup.installTodo')}
+        {foreignDsound ? (
+          <>
+            {t('protection.foreignBlocked')} {t('setup.moveAside')}
+          </>
+        ) : done ? (
+          t('setup.installDone')
+        ) : (
+          t('setup.installTodo')
+        )}
       </Text>
       {done && <LaunchOptionField value={launchOption} proxy={proxy} />}
       <Group className="setup-actions" gap="sm" justify="flex-end">
@@ -110,7 +128,9 @@ export function InstallStep({ dir, foreignDsound, done, launchOption, proxy, bus
         <Button variant={done ? 'default' : 'filled'} onClick={onInstall} loading={busy === 'install'} disabled={!dir || (busy != null && busy !== 'install')}>
           {done ? t('install.reinstall') : t('install.installPatch')}
         </Button>
-        <Button variant={done ? 'filled' : 'default'} onClick={onDone}>{t('setup.done')}</Button>
+        <Button variant={done ? 'filled' : 'default'} onClick={onDone}>
+          {t('setup.done')}
+        </Button>
       </Group>
     </>
   )

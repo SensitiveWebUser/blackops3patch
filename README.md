@@ -4,12 +4,13 @@ BlackOps3Patch makes online play safer. It blocks harmful data that other player
 can send to your game, and fixes known crashes. It is free, and works with the Steam version of the
 game on Windows and Linux (Steam Deck included).
 
-This is an early test version.
+BlackOps3Patch is in active development. If something goes wrong, see
+[Something went wrong?](#something-went-wrong).
 
 ## Before you start
 
-- **Everyone you play with needs BlackOps3Patch too**, on the same version of the game. Players
-  without it cannot join you, and you cannot join them.
+- **Everyone you play with needs BlackOps3Patch too**, on the same version of the patch and of the
+  game. Players without it cannot join you, and you cannot join them.
 - **Supported game version: September 2026** (exe from Steam build 24784313), the one Steam installs
   now. The installer checks yours. If the game updates before the patch does, the patch says so and
   stays off. You can still play, but unprotected.
@@ -56,6 +57,9 @@ follow the same four steps. Then add one Steam setting; without it the patch doe
 3. Paste into **Launch options**: `WINEDLLOVERRIDES="dsound=n,b" %command%`
 
 ![The launch option to copy](docs/images/linux-launch-option.png)
+
+**Steam Deck:** do this in Desktop Mode. SteamOS may lack WebKitGTK, which the installer needs. If
+the installer does not open, [install without it](#installing-without-the-installer).
 
 ## Playing online
 

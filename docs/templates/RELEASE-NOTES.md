@@ -5,7 +5,7 @@
 Close the game, download the installer for your system from the table below and open it. **Everyone you play with needs this version.**
 
 - **Windows:** the file is not signed, so Windows may warn you. Choose **More info**, then **Run anyway**. [Windows guide](https://github.com/SensitiveWebUser/blackops3patch/blob/v@VERSION@/README.md#install-on-windows)
-- **Linux and Steam Deck:** run `chmod +x BlackOps3Patch` first, and add the Steam launch option it shows you. [Linux guide](https://github.com/SensitiveWebUser/blackops3patch/blob/v@VERSION@/README.md#install-on-linux-and-steam-deck)
+- **Linux and Steam Deck:** run `chmod +x BlackOps3Patch` first, and add the Steam launch option it shows you. If it does not open on a Steam Deck, use the zip below. [Linux guide](https://github.com/SensitiveWebUser/blackops3patch/blob/v@VERSION@/README.md#install-on-linux-and-steam-deck)
 
 ## Downloads
 

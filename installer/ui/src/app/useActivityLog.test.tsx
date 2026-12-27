@@ -10,12 +10,19 @@ import { useDom, nth } from '../testing/dom'
 
 const { win, renderHook } = useDom()
 
-afterEach(() => { setSystemTime(); __setCataloguesForTest(null); setLocale('en') })
+afterEach(() => {
+  setSystemTime()
+  __setCataloguesForTest(null)
+  setLocale('en')
+})
 
 test('log appends an Entry with an increasing id, a timestamp and the default info tone', () => {
   setSystemTime(new Date(2026, 0, 1, 12, 0, 1))
   const h = renderHook(() => useActivityLog())
-  act(() => { h.result.current.log('Installed.'); h.result.current.log('Boom', { tone: 'error', error: 'E' }) })
+  act(() => {
+    h.result.current.log('Installed.')
+    h.result.current.log('Boom', { tone: 'error', error: 'E' })
+  })
   const a = nth(h.result.current.entries, 0)
   const b = nth(h.result.current.entries, 1)
   expect(a).toEqual({ id: a.id, at: new Date(2026, 0, 1, 12, 0, 1).getTime(), tone: 'info', text: 'Installed.' })
@@ -33,7 +40,8 @@ test('errors are stored raw and worded at render', () => {
   const h = renderHook(() => useActivityLog())
   act(() => h.result.current.log(msg('config.saveFailed'), { error: 'DISK_FULL' }))
   const e = nth(h.result.current.entries, 0)
-  expect(e.error).toBe('DISK_FULL'); expect(e.tone).toBe('error')
+  expect(e.error).toBe('DISK_FULL')
+  expect(e.tone).toBe('error')
   expect(entryText(e)).toBe(t('config.saveFailed', { reason: en['error.DISK_FULL'] }))
 })
 
@@ -57,14 +65,17 @@ test('entryText follows the current language', () => {
 
 test('the log keeps the newest 500 entries', () => {
   const h = renderHook(() => useActivityLog())
-  act(() => { for (let i = 0; i < 501; i++) h.result.current.log(msg('log.launching')) })
+  act(() => {
+    for (let i = 0; i < 501; i++) h.result.current.log(msg('log.launching'))
+  })
   expect(h.result.current.entries.length).toBe(500)
   expect(nth(h.result.current.entries, 0).id).toBe(2)
 })
 
 test('clear empties the log', () => {
   const h = renderHook(() => useActivityLog())
-  act(() => h.result.current.log(msg('log.launching'))); act(() => h.result.current.clear())
+  act(() => h.result.current.log(msg('log.launching')))
+  act(() => h.result.current.clear())
   expect(h.result.current.entries).toEqual([])
 })
 
@@ -73,11 +84,16 @@ test('copyAndLog logs a re-translatable success line, or the copy failure as an 
   setClipboardWriter({ writeText: async () => {} })
   try {
     expect(await act(() => h.result.current.copyAndLog('secret', msg('log.passwordCopied')))).toBe(true)
-    setClipboardWriter({ writeText: async () => { throw new Error('denied') } })
+    setClipboardWriter({
+      writeText: async () => {
+        throw new Error('denied')
+      },
+    })
     win.document.execCommand = () => false
     expect(await act(() => h.result.current.copyAndLog('secret', msg('log.passwordCopied')))).toBe(false)
   } finally {
-    setClipboardWriter(null); delete (win.document as Partial<Document>).execCommand
+    setClipboardWriter(null)
+    delete (win.document as Partial<Document>).execCommand
   }
   const ok = nth(h.result.current.entries, 0)
   const failed = nth(h.result.current.entries, 1)
@@ -103,18 +119,22 @@ test('info logs without a toast; success and error toast; only errors count as u
 
 test('dismiss removes only that toast and leaves the count', () => {
   const s = activityReducer(run(e(2, 'success'), e(3, 'error')), { type: 'dismiss', id: 2 })
-  expect(s.toasts.map((x) => x.id)).toEqual([3]); expect(s.unreadErrors).toBe(1)
+  expect(s.toasts.map((x) => x.id)).toEqual([3])
+  expect(s.unreadErrors).toBe(1)
   expect(activityReducer(s, { type: 'dismiss', id: 99 })).toBe(s)
 })
 
 test('seen zeroes the count and keeps the toasts', () => {
   const s = activityReducer(run(e(3, 'error'), e(4, 'error')), { type: 'seen' })
-  expect(s.unreadErrors).toBe(0); expect(s.toasts.length).toBe(2)
+  expect(s.unreadErrors).toBe(0)
+  expect(s.toasts.length).toBe(2)
 })
 
 test('clear empties entries and the count but keeps the toasts', () => {
   const s = activityReducer(run(e(1, 'info'), e(3, 'error')), { type: 'clear' })
-  expect(s.entries).toEqual([]); expect(s.unreadErrors).toBe(0); expect(s.toasts.map((x) => x.id)).toEqual([3])
+  expect(s.entries).toEqual([])
+  expect(s.unreadErrors).toBe(0)
+  expect(s.toasts.map((x) => x.id)).toEqual([3])
 })
 
 test('the same error three times is one toast, one unread, three log lines', () => {
@@ -127,7 +147,8 @@ test('the same error three times is one toast, one unread, three log lines', () 
 test('a repeat after the toast was dismissed opens a new toast', () => {
   let s = activityReducer(run(e(1, 'error', 'x')), { type: 'dismiss', id: 1 })
   s = activityReducer(s, { type: 'log', entry: e(2, 'error', 'x') })
-  expect(s.toasts.map((x) => x.id)).toEqual([2]); expect(s.unreadErrors).toBe(2)
+  expect(s.toasts.map((x) => x.id)).toEqual([2])
+  expect(s.unreadErrors).toBe(2)
 })
 
 test(`at most MAX_TOASTS toasts show; the oldest goes first`, () => {
@@ -138,7 +159,10 @@ test(`at most MAX_TOASTS toasts show; the oldest goes first`, () => {
 
 test('the hook exposes toasts, the unread count, dismiss and markSeen over the same reducer', () => {
   const h = renderHook(() => useActivityLog())
-  act(() => { h.result.current.log(msg('log.launching'), { tone: 'success' }); h.result.current.log(msg('config.saveFailed'), { error: 'DISK_FULL' }) })
+  act(() => {
+    h.result.current.log(msg('log.launching'), { tone: 'success' })
+    h.result.current.log(msg('config.saveFailed'), { error: 'DISK_FULL' })
+  })
   const ok = nth(h.result.current.entries, 0)
   const failed = nth(h.result.current.entries, 1)
   expect(h.result.current.toasts.map((x) => x.id)).toEqual([ok.id, failed.id])

@@ -31,8 +31,18 @@ interface Props {
 }
 
 export default function InstallationPanel({
-  dir, candidates = [], state, launchOption = null, names, busy = null, elevated = false,
-  onBrowse, onChoose, onInstall, onUninstall, onRunSetup,
+  dir,
+  candidates = [],
+  state,
+  launchOption = null,
+  names,
+  busy = null,
+  elevated = false,
+  onBrowse,
+  onChoose,
+  onInstall,
+  onUninstall,
+  onRunSetup,
 }: Props) {
   const t = useT()
   const files = patchFilesOf(state)
@@ -40,7 +50,9 @@ export default function InstallationPanel({
   const locked = formLockOf(dir, state) !== null
   const [openError, setOpenError] = useState<string | null>(null)
   const ask = useLatestAsk(dir)
-  useEffect(() => { setOpenError(null) }, [dir])
+  useEffect(() => {
+    setOpenError(null)
+  }, [dir])
 
   const openFolder = async () => {
     const mine = ask.next()
@@ -61,11 +73,19 @@ export default function InstallationPanel({
         busy={busy}
         candidates={candidates}
         onChoose={onChoose}
-        extra={!elevated && (
-          <Button disabled={locked} aria-label={t('diag.openFolder')} onClick={openFolder}>{t('action.open')}</Button>
-        )}
+        extra={
+          !elevated && (
+            <Button disabled={locked} aria-label={t('diag.openFolder')} onClick={openFolder}>
+              {t('action.open')}
+            </Button>
+          )
+        }
       />
-      {openError && <p className="panel-sub panel-error" role="alert">{openError}</p>}
+      {openError && (
+        <p className="panel-sub panel-error" role="alert">
+          {openError}
+        </p>
+      )}
 
       <PanelRow label={t('install.filesTitle')} info={t('install.filesInfo', { patch: names.patch, proxy: names.proxy })}>
         <div className="row-ctl">

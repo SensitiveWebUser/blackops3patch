@@ -14,23 +14,31 @@ const LAUNCH_OPTION = 'WINEDLLOVERRIDES="dsound=n,b" %command%'
 
 const SYSTEMS = [
   { id: 'windows', name: 'Windows', Icon: IconBrandWindows, href: WINDOWS_FILE, text: "For most PCs. If you're not sure, pick this one." },
-  { id: 'deck', name: 'Steam Deck', Icon: IconDeviceGamepad2, href: LINUX_FILE, text: 'Install it in Desktop Mode, then play in Gaming Mode as normal.' },
+  { id: 'deck', name: 'Steam Deck', Icon: IconDeviceGamepad2, href: LINUX_FILE, text: "Install it in Desktop Mode. If the installer won't open, copy the files in yourself." },
   { id: 'linux', name: 'Linux', Icon: IconBrandUbuntu, href: LINUX_FILE, text: 'For Ubuntu 24.04 or newer. Other systems need WebKitGTK 2.44 or newer.' },
 ] as const
 
 type Step = [title: string, body: ReactNode]
 
 const INSTALL: Step = ['Follow the setup', 'It looks for your game folder for you. Pick your player name, then click Install.']
-const LAUNCH: Step = ['Add one Steam setting', <>
-  In Steam, right-click the game, click Properties, and paste this into Launch options. The patch won't work without it.
-  <CopyCommand text={LAUNCH_OPTION} />
-</>]
+const LAUNCH: Step = [
+  'Add one Steam setting',
+  <>
+    In Steam, right-click the game, click Properties, and paste this into Launch options. The patch won't work without it.
+    <CopyCommand text={LAUNCH_OPTION} />
+  </>,
+]
 
 const STEPS: Record<Platform, Step[]> = {
   windows: [
-    ['Close the game and open the file you downloaded', <>Windows may say "Windows protected your PC", because we haven't paid to have the installer signed. Click <strong>More info</strong>, then <strong>Run anyway</strong>.</>],
+    [
+      'Close the game and open the file you downloaded',
+      <>
+        Windows may say "Windows protected your PC", because we haven't paid to have the installer signed. Click <strong>More info</strong>, then <strong>Run anyway</strong>.
+      </>,
+    ],
     INSTALL,
-    ['Play', "Start the game from Steam like you normally would. You only need to install it once."],
+    ['Play', 'Start the game from Steam like you normally would. You only need to install it once.'],
   ],
   deck: [
     ['Switch to Desktop Mode', 'Close the game, hold the power button and pick Switch to Desktop. Then download the installer from there.'],
@@ -39,16 +47,19 @@ const STEPS: Record<Platform, Step[]> = {
     LAUNCH,
   ],
   linux: [
-    ['Open the installer', <>
-      Close the game first. Then open the file's Properties and tick the box that lets it run as a program, or run this command in your downloads folder.
-      <CopyCommand text="chmod +x BlackOps3Patch" />
-    </>],
+    [
+      'Open the installer',
+      <>
+        Close the game first. Then open the file's Properties and tick the box that lets it run as a program, or run this command in your downloads folder.
+        <CopyCommand text="chmod +x BlackOps3Patch" />
+      </>,
+    ],
     INSTALL,
     LAUNCH,
   ],
 }
 
-type Props = { platform: Platform, choose: (platform: Platform) => void }
+type Props = { platform: Platform; choose: (platform: Platform) => void }
 
 function Guide({ platform, choose }: Props) {
   return (
@@ -57,15 +68,21 @@ function Guide({ platform, choose }: Props) {
         <h3>How to install it</h3>
         <div className="picker" role="group" aria-label="Show the steps for">
           {SYSTEMS.map(({ id, name }) => (
-            <button key={id} type="button" aria-pressed={id === platform} onClick={() => choose(id)}>{name}</button>
+            <button key={id} type="button" aria-pressed={id === platform} onClick={() => choose(id)}>
+              {name}
+            </button>
           ))}
         </div>
         <ol key={platform} className="steps">
-          {STEPS[platform].map(([title, body]) => <li key={title}><strong>{title}</strong><div>{body}</div></li>)}
+          {STEPS[platform].map(([title, body]) => (
+            <li key={title}>
+              <strong>{title}</strong>
+              <div>{body}</div>
+            </li>
+          ))}
         </ol>
       </div>
-      <Themed className="shot" light={setupLight} dark={setupDark} width={1280} height={700}
-        alt="The installer's last setup step, with the Install BlackOps3Patch button." />
+      <Themed className="shot" light={setupLight} dark={setupDark} width={1280} height={700} alt="The installer's last setup step, with the Install BlackOps3Patch button." />
     </div>
   )
 }
@@ -74,8 +91,12 @@ export default function DownloadSection({ platform, choose }: Props) {
   const [details, setDetails] = useState<Details | null>(null)
   useEffect(() => {
     let gone = false
-    findDetails().then((found) => { if (!gone) setDetails(found) })
-    return () => { gone = true }
+    findDetails().then((found) => {
+      if (!gone) setDetails(found)
+    })
+    return () => {
+      gone = true
+    }
   }, [])
   return (
     <section id="download" className="download">
@@ -91,7 +112,10 @@ export default function DownloadSection({ platform, choose }: Props) {
                 <h3>{name}</h3>
                 <p>{text}</p>
                 <a className={`button${id === platform ? ' primary' : ''}`} href={href} onClick={() => choose(id)}>
-                  <IconDownload size={20} aria-hidden /><span>Download<span className="sr"> for {name}</span></span>
+                  <IconDownload size={20} aria-hidden />
+                  <span>
+                    Download<span className="sr"> for {name}</span>
+                  </span>
                   {size && <span className="size">{size}</span>}
                 </a>
               </article>
@@ -99,21 +123,29 @@ export default function DownloadSection({ platform, choose }: Props) {
           })}
         </div>
         <p className="release">
-          {details && <>Version {details.version}. </>}It's still early, so you may run into bugs. <a href={`${RELEASES}/latest`}>See what's in this version</a>
+          {details && <>Version {details.version}. </>}It's in active development, so you may run into bugs. <a href={`${RELEASES}/latest`}>See what's in this version</a>
         </p>
         <Guide platform={platform} choose={choose} />
         <div className="extras">
           <details>
             <summary>Installer won't open?</summary>
             <div>
-              <p>You can copy the files in yourself. Download the <a href={details?.zip ?? `${RELEASES}/latest`}>zip with the two patch files</a>, close the game, then copy <code>blackops3patch.dll</code> and <code>dsound.dll</code> next to <code>BlackOps3.exe</code>. If there's already a <code>dsound.dll</code> there, save a copy of it first.</p>
+              <p>
+                You can copy the files in yourself. Download the <a href={details?.zip ?? `${RELEASES}/latest`}>zip with the two patch files</a>, close the game, then copy{' '}
+                <code>blackops3patch.dll</code> and <code>dsound.dll</code> next to <code>BlackOps3.exe</code>. If there's already a <code>dsound.dll</code> there, save a copy of
+                it first.
+              </p>
               <p>On Steam Deck and Linux, you also need the Steam setting from the steps above.</p>
+              <p>This can happen on a Steam Deck, because SteamOS may not include WebKitGTK, which the installer needs.</p>
             </div>
           </details>
           <details>
             <summary>Want to check your download?</summary>
             <div>
-              <p>This is optional. {platform === 'windows' ? 'Open PowerShell' : 'Open a terminal'} in your downloads folder and run this. The result should match the one in the <a href={SUMS_FILE}>checksums file</a>. If it doesn't, delete the download.</p>
+              <p>
+                This is optional. {platform === 'windows' ? 'Open PowerShell' : 'Open a terminal'} in your downloads folder and run this. The result should match the one in the{' '}
+                <a href={SUMS_FILE}>checksums file</a>. If it doesn't, delete the download.
+              </p>
               <CopyCommand text={platform === 'windows' ? 'Get-FileHash BlackOps3Patch.exe' : 'sha256sum BlackOps3Patch'} />
             </div>
           </details>

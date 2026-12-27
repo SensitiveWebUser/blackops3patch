@@ -37,7 +37,9 @@ export default function DebuggingPanel({ info, dir, state, lastSession = null, c
   const copyDiagnostics = async () => {
     let dsoundTail = ''
     if (!locked) {
-      try { dsoundTail = await ipc.readLogTail(dir, 'DsoundLog') } catch {}
+      try {
+        dsoundTail = await ipc.readLogTail(dir, 'DsoundLog')
+      } catch {}
     }
     return copyText(diagnosticsReport({ info, state, lastSession, dsoundTail }))
   }
@@ -45,14 +47,18 @@ export default function DebuggingPanel({ info, dir, state, lastSession = null, c
   return (
     <Panel
       title={t('advanced.debugging')}
-      actions={(
+      actions={
         <>
           <InfoTip topic={t('diag.copy')}>{t('diag.copyTip')}</InfoTip>
           <CopyButton icon={false} label={t('diag.copy')} onCopy={copyDiagnostics} />
         </>
-      )}
+      }
     >
-      {lock && <Alert className="pane-lock" color="warn" role="note" mx="md" my="sm" py="sm">{lock}</Alert>}
+      {lock && (
+        <Alert className="pane-lock" color="warn" role="note" mx="md" my="sm" py="sm">
+          {lock}
+        </Alert>
+      )}
       <SwitchField
         row
         label={t('settings.debugLog')}

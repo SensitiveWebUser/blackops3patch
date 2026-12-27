@@ -40,7 +40,11 @@ export function Field({ label, info, row = false, labelledBy = false, className,
     </>
   )
   if (row) return <div className={clsx('field', 'panel-row', className)}>{parts}</div>
-  return <Stack className={clsx('field', className)} gap="xs" miw={0}>{parts}</Stack>
+  return (
+    <Stack className={clsx('field', className)} gap="xs" miw={0}>
+      {parts}
+    </Stack>
+  )
 }
 
 type SwitchFieldProps = Omit<SwitchProps, 'label' | 'description' | 'onChange'> & {

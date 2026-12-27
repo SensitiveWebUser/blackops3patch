@@ -21,7 +21,9 @@ function spyFetch() {
     return latestReply('v0.0.0')
   })
 }
-afterEach(() => { globalThis.fetch = realFetch })
+afterEach(() => {
+  globalThis.fetch = realFetch
+})
 
 const flowOf = (host: HTMLElement) => host.querySelector<HTMLElement>('.setup')
 const press = (root: HTMLElement | null, key: 'setup.continue' | 'setup.done') => user.click(within(root!).getByRole('button', { name: en[key] }))
@@ -29,7 +31,10 @@ const press = (root: HTMLElement | null, key: 'setup.continue' | 'setup.done') =
 test('opted in, setup open: no request until Done, then exactly one', async () => {
   spyFetch()
   const { host } = await mountApp({
-    setup: 'auto', state: STATES.notInstalled, info: WITH_REPO, prefs: { ...PREFS, checkupdatesonlaunch: true },
+    setup: 'auto',
+    state: STATES.notInstalled,
+    info: WITH_REPO,
+    prefs: { ...PREFS, checkupdatesonlaunch: true },
   })
   expect(flowOf(host)).not.toBeNull()
   expect(urls).toEqual([])
@@ -46,7 +51,10 @@ test('off or unanswered: never a request, with setup open or after Done', async 
   for (const v of [false, null]) {
     spyFetch()
     const { host } = await mountApp({
-      setup: 'auto', state: STATES.notInstalled, info: WITH_REPO, prefs: { ...PREFS, checkupdatesonlaunch: v },
+      setup: 'auto',
+      state: STATES.notInstalled,
+      info: WITH_REPO,
+      prefs: { ...PREFS, checkupdatesonlaunch: v },
     })
     await press(flowOf(host), 'setup.continue')
     await press(flowOf(host), 'setup.continue')
@@ -69,7 +77,8 @@ test('checkForUpdate has one importer outside its own tests: useUpdateCheck', ()
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, e.name)
       if (e.isDirectory()) walk(p)
-      else if (/\.[jt]sx?$/.test(e.name) && !/\.test\./.test(e.name) && /\bcheckForUpdate\b/.test(readFileSync(p, 'utf8'))) hits.push(p.slice(root.length + 1).replace(/\.[jt]sx?$/, ''))
+      else if (/\.[jt]sx?$/.test(e.name) && !/\.test\./.test(e.name) && /\bcheckForUpdate\b/.test(readFileSync(p, 'utf8')))
+        hits.push(p.slice(root.length + 1).replace(/\.[jt]sx?$/, ''))
     }
   }
   walk(root)

@@ -10,10 +10,14 @@ const { mount, user } = useDom()
 
 const NOW = Date.UTC(2026, 10, 23, 15, 0, 0)
 
-const checked = (s: Partial<Extract<Session, { kind: 'checked' }>>, extra: Partial<LastSessionReport> = {}) => ({
-  session: { kind: 'checked', at: '2026-11-23 14:02:11', off: 0, not_active: [], online_refused: false, rows_missing: false, ...s },
-  log_modified_secs: NOW / 1000 - 3600, installed_secs: NOW / 1000 - 7200, launch_option_confirmed: true, ...extra,
-}) as LastSessionReport
+const checked = (s: Partial<Extract<Session, { kind: 'checked' }>>, extra: Partial<LastSessionReport> = {}) =>
+  ({
+    session: { kind: 'checked', at: '2026-11-23 14:02:11', off: 0, not_active: [], online_refused: false, rows_missing: false, ...s },
+    log_modified_secs: NOW / 1000 - 3600,
+    installed_secs: NOW / 1000 - 7200,
+    launch_option_confirmed: true,
+    ...extra,
+  }) as LastSessionReport
 
 test('all active: one sentence with the count from the log', () => {
   const host = mount(<LastSession report={checked({ counted: 22, off: 2 })} now={NOW} />)
@@ -40,9 +44,16 @@ test('rows missing says so', () => {
 })
 
 test('a checklist that does not confirm says why', () => {
-  let host = mount(<LastSession report={checked({ counted: 3 }, { launch_option_confirmed: false, log_modified_secs: NOW / 1000 - 7200, installed_secs: NOW / 1000 - 3600 })} now={NOW} />)
+  let host = mount(
+    <LastSession report={checked({ counted: 3 }, { launch_option_confirmed: false, log_modified_secs: NOW / 1000 - 7200, installed_secs: NOW / 1000 - 3600 })} now={NOW} />,
+  )
   expect(text(host)).toContain('The last session ran before this install; play once to confirm.')
-  host = mount(<LastSession report={checked({ counted: 3 }, { launch_option_confirmed: false, log_modified_secs: NOW / 1000 - 40 * 86_400, installed_secs: NOW / 1000 - 50 * 86_400 })} now={NOW} />)
+  host = mount(
+    <LastSession
+      report={checked({ counted: 3 }, { launch_option_confirmed: false, log_modified_secs: NOW / 1000 - 40 * 86_400, installed_secs: NOW / 1000 - 50 * 86_400 })}
+      now={NOW}
+    />,
+  )
   expect(text(host)).toContain('Last session: 40 days ago')
   expect(text(host)).toContain('That was too long ago to confirm the launch option; play once.')
   expect(text(host)).not.toContain('before this install')
@@ -51,7 +62,11 @@ test('a checklist that does not confirm says why', () => {
 })
 
 test('no log / no checklist / unknown format: one sentence each', () => {
-  for (const [kind, want] of [['no_log', 'Turn on the debug log'], ['no_checklist', 'no startup checklist'], ['unknown_format', 'different version']] as const) {
+  for (const [kind, want] of [
+    ['no_log', 'Turn on the debug log'],
+    ['no_checklist', 'no startup checklist'],
+    ['unknown_format', 'different version'],
+  ] as const) {
     const host = mount(<LastSession report={{ session: { kind, version: 0 }, launch_option_confirmed: false } as unknown as LastSessionReport} now={NOW} />)
     expect(text(host)).toContain(want)
   }

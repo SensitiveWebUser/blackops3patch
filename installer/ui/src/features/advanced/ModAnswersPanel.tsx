@@ -30,10 +30,25 @@ export default function ModAnswersPanel({ answers, modifiedMs = null, confirm, o
     const name = a.name || t('mods.unnamed')
     return {
       id: a.sha256,
-      library: a.name ? <Text span className="mod-file" ff="monospace" fz="var(--fs-hint)">{name}</Text> : <Text span c="dimmed">{name}</Text>,
-      answer: a.answer === 'allow'
-        ? <Badge color="var(--ok-text)" miw="max-content" leftSection={<IconCheck size={12} aria-hidden />}>{t('mods.allowed')}</Badge>
-        : <Badge color="var(--text-2)" miw="max-content">{t('mods.denied')}</Badge>,
+      library: a.name ? (
+        <Text span className="mod-file" ff="monospace" fz="var(--fs-hint)">
+          {name}
+        </Text>
+      ) : (
+        <Text span c="dimmed">
+          {name}
+        </Text>
+      ),
+      answer:
+        a.answer === 'allow' ? (
+          <Badge color="var(--ok-text)" miw="max-content" leftSection={<IconCheck size={12} aria-hidden />}>
+            {t('mods.allowed')}
+          </Badge>
+        ) : (
+          <Badge color="var(--text-2)" miw="max-content">
+            {t('mods.denied')}
+          </Badge>
+        ),
       actions: (
         <Group className="mod-actions" gap="xs" justify="flex-end">
           <CopyButton icon={false} value={a.sha256} label={t('mods.copyHash')} ariaLabel={t('mods.copyHashNamed', { name })} onCopy={onCopyHash} />
@@ -48,7 +63,13 @@ export default function ModAnswersPanel({ answers, modifiedMs = null, confirm, o
     <Panel
       title={t('mods.title')}
       info={t('mods.info')}
-      actions={answers.length > 0 && <Button {...wait} onClick={clearAll}>{t('mods.clearAll')}</Button>}
+      actions={
+        answers.length > 0 && (
+          <Button {...wait} onClick={clearAll}>
+            {t('mods.clearAll')}
+          </Button>
+        )
+      }
     >
       <PanelTable
         columns={[
@@ -60,7 +81,9 @@ export default function ModAnswersPanel({ answers, modifiedMs = null, confirm, o
         empty={t('mods.empty')}
       />
       {answers.length > 0 && modifiedMs != null && (
-        <Text className="panel-sub" c="dimmed" fz="var(--fs-hint)" pt="sm" style={DIVIDER}>{t('mods.lastChanged', { when: t.relative(modifiedMs, Date.now()) })}</Text>
+        <Text className="panel-sub" c="dimmed" fz="var(--fs-hint)" pt="sm" style={DIVIDER}>
+          {t('mods.lastChanged', { when: t.relative(modifiedMs, Date.now()) })}
+        </Text>
       )}
     </Panel>
   )

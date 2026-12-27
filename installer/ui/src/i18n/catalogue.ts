@@ -15,9 +15,18 @@ export function catalogueProblems(all: Readonly<Record<string, Catalogue>>, engl
     for (const key of Object.keys(english)) if (!(key in cat)) problems.push(`${tag}: missing ${key}`)
     for (const [key, theirs] of Object.entries(cat)) {
       const ours = english[key]
-      if (ours === undefined) { problems.push(`${tag}: extra ${key}`); continue }
-      if ((typeof theirs === 'object') !== (typeof ours === 'object')) { problems.push(`${tag}:${key} shape`); continue }
-      if (typeof theirs === 'object' && !('other' in theirs)) { problems.push(`${tag}:${key} no other`); continue }
+      if (ours === undefined) {
+        problems.push(`${tag}: extra ${key}`)
+        continue
+      }
+      if ((typeof theirs === 'object') !== (typeof ours === 'object')) {
+        problems.push(`${tag}:${key} shape`)
+        continue
+      }
+      if (typeof theirs === 'object' && !('other' in theirs)) {
+        problems.push(`${tag}:${key} no other`)
+        continue
+      }
       const a = holesOf(theirs)
       const b = holesOf(ours)
       if (a.join() !== b.join()) problems.push(`${tag}:${key} holes [${a}] != [${b}]`)

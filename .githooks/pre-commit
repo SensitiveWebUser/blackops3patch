@@ -1,0 +1,118 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+
+log=$(mktemp) || exit 1
+trap 'rm -f "$log"' EXIT
+failed=""
+
+say() { printf 'pre-commit: %s\n' "$*" >&2; }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+step() {
+    step_name=$1
+    step_dir=$2
+    shift 2
+    step_start=$(date +%s)
+    if (cd "$step_dir" && "$@") >"$log" 2>&1 </dev/null; then
+        say "ok      $step_name ($(($(date +%s) - step_start))s)"
+    else
+        cat "$log" >&2
+        say "FAILED  $step_name"
+        failed="$failed
+  $step_name"
+    fi
+}
+
+package_of() {
+    pkg_dir=$(dirname "$1")
+    while [ "$pkg_dir" != . ] && [ "$pkg_dir" != / ]; do
+        if [ -f "$pkg_dir/Cargo.toml" ]; then
+            sed -n 's/^name *= *"\(.*\)"/\1/p' "$pkg_dir/Cargo.toml" | head -n 1
+            return
+        fi
+        pkg_dir=$(dirname "$pkg_dir")
+    done
+}
+
+bun_steps() {
+    bun_dir=$1
+    shift
+    if ! have bun; then
+        say "skipped $bun_dir: bun is not installed"
+    elif [ ! -d "$bun_dir/node_modules" ]; then
+        say "skipped $bun_dir: run \`bun install\` there first"
+    else
+        for bun_step in "$@"; do
+            # shellcheck disable=SC2086
+            step "$bun_dir: bun $bun_step" "$bun_dir" bun $bun_step
+        done
+    fi
+}
+
+staged=$(git diff --cached --name-only --diff-filter=ACMRD)
+
+any=0 ui=0 website=0 workflows=0 shell_skipped=0
+packages=""
+scripts=""
+while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    any=1
+    case "$path" in
+        installer/ui/*) ui=1 ;;
+        website/*) website=1 ;;
+        .github/workflows/*) workflows=1 ;;
+        installer/src-tauri/*) shell_skipped=1 ;;
+        *)
+            package=$(package_of "$path")
+            case " $packages " in
+                *" -p $package "*) ;;
+                *) [ -z "$package" ] || packages="$packages -p $package" ;;
+            esac
+            ;;
+    esac
+    case "$path" in
+        build | *.sh | .githooks/*) [ ! -f "$path" ] || scripts="$scripts $path" ;;
+    esac
+done <<EOF_STAGED
+$staged
+EOF_STAGED
+
+if [ "$any" = 1 ]; then
+    if have cargo; then
+        step "cargo xtask check --fast" . cargo xtask check --fast
+        if [ -n "$packages" ]; then
+            # shellcheck disable=SC2086
+            step "cargo clippy$packages" . cargo clippy $packages --all-targets -- -D warnings
+            # shellcheck disable=SC2086
+            step "cargo test$packages" . cargo test $packages
+        fi
+    else
+        say "skipped the Rust checks: cargo is not installed"
+    fi
+    [ "$shell_skipped" = 0 ] || say "skipped installer/src-tauri: CI lints and tests it"
+    [ "$ui" = 0 ] || bun_steps installer/ui "run fmt:check" "run typecheck" "test"
+    [ "$website" = 0 ] || bun_steps website "run fmt:check" "x tsc -p ." "test"
+    if [ "$workflows" = 1 ] && have actionlint; then
+        step "actionlint" . actionlint
+    fi
+    if [ -n "$scripts" ] && have shellcheck; then
+        # shellcheck disable=SC2086
+        step "shellcheck$scripts" . shellcheck -S warning $scripts
+    fi
+fi
+
+if [ -n "$failed" ]; then
+    say "stopped the commit. Failed:$failed"
+    say "fix these, or skip the hook with: git commit --no-verify"
+    exit 1
+fi
+
+local_dir=$(git config --get hooks.local) || exit 0
+[ -x "$local_dir/pre-commit" ] || exit 0
+rm -f "$log"
+exec "$local_dir/pre-commit" "$@"

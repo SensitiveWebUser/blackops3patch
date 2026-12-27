@@ -21,8 +21,7 @@ function sources(dir: string): string[] {
 
 test('catalogueProblems names each kind of mismatch', () => {
   const e = { a: 'A {x}', b: { one: '{count} b', other: '{count} bs' }, c: 'C' }
-  expect(catalogueProblems({ en: e, xx: { a: 'A', b: 'bs', d: 'D' } }, e).sort()).toEqual([
-    'xx: extra d', 'xx: missing c', 'xx:a holes [] != [x]', 'xx:b shape'].sort())
+  expect(catalogueProblems({ en: e, xx: { a: 'A', b: 'bs', d: 'D' } }, e).sort()).toEqual(['xx: extra d', 'xx: missing c', 'xx:a holes [] != [x]', 'xx:b shape'].sort())
   expect(catalogueProblems({ xx: { ...e, b: { one: '{count} b' } as unknown as Plural } }, e)).toEqual(['xx:b no other'])
   expect(catalogueProblems({ en: e }, e)).toEqual([])
 })
@@ -43,8 +42,7 @@ test('the shipped catalogues agree with English', () => {
 
 test('no key is unused', () => {
   const used = new Set<string>()
-  for (const file of sources(SRC))
-    for (const [, key = ''] of readFileSync(file, 'utf8').matchAll(/\b(?:t|msg)\(\s*'([a-zA-Z0-9_.]+)'/g)) used.add(key)
+  for (const file of sources(SRC)) for (const [, key = ''] of readFileSync(file, 'utf8').matchAll(/\b(?:t|msg)\(\s*'([a-zA-Z0-9_.]+)'/g)) used.add(key)
   const unused = Object.keys(en).filter((k) => !used.has(k) && !DYNAMIC_KEYS.includes(k))
   expect(unused).toEqual([])
 })

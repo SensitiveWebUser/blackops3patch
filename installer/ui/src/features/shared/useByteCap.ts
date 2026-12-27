@@ -19,7 +19,9 @@ export function useByteCap(max: number | undefined, onValue: (value: string) => 
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    const start = () => { composing.current = true }
+    const start = () => {
+      composing.current = true
+    }
     const end = (e: CompositionEvent) => {
       composing.current = false
       composed((e.target as HTMLInputElement).value)

@@ -39,7 +39,9 @@ export default function PlayerNameField({ cfg, onEdit, onTrim, max, disabled = f
           value={cfg.playername ?? ''}
           disabled={disabled}
           onChange={(e) => onValueChange(e.currentTarget.value)}
-          onBlur={(e) => { if (focusLeft(e)) onTrim('playername') }}
+          onBlur={(e) => {
+            if (focusLeft(e)) onTrim('playername')
+          }}
         />
       )}
     </Field>

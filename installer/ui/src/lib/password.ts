@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-export const PASSWORD_ALPHABET =
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_+.,'
+export const PASSWORD_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_+.,'
 
 export const DEFAULT_PASSWORD_LENGTH = 32
 
@@ -23,10 +22,7 @@ function systemRandomBytes(count: number): Uint8Array {
 }
 
 /** Rejection sampling, not a modulo, which would bias the first characters. */
-export function generatePassword(
-  length = DEFAULT_PASSWORD_LENGTH,
-  { randomBytes = systemRandomBytes }: { randomBytes?: (count: number) => Uint8Array } = {},
-): string {
+export function generatePassword(length = DEFAULT_PASSWORD_LENGTH, { randomBytes = systemRandomBytes }: { randomBytes?: (count: number) => Uint8Array } = {}): string {
   if (!Number.isInteger(length) || length <= 0) {
     throw new RangeError('password length must be a positive integer')
   }
