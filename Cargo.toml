@@ -47,7 +47,7 @@ installer-core = { package = "blackops3patch-installer-core", path = "installer/
 netauth   = { package = "blackops3patch-netauth",   path = "crates/netauth" }
 netauth-engine = { package = "blackops3patch-netauth-engine", path = "crates/netauth-engine" }
 
-windows-sys = { version = "0.61.2", default-features = false }
+windows-sys = { version = "0.101.0", default-features = false }
 minhook     = "=0.9.0"
 zeroize     = "1"
 siphasher   = { version = "=1.0.4", default-features = false }
