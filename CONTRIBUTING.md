@@ -30,7 +30,7 @@ git config core.hooksPath .githooks
 ```
 
 Each commit then runs the quick checks and the tests for the parts you changed. Each push runs the
-gate and every test, and stops if cargo or bun is missing. They check the files on disk, not only what is staged. `--no-verify` skips them, and
+gate and every test, in the container when cargo or bun is missing, and stops if it cannot run them. They check the files on disk, not only what is staged. `--no-verify` skips them, and
 `git config hooks.checkOnPush false` turns the push check off. CI still runs everything.
 
 ## Before you open a pull request

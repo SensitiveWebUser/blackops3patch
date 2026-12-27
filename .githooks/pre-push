@@ -36,13 +36,16 @@ run() {
 }
 
 if [ "$sends" = 1 ] && [ "$(git config --type=bool --get hooks.checkOnPush)" != false ]; then
-    if ! have cargo || ! have bun; then
-        say "stopped the push: the checks need cargo and bun, and one is missing"
-        say "install it, or skip the hook with: git push --no-verify"
+    if have cargo && have bun; then
+        run cargo xtask check
+        run cargo xtask test
+    elif have docker || have podman; then
+        run ./build --check --test
+    else
+        say "stopped the push: the checks need cargo and bun, or docker or podman"
+        say "install them, or skip the hook with: git push --no-verify"
         exit 1
     fi
-    run cargo xtask check
-    run cargo xtask test
 fi
 
 local_dir=$(git config --get hooks.local) || exit 0
