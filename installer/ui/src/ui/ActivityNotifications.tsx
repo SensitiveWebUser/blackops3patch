@@ -47,7 +47,15 @@ export default function ActivityNotifications({ toasts, onDismiss, onShowLog }: 
             <span className="notify-text">{entryText(entry, t)}</span>
             {repeat > 1 && <span className="notify-repeat">{t('toast.repeat', { count: repeat })}</span>}
             {error && (
-              <Button variant="subtle" size="compact-sm" className="notify-details" onClick={() => { onShowLog(); notifications.hide(String(id)) }}>
+              <Button
+                variant="subtle"
+                size="compact-sm"
+                className="notify-details"
+                onClick={() => {
+                  onShowLog()
+                  notifications.hide(String(id))
+                }}
+              >
                 {t('toast.showLog')}
               </Button>
             )}
@@ -60,9 +68,17 @@ export default function ActivityNotifications({ toasts, onDismiss, onShowLog }: 
     shown.current = live
   }, [toasts, t])
 
-  useEffect(() => () => { notifications.clean(); shown.current = new Set() }, [])
+  useEffect(
+    () => () => {
+      notifications.clean()
+      shown.current = new Set()
+    },
+    [],
+  )
 
-  useEffect(() => { notifications.updateState(notificationsStore, (all) => all) }, [narrow])
+  useEffect(() => {
+    notifications.updateState(notificationsStore, (all) => all)
+  }, [narrow])
 
   return <Notifications position={top ? 'top-center' : 'bottom-right'} limit={narrow ? 1 : MAX_TOASTS} className="notify-root" />
 }

@@ -11,8 +11,17 @@ const { mount } = useDom()
 
 const NOW = Date.UTC(2026, 10, 25, 15, 0, 0)
 const entry = (fields: Partial<CrashEntry>): CrashEntry => ({
-  time_secs: null, version: null, code: null, exception: null, module: null, culprit: null,
-  script: null, script_message: null, panic: null, fired: null, ...fields,
+  time_secs: null,
+  version: null,
+  code: null,
+  exception: null,
+  module: null,
+  culprit: null,
+  script: null,
+  script_message: null,
+  panic: null,
+  fired: null,
+  ...fields,
 })
 
 test('nothing before an answer; a sentence for an empty log', () => {

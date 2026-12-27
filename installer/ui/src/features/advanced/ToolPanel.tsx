@@ -12,7 +12,7 @@ import { Panel } from '../../ui/Panel'
 
 const NOTE = { className: 'panel-sub', c: 'var(--text-2)', fz: 'var(--fs-hint)' }
 
-const selfName = (tag: string) => (catalogues as Record<string, Record<string, unknown> | undefined>)[tag]?.['locale.name.' + tag] as string | undefined ?? tag
+const selfName = (tag: string) => ((catalogues as Record<string, Record<string, unknown> | undefined>)[tag]?.['locale.name.' + tag] as string | undefined) ?? tag
 
 function UpdateLine({ update, version, onOpenRelease }: { update: UpdateResult | null; version: string; onOpenRelease?: (() => void) | undefined }) {
   const t = useT()
@@ -20,7 +20,9 @@ function UpdateLine({ update, version, onOpenRelease }: { update: UpdateResult |
     return (
       <Group gap="sm" {...NOTE}>
         <Text inherit>{t('update.available', { tag: update.tag })}</Text>
-        <Button size="xs" onClick={onOpenRelease}>{t('update.openRelease')}</Button>
+        <Button size="xs" onClick={onOpenRelease}>
+          {t('update.openRelease')}
+        </Button>
       </Group>
     )
   }
@@ -41,10 +43,7 @@ interface ToolPanelProps {
   info?: AppInfo | null
 }
 
-export default function ToolPanel({
-  prefs, setPref, cfg, edit, lock = null, onCheckUpdate, update = null, onOpenRelease,
-  info = null,
-}: ToolPanelProps) {
+export default function ToolPanel({ prefs, setPref, cfg, edit, lock = null, onCheckUpdate, update = null, onOpenRelease, info = null }: ToolPanelProps) {
   const t = useT()
   const canCheck = Boolean(info?.update_repo)
   const tags = availableLocales()
@@ -58,19 +57,27 @@ export default function ToolPanel({
   return (
     <Panel title={t('tool.title')}>
       <Field row label={t('settings.language')}>
-        {(id) => <NativeSelect
-          id={id} data-pref value={shownLocale}
-          data={[{ value: '', label: t('settings.languageSystem', { name: systemName }) }, ...tags.map((tag) => ({ value: tag, label: selfName(tag) }))]}
-          onChange={(e) => setPref('locale', e.currentTarget.value || null)}
-        />}
+        {(id) => (
+          <NativeSelect
+            id={id}
+            data-pref
+            value={shownLocale}
+            data={[{ value: '', label: t('settings.languageSystem', { name: systemName }) }, ...tags.map((tag) => ({ value: tag, label: selfName(tag) }))]}
+            onChange={(e) => setPref('locale', e.currentTarget.value || null)}
+          />
+        )}
       </Field>
 
       <Field row label={t('settings.theme')}>
-        {(id) => <NativeSelect
-          id={id} data-pref value={prefs.theme ?? 'system'}
-          data={THEMES.map((v) => ({ value: v, label: t(`theme.${v}`) }))}
-          onChange={(e) => pickTheme(e.currentTarget.value)}
-        />}
+        {(id) => (
+          <NativeSelect
+            id={id}
+            data-pref
+            value={prefs.theme ?? 'system'}
+            data={THEMES.map((v) => ({ value: v, label: t(`theme.${v}`) }))}
+            onChange={(e) => pickTheme(e.currentTarget.value)}
+          />
+        )}
       </Field>
 
       <SwitchField
@@ -82,7 +89,11 @@ export default function ToolPanel({
         checked={prefs.checkupdatesonlaunch === true}
         onValueChange={(v) => setPref('checkupdatesonlaunch', v)}
       >
-        {canCheck && <Button onClick={onCheckUpdate} loading={update?.status === 'checking'}>{t('action.checkNow')}</Button>}
+        {canCheck && (
+          <Button onClick={onCheckUpdate} loading={update?.status === 'checking'}>
+            {t('action.checkNow')}
+          </Button>
+        )}
       </SwitchField>
       {canCheck && info && <UpdateLine update={update} version={info.version} onOpenRelease={onOpenRelease} />}
 

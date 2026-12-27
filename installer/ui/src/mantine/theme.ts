@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import {
-  Accordion, Alert, Badge, Button, createTheme, Input, InputWrapper, Loader, Notification, Paper, PasswordInput, Radio, SegmentedControl, Switch, Tabs,
-} from '@mantine/core'
+import { Accordion, Alert, Badge, Button, createTheme, Input, InputWrapper, Loader, Notification, Paper, PasswordInput, Radio, SegmentedControl, Switch, Tabs } from '@mantine/core'
 import type { MantineColorScheme, MantineColorSchemeManager, MantineColorsTuple, MantineProviderProps } from '@mantine/core'
 
 export const THEMES = ['system', 'light', 'dark'] as const
@@ -12,9 +10,7 @@ const ALERT_TONES: Readonly<Record<string, Record<string, string>>> = {
   note: { '--alert-bg': 'var(--surface-2)', '--alert-bd': '1px solid var(--line)', '--alert-color': 'var(--text)' },
 }
 
-export const ACCENT: MantineColorsTuple = [
-  '#fff5e8', '#fde6c4', '#f9cf8f', '#f7c070', '#f0a030', '#f5b04d', '#c46a14', '#a14a0a', '#8a3e08', '#6e3106',
-]
+export const ACCENT: MantineColorsTuple = ['#fff5e8', '#fde6c4', '#f9cf8f', '#f7c070', '#f0a030', '#f5b04d', '#c46a14', '#a14a0a', '#8a3e08', '#6e3106']
 
 export const theme = createTheme({
   fontFamily: 'var(--font-ui)',
@@ -62,8 +58,7 @@ export const theme = createTheme({
   },
 })
 
-export const colorSchemeOf = (pref: unknown): MantineColorScheme =>
-  pref === 'light' || pref === 'dark' ? pref : 'auto'
+export const colorSchemeOf = (pref: unknown): MantineColorScheme => (pref === 'light' || pref === 'dark' ? pref : 'auto')
 
 const colorSchemeManager: MantineColorSchemeManager = {
   get: (fallback) => fallback,

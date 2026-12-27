@@ -7,10 +7,7 @@ export { compareVersions, isNewerThan, isUnseen, parseVersion } from './version'
 export function isValidRepo(repo: unknown): repo is string {
   if (typeof repo !== 'string') return false
   const parts = repo.split('/')
-  return (
-    parts.length === 2 &&
-    parts.every((p) => /^[A-Za-z0-9._-]+$/.test(p) && p !== '.' && p !== '..')
-  )
+  return parts.length === 2 && parts.every((p) => /^[A-Za-z0-9._-]+$/.test(p) && p !== '.' && p !== '..')
 }
 
 const MAX_RELEASES = 20
@@ -24,14 +21,13 @@ export function releaseUrlFor(repo: unknown, betas: boolean): string | null {
 
 const UPDATE_TIMEOUT_MS = 10_000
 
-export type UpdateErrorCode =
-  | 'UPDATE_TIMEOUT' | 'UPDATE_NETWORK' | 'UPDATE_HTTP' | 'UPDATE_RATE_LIMITED' | 'UPDATE_MALFORMED' | 'UPDATE_NOT_CONFIGURED'
+export type UpdateErrorCode = 'UPDATE_TIMEOUT' | 'UPDATE_NETWORK' | 'UPDATE_HTTP' | 'UPDATE_RATE_LIMITED' | 'UPDATE_MALFORMED' | 'UPDATE_NOT_CONFIGURED'
 
 export class UpdateCheckError extends Error {
   declare code: UpdateErrorCode
   declare status: number | undefined
 
-  constructor(code: UpdateErrorCode, detail: { status?: number, cause?: unknown } = {}) {
+  constructor(code: UpdateErrorCode, detail: { status?: number; cause?: unknown } = {}) {
     super(code, detail.cause === undefined ? undefined : { cause: detail.cause })
     this.name = 'UpdateCheckError'
     this.code = code
@@ -41,12 +37,11 @@ export class UpdateCheckError extends Error {
 
 export type Release = { tag: string }
 
-type Body = { getReader(): { read(): Promise<{ done: boolean, value?: Uint8Array | undefined }>, cancel(): Promise<unknown> } }
+type Body = { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array | undefined }>; cancel(): Promise<unknown> } }
 
-type FetchLike = (url: string, init: RequestInit & { headers: Record<string, string> }) =>
-  Promise<{ ok: boolean, status: number, body: Body | null }>
+type FetchLike = (url: string, init: RequestInit & { headers: Record<string, string> }) => Promise<{ ok: boolean; status: number; body: Body | null }>
 
-type FetchOptions = { fetchImpl?: FetchLike | undefined, timeoutMs?: number }
+type FetchOptions = { fetchImpl?: FetchLike | undefined; timeoutMs?: number }
 
 /** Counted as it arrives: `json()` would hold a reply of any size. */
 async function readJson(body: Body | null): Promise<unknown> {
@@ -81,21 +76,23 @@ async function fetchJson(url: string, opts: FetchOptions): Promise<unknown> {
     controller.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
   })
   aborted.catch(() => {})
-  const failure = (fallback: UpdateErrorCode, cause: unknown) =>
-    new UpdateCheckError(controller.signal.aborted ? 'UPDATE_TIMEOUT' : fallback, { cause })
+  const failure = (fallback: UpdateErrorCode, cause: unknown) => new UpdateCheckError(controller.signal.aborted ? 'UPDATE_TIMEOUT' : fallback, { cause })
 
   try {
     let response
     try {
-      response = await Promise.race([fetchImpl(url, {
-        method: 'GET',
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'BlackOps3Patch-Installer',
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28',
-        },
-      }), aborted])
+      response = await Promise.race([
+        fetchImpl(url, {
+          method: 'GET',
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'BlackOps3Patch-Installer',
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+          },
+        }),
+        aborted,
+      ])
     } catch (cause) {
       throw failure('UPDATE_NETWORK', cause)
     }
@@ -117,7 +114,7 @@ async function fetchJson(url: string, opts: FetchOptions): Promise<unknown> {
   }
 }
 
-type ApiRelease = { tag_name?: unknown, draft?: unknown, prerelease?: unknown } | null | undefined
+type ApiRelease = { tag_name?: unknown; draft?: unknown; prerelease?: unknown } | null | undefined
 
 function newestTag(releases: ApiRelease[], betas: boolean): string | null {
   let newest: string | null = null
@@ -130,9 +127,7 @@ function newestTag(releases: ApiRelease[], betas: boolean): string | null {
   return newest
 }
 
-export async function checkForUpdate(
-  opts: FetchOptions & { currentVersion?: unknown, repo?: unknown } = {},
-): Promise<Release | null> {
+export async function checkForUpdate(opts: FetchOptions & { currentVersion?: unknown; repo?: unknown } = {}): Promise<Release | null> {
   const { currentVersion, repo, ...rest } = opts
   const betas = isPrerelease(currentVersion)
   const url = releaseUrlFor(repo, betas)

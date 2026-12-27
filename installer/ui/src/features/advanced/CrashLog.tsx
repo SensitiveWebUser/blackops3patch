@@ -21,8 +21,14 @@ export default function CrashLog({ report, now = Date.now() }: { report: CrashLo
         {entries.map((e, i) => (
           <Stack component="li" key={i} className="crash-entry" gap={2}>
             <Group component="p" gap="xs" m={0}>
-              <Text span fw={500}>{headline(t, e)}</Text>
-              {e.exception && <Text span {...QUIET}>{e.exception}</Text>}
+              <Text span fw={500}>
+                {headline(t, e)}
+              </Text>
+              {e.exception && (
+                <Text span {...QUIET}>
+                  {e.exception}
+                </Text>
+              )}
             </Group>
             <Text {...QUIET}>
               {e.time_secs != null ? t.relative(e.time_secs * 1000, now) : t('crash.timeUnknown')}
@@ -30,13 +36,7 @@ export default function CrashLog({ report, now = Date.now() }: { report: CrashLo
             </Text>
             <Box component="dl" m={0} fz="var(--fs-hint)" style={FIELDS}>
               {e.module && <Field label={t('crash.module')} value={e.module} />}
-              {e.culprit && (
-                <Field
-                  label={t('crash.culprit')}
-                  value={e.culprit === CULPRIT_NONE ? t('crash.culpritNone') : e.culprit}
-                  mono={e.culprit !== CULPRIT_NONE}
-                />
-              )}
+              {e.culprit && <Field label={t('crash.culprit')} value={e.culprit === CULPRIT_NONE ? t('crash.culpritNone') : e.culprit} mono={e.culprit !== CULPRIT_NONE} />}
               {e.script_message && <Field label={t('crash.message')} value={e.script_message} />}
               {e.panic && <Field label={t('crash.message')} value={e.panic} />}
             </Box>
@@ -59,8 +59,12 @@ function headline(t: ReturnType<typeof useT>, e: CrashEntry) {
 function Field({ label, value, mono = true }: { label: string; value: string; mono?: boolean }) {
   return (
     <>
-      <Box component="dt" c="var(--text-2)">{label}</Box>
-      <Box component="dd" m={0} {...(mono && { ff: 'monospace' })} style={{ overflowWrap: 'anywhere' }}>{value}</Box>
+      <Box component="dt" c="var(--text-2)">
+        {label}
+      </Box>
+      <Box component="dd" m={0} {...(mono && { ff: 'monospace' })} style={{ overflowWrap: 'anywhere' }}>
+        {value}
+      </Box>
     </>
   )
 }

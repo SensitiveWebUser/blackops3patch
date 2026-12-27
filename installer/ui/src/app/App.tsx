@@ -8,7 +8,18 @@ import { IconAlertTriangle, IconFlask } from '@tabler/icons-react'
 import * as ipc from '../lib/ipc'
 import { setClipboardWriter } from '../lib/clipboard'
 import { msg, useT, getLocale, setLocale } from '../i18n'
-import { protectionOf, primaryActionOf, setupNeeded, fileNames, formLockOf, autoLaunchAllowed, launchOptionConfirmed, withLaunchConfirmation, withKnownGaps, statusOf } from '../domain/installState'
+import {
+  protectionOf,
+  primaryActionOf,
+  setupNeeded,
+  fileNames,
+  formLockOf,
+  autoLaunchAllowed,
+  launchOptionConfirmed,
+  withLaunchConfirmation,
+  withKnownGaps,
+  statusOf,
+} from '../domain/installState'
 import { TAB_IDS, type TabId } from './tabs'
 import { useActivityLog } from './useActivityLog'
 import { useInstaller } from './useInstaller'
@@ -35,11 +46,35 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
   const [tab, setTab] = useState<TabId>(TAB_IDS[0])
 
   const {
-    dir, candidates, otherCopy, adoptions, state, info, launchOption, platformKnown, probed, used, busy, launching, modAnswers, resumeFor, lastSession,
-    refresh, browse, choose, install, uninstall, launch, clearModAnswer, clearModAnswers, resumed,
+    dir,
+    candidates,
+    otherCopy,
+    adoptions,
+    state,
+    info,
+    launchOption,
+    platformKnown,
+    probed,
+    used,
+    busy,
+    launching,
+    modAnswers,
+    resumeFor,
+    lastSession,
+    refresh,
+    browse,
+    choose,
+    install,
+    uninstall,
+    launch,
+    clearModAnswer,
+    clearModAnswers,
+    resumed,
   } = useInstaller({
     log,
-    onFirstProbe: (s) => { if (!s || setupNeeded(s, prefs)) setTab('basic') },
+    onFirstProbe: (s) => {
+      if (!s || setupNeeded(s, prefs)) setTab('basic')
+    },
     beforeUninstall: () => cancelPending(),
   })
   const { prefs, ready: prefsReady, setPref } = usePrefs({ log })
@@ -65,10 +100,7 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
   const confirmed = launchOptionConfirmed(lastSession)
   const fileProt = protectionOf(dir, state, names)
   const maybeLinux = platformKnown ? launchOption !== null : info?.os !== 'windows'
-  const prot = withKnownGaps(
-    withLaunchConfirmation(fileProt, { isLinux: maybeLinux, confirmed }),
-    { otherCopy, steam: candidates[0] ?? '', report: lastSession },
-  )
+  const prot = withKnownGaps(withLaunchConfirmation(fileProt, { isLinux: maybeLinux, confirmed }), { otherCopy, steam: candidates[0] ?? '', report: lastSession })
   const primary = primaryActionOf(prot, probed)
   const status = statusOf(prot, { probed })
   const onPrimary = (action: Primary) => {
@@ -88,8 +120,18 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
     setSetup(setupNeeded(state, prefs, { elevated: elevated || resumeRun }) ? 'open' : 'closed')
   }
   const [leftSetup, setLeftSetup] = useState(false)
-  const leaveSetup = () => { flushSync(() => { setSetup('closed'); setTab('basic'); setLeftSetup(true) }); refocus() }
-  const runSetup = () => { flushSync(() => setSetup('open')); refocus() }
+  const leaveSetup = () => {
+    flushSync(() => {
+      setSetup('closed')
+      setTab('basic')
+      setLeftSetup(true)
+    })
+    refocus()
+  }
+  const runSetup = () => {
+    flushSync(() => setSetup('open'))
+    refocus()
+  }
   const updates = useUpdateCheck({ info, log, prefs, paused: setup !== 'closed', onSeen: (tag) => setPref('lastseentag', tag) })
   const [autoLaunchChosen, setAutoLaunchChosen] = useState(false)
   const setAutoLaunch = (on: boolean) => {
@@ -98,8 +140,15 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
   }
   const autoLaunch = useAutoLaunch({
     enabled: prefs.autolaunchgame === true && !autoLaunchChosen,
-    allowed: probed && platformKnown && !resumeRun && busy === null && !launching && !elevated && setup === 'closed'
-      && autoLaunchAllowed({ level: prot.level, isLinux: launchOption !== null, launchOptionConfirmed: confirmed, otherCopy }),
+    allowed:
+      probed &&
+      platformKnown &&
+      !resumeRun &&
+      busy === null &&
+      !launching &&
+      !elevated &&
+      setup === 'closed' &&
+      autoLaunchAllowed({ level: prot.level, isLinux: launchOption !== null, launchOptionConfirmed: confirmed, otherCopy }),
     late: used,
     launch: launchChecked,
     log,
@@ -112,7 +161,9 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
     else install(formValues, { confirmFolder: true })
   })
 
-  useEffect(() => { setLocale(prefs.locale ?? null) }, [prefs.locale])
+  useEffect(() => {
+    setLocale(prefs.locale ?? null)
+  }, [prefs.locale])
 
   const { setColorScheme } = useMantineColorScheme()
   useEffect(() => setColorScheme(colorSchemeOf(prefs.theme)), [prefs.theme, setColorScheme])
@@ -127,10 +178,17 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
   useEffect(() => {
     const listening = ipc.beforeWindowClose(() => closing())
     listening.catch((e: unknown) => console.warn('could not listen for the window closing', e))
-    return () => { listening.then((stop) => stop(), () => {}) }
+    return () => {
+      listening.then(
+        (stop) => stop(),
+        () => {},
+      )
+    }
   }, [])
 
-  useEffect(() => { if (logOpen && unreadErrors > 0) markSeen() }, [logOpen, unreadErrors, markSeen])
+  useEffect(() => {
+    if (logOpen && unreadErrors > 0) markSeen()
+  }, [logOpen, unreadErrors, markSeen])
 
   const showLog = () => {
     setLogOpen(true)
@@ -172,7 +230,13 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
     advanced: (
       <AdvancedPane
         install={{
-          dir, candidates, state, launchOption, names, busy, elevated,
+          dir,
+          candidates,
+          state,
+          launchOption,
+          names,
+          busy,
+          elevated,
           onBrowse: browse,
           onChoose: choose,
           onInstall: installWithSettings,
@@ -190,7 +254,12 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
           confirm: (text: string) => ipc.confirmUser(text),
         }}
         tool={{
-          prefs, setPref, cfg, edit, lock: formLock, info,
+          prefs,
+          setPref,
+          cfg,
+          edit,
+          lock: formLock,
+          info,
           onCheckUpdate: updates.check,
           update: updates,
           onOpenRelease: updates.openRelease,
@@ -240,7 +309,9 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
                 ))}
               </Tabs.List>
               {TAB_IDS.map((id) => (
-                <Tabs.Panel key={id} value={id} className="tabpanel">{panes[id]}</Tabs.Panel>
+                <Tabs.Panel key={id} value={id} className="tabpanel">
+                  {panes[id]}
+                </Tabs.Panel>
               ))}
             </Tabs>
           </>
@@ -257,14 +328,7 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
             {t('action.chooseFolder')}
           </Button>
         )}
-        <StatusLog
-          ref={logRef}
-          open={logOpen}
-          entries={entries}
-          unread={unreadErrors}
-          onOpenChange={setLogOpen}
-          onClear={clear}
-        />
+        <StatusLog ref={logRef} open={logOpen} entries={entries} unread={unreadErrors} onOpenChange={setLogOpen} onClear={clear} />
         {info && <span className="foot-version">{t('app.version', { version: info.version })}</span>}
       </footer>
 

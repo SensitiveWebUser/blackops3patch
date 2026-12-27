@@ -23,7 +23,7 @@ updates:
       testing:
         patterns: ["@testing-library/*", "happy-dom", "@happy-dom/*"]
       tooling:
-        patterns: ["vite", "@vitejs/*", "@rolldown/*", "@babel/*", "typescript", "@types/bun"]
+        patterns: ["vite", "@vitejs/*", "@rolldown/*", "@babel/*", "typescript", "@types/bun", "oxfmt"]
 
   - package-ecosystem: bun
     directory: /website

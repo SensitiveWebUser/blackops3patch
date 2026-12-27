@@ -22,12 +22,18 @@ export default function BuildNotice({ build, quiet = false, onCopy }: Props) {
   const t = useT()
   if (!build) return null
   if (build.supported) {
-    return quiet ? <Text c="var(--text-2)" fz="var(--fs-hint)">{t('build.supported')}</Text> : null
+    return quiet ? (
+      <Text c="var(--text-2)" fz="var(--fs-hint)">
+        {t('build.supported')}
+      </Text>
+    ) : null
   }
   const report = formatBuildReport(build) ?? ''
   return (
     <Alert className="build-warn" color="warn" role="note" title={t('build.unsupportedTitle')} py="sm" miw={0}>
-      <Text className="build-warn-body" {...SMALL} mb="xs">{t('build.unsupportedBody')}</Text>
+      <Text className="build-warn-body" {...SMALL} mb="xs">
+        {t('build.unsupportedBody')}
+      </Text>
       <Accordion chevronPosition="left" chevronIconSize={12} styles={REPORT_STYLES}>
         <Accordion.Item value="report">
           <Accordion.Control>{t('build.reportDetails')}</Accordion.Control>

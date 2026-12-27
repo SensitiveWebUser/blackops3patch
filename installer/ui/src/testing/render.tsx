@@ -23,10 +23,7 @@ function Providers({ children }: { children: ReactNode }) {
   )
 }
 
-export const render = (ui: ReactElement, options?: Omit<RenderOptions, 'wrapper'>) =>
-  rtlRender(ui, { wrapper: Providers, ...options })
+export const render = (ui: ReactElement, options?: Omit<RenderOptions, 'wrapper'>) => rtlRender(ui, { wrapper: Providers, ...options })
 
-export const renderHook = <Result, Props>(
-  fn: (props: Props) => Result,
-  options?: Omit<RenderHookOptions<Props>, 'wrapper'>,
-) => rtlRenderHook(fn, { wrapper: Providers, ...options })
+export const renderHook = <Result, Props>(fn: (props: Props) => Result, options?: Omit<RenderHookOptions<Props>, 'wrapper'>) =>
+  rtlRenderHook(fn, { wrapper: Providers, ...options })

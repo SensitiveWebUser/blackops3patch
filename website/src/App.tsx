@@ -2,8 +2,22 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { useState } from 'react'
 import {
-  IconBrandGithub, IconBrandWindows, IconBug, IconChevronDown, IconCircleCheck, IconCircleX, IconDeviceGamepad2, IconLock, IconMailOff,
-  IconMessageOff, IconPackageOff, IconShieldCheck, IconSnowflake, IconSpy, IconTerminal2, IconWorldOff,
+  IconBrandGithub,
+  IconBrandWindows,
+  IconBug,
+  IconChevronDown,
+  IconCircleCheck,
+  IconCircleX,
+  IconDeviceGamepad2,
+  IconLock,
+  IconMailOff,
+  IconMessageOff,
+  IconPackageOff,
+  IconShieldCheck,
+  IconSnowflake,
+  IconSpy,
+  IconTerminal2,
+  IconWorldOff,
 } from '@tabler/icons-react'
 import appLight from './images/app-light.webp'
 import appDark from './images/app-dark.webp'
@@ -29,8 +43,18 @@ const THREATS = [
 
 const PLACES = [
   { Icon: IconCircleCheck, state: 'Works', name: 'Solo, campaign and split-screen', text: 'Nothing changes. Just play.' },
-  { Icon: IconShieldCheck, state: 'Safer than without the patch', name: 'Dedicated servers', text: "The patch still blocks known attacks here. It just can't check who the other players are, like it does with friends who have it." },
-  { Icon: IconShieldCheck, state: 'Safer than without the patch', name: 'Modded lobbies and custom maps', text: "The patch blocks some of what a bad mod or map can do, but not everything. Stick to ones you trust, like you would without it." },
+  {
+    Icon: IconShieldCheck,
+    state: 'Safer than without the patch',
+    name: 'Dedicated servers',
+    text: "The patch still blocks known attacks here. It just can't check who the other players are, like it does with friends who have it.",
+  },
+  {
+    Icon: IconShieldCheck,
+    state: 'Safer than without the patch',
+    name: 'Modded lobbies and custom maps',
+    text: 'The patch blocks some of what a bad mod or map can do, but not everything. Stick to ones you trust, like you would without it.',
+  },
   { Icon: IconCircleX, state: "Doesn't work", name: 'Public matches, or friends without the patch', text: 'Both sides need the patch to connect to each other.' },
 ]
 
@@ -38,20 +62,26 @@ function Header() {
   return (
     <header className="nav">
       <div className="wrap nav-row">
-        <a className="brand" href="#top">BlackOps3Patch</a>
+        <a className="brand" href="#top">
+          BlackOps3Patch
+        </a>
         <nav aria-label="Main">
           <a href="#blocks">What it does</a>
           <a href="#play">Who you can play with</a>
           <a href="#questions">Questions</a>
-          <a href={REPO} aria-label="GitHub"><IconBrandGithub size={22} aria-hidden /></a>
-          <a className="button primary" href="#download">Download</a>
+          <a href={REPO} aria-label="GitHub">
+            <IconBrandGithub size={22} aria-hidden />
+          </a>
+          <a className="button primary" href="#download">
+            Download
+          </a>
         </nav>
       </div>
     </header>
   )
 }
 
-function Hero({ platform, choose }: { platform: Platform, choose: (platform: Platform) => void }) {
+function Hero({ platform, choose }: { platform: Platform; choose: (platform: Platform) => void }) {
   const start = (chosen: Platform) => () => {
     choose(chosen)
     document.getElementById('setup')?.scrollIntoView()
@@ -59,12 +89,14 @@ function Hero({ platform, choose }: { platform: Platform, choose: (platform: Pla
   const linuxFirst = platform !== 'windows'
   const windows = (
     <a key="windows" className={`button big${linuxFirst ? '' : ' primary'}`} href={WINDOWS_FILE} onClick={start('windows')}>
-      <IconBrandWindows size={22} aria-hidden />{linuxFirst ? 'Windows' : 'Download for Windows'}
+      <IconBrandWindows size={22} aria-hidden />
+      {linuxFirst ? 'Windows' : 'Download for Windows'}
     </a>
   )
   const linux = (
     <a key="linux" className={`button big${linuxFirst ? ' primary' : ''}`} href={LINUX_FILE} onClick={start(platform === 'deck' ? 'deck' : 'linux')}>
-      <IconDeviceGamepad2 size={22} aria-hidden />{linuxFirst ? 'Download for Linux' : 'Steam Deck and Linux'}
+      <IconDeviceGamepad2 size={22} aria-hidden />
+      {linuxFirst ? 'Download for Linux' : 'Steam Deck and Linux'}
     </a>
   )
   return (
@@ -75,8 +107,15 @@ function Hero({ platform, choose }: { platform: Platform, choose: (platform: Pla
           <p className="lead">A free patch for the Steam version. It blocks known attacks that can crash your game or take over your PC.</p>
           <div className="buttons">{linuxFirst ? [linux, windows] : [windows, linux]}</div>
         </div>
-        <Themed eager className="shot" light={appLight} dark={appDark} width={1280} height={876}
-          alt="The installer's Basic tab. It says Protected, and shows the player name, network password and Friends only settings." />
+        <Themed
+          eager
+          className="shot"
+          light={appLight}
+          dark={appDark}
+          width={1280}
+          height={876}
+          alt="The installer's Basic tab. It says Protected, and shows the player name, network password and Friends only settings."
+        />
       </div>
     </section>
   )
@@ -86,7 +125,9 @@ function Blocks() {
   return (
     <section id="blocks" className="wrap">
       <h2>Why you need it</h2>
-      <p className="lead">Black Ops III has security holes. Someone online can use them to crash your game, or even run programs on your PC. This patch blocks the ones we know about.</p>
+      <p className="lead">
+        Black Ops III has security holes. Someone online can use them to crash your game, or even run programs on your PC. This patch blocks the ones we know about.
+      </p>
       <div className="cells">
         <article className="cell cell-wide cell-accent">
           <h3>Blocks attacks from other players</h3>
@@ -113,11 +154,16 @@ function Blocks() {
         {THREATS.map(({ Icon, name, text }) => (
           <li key={name}>
             <Icon size={24} aria-hidden />
-            <div><h4>{name}</h4><p>{text}</p></div>
+            <div>
+              <h4>{name}</h4>
+              <p>{text}</p>
+            </div>
           </li>
         ))}
       </ul>
-      <p className="more">It doesn't stop cheaters, and you should still only use mods you trust. <a href={doc('docs/PROTECTIONS.md')}>See the full list of what it blocks</a></p>
+      <p className="more">
+        It doesn't stop cheaters, and you should still only use mods you trust. <a href={doc('docs/PROTECTIONS.md')}>See the full list of what it blocks</a>
+      </p>
     </section>
   )
 }
@@ -128,8 +174,14 @@ function Play() {
       <div className="wrap play-grid">
         <div className="best">
           <h2>Who can I play with?</h2>
-          <h3><IconCircleCheck size={26} aria-hidden />Friends with the patch</h3>
-          <p>This is the safest way to play, because the patch can check everyone in the lobby. Send your friends this page, make sure you all install the same version, then invite each other on Steam like you normally would.</p>
+          <h3>
+            <IconCircleCheck size={26} aria-hidden />
+            Friends with the patch
+          </h3>
+          <p>
+            This is the safest way to play, because the patch can check everyone in the lobby. Send your friends this page, make sure you all install the same version, then invite
+            each other on Steam like you normally would.
+          </p>
         </div>
         <ul className="places">
           {PLACES.map(({ Icon, state, name, text }) => (
@@ -137,7 +189,9 @@ function Play() {
               <Icon size={26} aria-hidden />
               <div>
                 <h3>{name}</h3>
-                <p><strong>{state}.</strong> {text}</p>
+                <p>
+                  <strong>{state}.</strong> {text}
+                </p>
               </div>
             </li>
           ))}
@@ -157,7 +211,10 @@ function Questions() {
             <h3>{topic}</h3>
             {items.map(([question, answer]) => (
               <details key={question}>
-                <summary>{question}<IconChevronDown size={20} aria-hidden /></summary>
+                <summary>
+                  {question}
+                  <IconChevronDown size={20} aria-hidden />
+                </summary>
                 <p>{answer}</p>
               </details>
             ))}
@@ -172,7 +229,10 @@ function Footer() {
   return (
     <footer>
       <div className="wrap foot">
-        <p>BlackOps3Patch is made by volunteers. It is not affiliated with or endorsed by Activision, Treyarch or Valve. Call of Duty and Black Ops are trademarks of Activision Publishing, Inc.</p>
+        <p>
+          BlackOps3Patch is made by volunteers. It is not affiliated with or endorsed by Activision, Treyarch or Valve. Call of Duty and Black Ops are trademarks of Activision
+          Publishing, Inc.
+        </p>
         <nav aria-label="Footer">
           <a href={REPO}>GitHub</a>
           <a href={doc('SECURITY.md')}>Report a security problem</a>
@@ -188,7 +248,9 @@ export default function App() {
   const [platform, choose] = useState<Platform>(() => platformOf(navigator.userAgent))
   return (
     <div id="top">
-      <a className="skip" href="#main">Skip to content</a>
+      <a className="skip" href="#main">
+        Skip to content
+      </a>
       <Header />
       <main id="main">
         <Hero platform={platform} choose={choose} />

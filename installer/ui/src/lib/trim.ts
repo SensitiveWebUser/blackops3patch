@@ -37,9 +37,7 @@ type Segmenter = { segment(s: string): Iterable<{ segment: string }> }
 let grapheme: Segmenter | null | undefined
 const defaultSegmenter = (): Segmenter | null => {
   if (grapheme === undefined) {
-    grapheme = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
-      ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-      : null
+    grapheme = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null
   }
   return grapheme
 }

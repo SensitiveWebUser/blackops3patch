@@ -28,9 +28,15 @@ export default function LogFiles({ info, dir, locked, elevated }: { info: AppInf
     const mine = showAsk.next()
     try {
       const text = await ipc.readLogTail(dir, target)
-      if (showAsk.isCurrent(mine)) { setTail({ file, text }); setError(null) }
+      if (showAsk.isCurrent(mine)) {
+        setTail({ file, text })
+        setError(null)
+      }
     } catch (e) {
-      if (showAsk.isCurrent(mine)) { setTail(null); setError(ipc.errorText(e)) }
+      if (showAsk.isCurrent(mine)) {
+        setTail(null)
+        setError(ipc.errorText(e))
+      }
     }
   }
   const open = async (target: OpenTarget) => {
@@ -50,12 +56,20 @@ export default function LogFiles({ info, dir, locked, elevated }: { info: AppInf
   ]
   const rows = logs.map(([target, file, always]) => ({
     id: target,
-    file: <Text span ff="monospace" fz="var(--fs-hint)">{file}</Text>,
+    file: (
+      <Text span ff="monospace" fz="var(--fs-hint)">
+        {file}
+      </Text>
+    ),
     actions: (
       <Group gap="xs" justify="flex-end" wrap="nowrap">
-        <Button disabled={locked && !always} aria-label={t('diag.show', { file })} onClick={() => show(target, file)}>{t('action.show')}</Button>
+        <Button disabled={locked && !always} aria-label={t('diag.show', { file })} onClick={() => show(target, file)}>
+          {t('action.show')}
+        </Button>
         {!elevated && (
-          <Button disabled={locked && !always} aria-label={t('diag.open', { file })} onClick={() => open(target)}>{t('action.open')}</Button>
+          <Button disabled={locked && !always} aria-label={t('diag.open', { file })} onClick={() => open(target)}>
+            {t('action.open')}
+          </Button>
         )}
       </Group>
     ),
@@ -70,7 +84,11 @@ export default function LogFiles({ info, dir, locked, elevated }: { info: AppInf
         ]}
         rows={rows}
       />
-      {error && <p className="panel-sub panel-error" role="alert">{error}</p>}
+      {error && (
+        <p className="panel-sub panel-error" role="alert">
+          {error}
+        </p>
+      )}
       {tail && (
         <div className="panel-sub">
           <Code block className="diag-tail" role="group" aria-label={tail.file} tabIndex={0} aria-live="off" color="var(--bg)" mah="14rem" bd="1px solid var(--line)" style={WRAP}>

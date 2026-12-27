@@ -18,12 +18,14 @@ function describe(error: unknown, info: ErrorInfo | null) {
   try {
     const stack = info?.componentStack
     if (stack) parts.push(String(stack).trim())
-  } catch {
-  }
+  } catch {}
   return parts.join('\n\n')
 }
 
-interface State { error: unknown; info: ErrorInfo | null }
+interface State {
+  error: unknown
+  info: ErrorInfo | null
+}
 
 export default class ErrorBoundary extends Component<{ children?: ReactNode }, State> {
   override state: State = { error: null, info: null }
@@ -36,8 +38,7 @@ export default class ErrorBoundary extends Component<{ children?: ReactNode }, S
     this.setState({ info })
     try {
       console.error('BlackOps3Patch UI: uncaught render error', error, info)
-    } catch {
-    }
+    } catch {}
   }
 
   reset = () => this.setState({ error: null, info: null })
@@ -54,10 +55,14 @@ export default class ErrorBoundary extends Component<{ children?: ReactNode }, S
           <Stack gap="md">
             <Group gap="sm" c="var(--danger-text)">
               <IconAlertTriangle size={18} aria-hidden />
-              <Text component="h2" id="crash-title" m={0} fz="md" fw={600}>{t('crash.title')}</Text>
+              <Text component="h2" id="crash-title" m={0} fz="md" fw={600}>
+                {t('crash.title')}
+              </Text>
             </Group>
             <Stack gap="sm" miw={0}>
-              <Text m={0} c="var(--text-2)">{t('crash.body')}</Text>
+              <Text m={0} c="var(--text-2)">
+                {t('crash.body')}
+              </Text>
               <pre className="log-body" tabIndex={0} aria-label={t('crash.details')}>
                 {detail}
               </pre>

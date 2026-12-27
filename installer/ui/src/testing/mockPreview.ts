@@ -12,7 +12,9 @@ const CONFIRMED_SESSION = (): ipc.LastSessionReport => {
   return {
     session: { kind: 'checked', at: null, counted: 115, off: 0, not_active_count: 0, not_active: [], online_refused: false, rows_missing: false },
     beta_activity: [],
-    log_modified_secs: now - 3600, installed_secs: now - 7200, launch_option_confirmed: true,
+    log_modified_secs: now - 3600,
+    installed_secs: now - 7200,
+    launch_option_confirmed: true,
     last_start: { outcome: 'active', secs: now - 5400 },
   }
 }
@@ -27,7 +29,7 @@ export function previewOptionsFromSearch(search: string) {
   const params = new URLSearchParams(search)
   const asked = params.get('fixture')
   const fixture = (asked !== null && Object.hasOwn(STATES, asked) ? asked : 'full') as keyof typeof STATES
-  const opts: FakeOptions & { state: ipc.InstallState, lastSession: DeepPartial<ipc.LastSessionReport>, prefs: ipc.Prefs } = {
+  const opts: FakeOptions & { state: ipc.InstallState; lastSession: DeepPartial<ipc.LastSessionReport>; prefs: ipc.Prefs } = {
     state: STATES[fixture],
     launchOption: params.get('linux') === '1' ? LINUX_LAUNCH_OPTION : null,
     located: params.get('located') === 'none' || fixture === 'noFolder' ? null : '/game',
@@ -39,7 +41,11 @@ export function previewOptionsFromSearch(search: string) {
   if (params.get('session') === 'none') opts.lastSession = { session: { kind: 'no_log' }, beta_activity: [], launch_option_confirmed: false, last_start: null }
   const start = params.get('start')
   if (start) opts.lastSession = { ...opts.lastSession, session: { kind: 'no_log' }, last_start: { outcome: start as ipc.StartOutcome, secs: Math.floor(Date.now() / 1000) - 600 } }
-  if (params.get('activity') === '1') opts.lastSession.beta_activity = [{ id: 'NET-042', blocked: 0, would: 2, recorded: 0 }, { id: 'STEAM-035', blocked: 0, would: 0, recorded: 3 }]
+  if (params.get('activity') === '1')
+    opts.lastSession.beta_activity = [
+      { id: 'NET-042', blocked: 0, would: 2, recorded: 0 },
+      { id: 'STEAM-035', blocked: 0, would: 0, recorded: 3 },
+    ]
   if (params.get('autolaunch') === '1') opts.prefs = { ...opts.prefs, autolaunchgame: true }
   if (params.get('mods') === '1') {
     opts.modAnswers = [
@@ -76,7 +82,9 @@ export function previewOptionsFromSearch(search: string) {
   }
   if (Object.keys(overrides).length) opts.overrides = overrides
   if (params.get('errors') === '1') {
-    const denied = (): never => { throw 'ACCESS_DENIED' }
+    const denied = (): never => {
+      throw 'ACCESS_DENIED'
+    }
     opts.overrides = { ...opts.overrides, ...Object.fromEntries(WRITING_COMMANDS.map((cmd) => [cmd, denied])) }
   }
   return { fixture, opts }
@@ -89,8 +97,14 @@ const SUCCESS_HANDLERS: Record<string, Handler> = {
   clear_mod_answers: () => null,
   clear_mod_answer: () => true,
   set_beta_choice: () => true,
-  open_release_page: ({ tag }) => { console.info('preview: would open the release page of', tag); return null },
-  open_target: ({ target }) => { console.info('preview: would open', target); return null },
+  open_release_page: ({ tag }) => {
+    console.info('preview: would open the release page of', tag)
+    return null
+  },
+  open_target: ({ target }) => {
+    console.info('preview: would open', target)
+    return null
+  },
   read_log_tail: ({ target }) => `preview log tail for ${target}\n`,
   elevate: () => false,
   licence_texts: () => ({
@@ -103,7 +117,10 @@ const SUCCESS_HANDLERS: Record<string, Handler> = {
 export function installMock(search: string) {
   const { fixture, opts } = previewOptionsFromSearch(search)
   const backend = fakeBackend({
-    ...opts, picked: '/game', plugins: true, overrides: { ...SUCCESS_HANDLERS, ...opts.overrides },
+    ...opts,
+    picked: '/game',
+    plugins: true,
+    overrides: { ...SUCCESS_HANDLERS, ...opts.overrides },
   })
   ipc.setDialogApi({ confirm: async () => true, open: async () => '/game' } as ipc.DialogApi)
   Object.assign(globalThis, { __BO3P_PREVIEW__: MOCK_MARKER })

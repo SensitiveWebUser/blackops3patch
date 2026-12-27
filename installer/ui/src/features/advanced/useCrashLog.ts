@@ -8,13 +8,22 @@ import { useLatestAsk } from './useLatestAsk'
 export function useCrashLog(dir: string | null, state: InstallState | null, locked: boolean) {
   const [crashes, setCrashes] = useState<CrashLogReport | null>(null)
   const ask = useLatestAsk(dir)
-  useEffect(() => { setCrashes(null) }, [dir])
+  useEffect(() => {
+    setCrashes(null)
+  }, [dir])
   useEffect(() => {
     const mine = ask.next()
-    if (locked || !dir) { setCrashes(null); return }
+    if (locked || !dir) {
+      setCrashes(null)
+      return
+    }
     ipc.crashLog(dir).then(
-      (r) => { if (ask.isCurrent(mine)) setCrashes(r) },
-      () => { if (ask.isCurrent(mine)) setCrashes(null) },
+      (r) => {
+        if (ask.isCurrent(mine)) setCrashes(r)
+      },
+      () => {
+        if (ask.isCurrent(mine)) setCrashes(null)
+      },
     )
   }, [dir, state, locked])
   return crashes

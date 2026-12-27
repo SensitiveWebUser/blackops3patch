@@ -2,21 +2,16 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { test, expect, jest } from 'bun:test'
 
-import {
-  UpdateCheckError,
-  checkForUpdate,
-  compareVersions,
-  isNewerThan,
-  isUnseen,
-  isValidRepo,
-  parseVersion,
-  releaseUrlFor,
-} from './updates'
+import { UpdateCheckError, checkForUpdate, compareVersions, isNewerThan, isUnseen, isValidRepo, parseVersion, releaseUrlFor } from './updates'
 import { apiRelease, reply } from '../testing/releases'
 
 async function rejects(p: Promise<unknown> | (() => Promise<unknown>), check: (err: UpdateCheckError) => boolean, label = '') {
   let err: UpdateCheckError | undefined
-  try { await (typeof p === 'function' ? p() : p) } catch (e) { err = e as UpdateCheckError }
+  try {
+    await (typeof p === 'function' ? p() : p)
+  } catch (e) {
+    err = e as UpdateCheckError
+  }
   if (err === undefined) throw new Error(`expected a rejection ${label}`.trim())
   expect(check(err)).toBe(true)
 }
@@ -123,7 +118,10 @@ test('an exotic tag falls back to an exact string match, so it still announces o
 type FetchImpl = NonNullable<Parameters<typeof checkForUpdate>[0]>['fetchImpl'] & {}
 type Init = Parameters<FetchImpl>[1]
 
-const answering = (body: unknown, status = 200): FetchImpl => async () => reply(body, status)
+const answering =
+  (body: unknown, status = 200): FetchImpl =>
+  async () =>
+    reply(body, status)
 const check = (currentVersion: string, fetchImpl: FetchImpl) => checkForUpdate({ currentVersion, repo: REPO, fetchImpl })
 const offered = async (version: string, list: unknown[]) => (await check(version, answering(list)))?.tag ?? null
 const tags = (...list: string[]) => list.map((tag) => apiRelease({ tag }))
@@ -141,8 +139,13 @@ function hangingFetch(_url: string, init: Init) {
 }
 
 test('a stable build asks for the latest stable release, a beta build for the newest page of releases', async () => {
-  const calls: { url: string, init: Init }[] = []
-  const recording = (body: unknown): FetchImpl => async (url, init) => { calls.push({ url, init }); return reply(body) }
+  const calls: { url: string; init: Init }[] = []
+  const recording =
+    (body: unknown): FetchImpl =>
+    async (url, init) => {
+      calls.push({ url, init })
+      return reply(body)
+    }
   expect(await check('1.5.0', recording(apiRelease({ tag: 'v1.6.0' })))).toEqual({ tag: 'v1.6.0' })
   expect(await check('1.5.0-beta.1', recording(tags('v1.6.0')))).toEqual({ tag: 'v1.6.0' })
   expect(calls.map((c) => c.url)).toEqual([LATEST, LIST])
@@ -163,12 +166,8 @@ test('the current release and an older one both report no update', async () => {
 })
 
 test('a stable build is never offered a pre-release or a draft, whichever sign of one the reply carries', async () => {
-  for (const r of [
-    { tag: 'v2.0.0-beta.1' },
-    { tag: 'v2.0.0-beta.1', prerelease: false },
-    { tag: 'v2.0.0', prerelease: true },
-    { tag: 'v2.0.0', draft: true },
-  ]) expect([r, await check('1.0.0', answering(apiRelease(r)))]).toEqual([r, null])
+  for (const r of [{ tag: 'v2.0.0-beta.1' }, { tag: 'v2.0.0-beta.1', prerelease: false }, { tag: 'v2.0.0', prerelease: true }, { tag: 'v2.0.0', draft: true }])
+    expect([r, await check('1.0.0', answering(apiRelease(r)))]).toEqual([r, null])
 })
 
 test('a beta build is offered the newest of the later betas and stable releases', async () => {
@@ -191,8 +190,24 @@ test('drafts and entries that are not releases are skipped, not fatal', async ()
 
 test('only a whole vX.Y.Z or X.Y.Z-pre tag is offered', async () => {
   const malformed = [
-    'nightly', 'v', '9', 'v9.9', 'v9.9.9.9', 'vv9.9.9', 'v9.9.9beta', 'v9.9.9-', 'v9.9.9-beta..1', 'v9.9.9-beta.01', 'v09.9.9',
-    'app-v9.9.9', 'v9.9.9/../..', 'v9.9.9?x=1', 'v9.9.9 ', 'v9.9.9\n', `v9.9.9-${'a'.repeat(64)}`, `v${'9'.repeat(70)}.0.0`,
+    'nightly',
+    'v',
+    '9',
+    'v9.9',
+    'v9.9.9.9',
+    'vv9.9.9',
+    'v9.9.9beta',
+    'v9.9.9-',
+    'v9.9.9-beta..1',
+    'v9.9.9-beta.01',
+    'v09.9.9',
+    'app-v9.9.9',
+    'v9.9.9/../..',
+    'v9.9.9?x=1',
+    'v9.9.9 ',
+    'v9.9.9\n',
+    `v9.9.9-${'a'.repeat(64)}`,
+    `v${'9'.repeat(70)}.0.0`,
   ]
   for (const tag of malformed) {
     expect([tag, await offered('0.1.0-beta.1', tags(tag))]).toEqual([tag, null])
@@ -210,11 +225,22 @@ test('no more entries are looked at than were asked for', async () => {
 test('a reply over the size limit is dropped while it arrives', async () => {
   let sent = 0
   let cancelled = false
-  const endless: FetchImpl = async () => new Response(new ReadableStream({
-    pull(c) { sent += 1; c.enqueue(new Uint8Array(256 * 1024).fill(32)) },
-    cancel() { cancelled = true },
-  }))
-  await rejects(() => check(CURRENT, endless), (err) => err.code === 'UPDATE_MALFORMED')
+  const endless: FetchImpl = async () =>
+    new Response(
+      new ReadableStream({
+        pull(c) {
+          sent += 1
+          c.enqueue(new Uint8Array(256 * 1024).fill(32))
+        },
+        cancel() {
+          cancelled = true
+        },
+      }),
+    )
+  await rejects(
+    () => check(CURRENT, endless),
+    (err) => err.code === 'UPDATE_MALFORMED',
+  )
   expect(cancelled).toBe(true)
   expect(sent).toBeLessThan(12)
 })
@@ -225,9 +251,15 @@ test('a full page of long release notes is within the size limit, and characters
   expect(await offered('0.1.0-beta.1', list)).toBe('v0.1.0-beta.21')
 
   const bytes = new TextEncoder().encode(JSON.stringify([apiRelease({ tag: 'v0.2.0', notes: 'é€😀' })]))
-  const bytewise: FetchImpl = async () => new Response(new ReadableStream({
-    start(c) { for (const b of bytes) c.enqueue(Uint8Array.of(b)); c.close() },
-  }))
+  const bytewise: FetchImpl = async () =>
+    new Response(
+      new ReadableStream({
+        start(c) {
+          for (const b of bytes) c.enqueue(Uint8Array.of(b))
+          c.close()
+        },
+      }),
+    )
   expect(await check('0.1.0-beta.1', bytewise)).toEqual({ tag: 'v0.2.0' })
 })
 
@@ -241,11 +273,15 @@ test('a hung request gives up after the timeout, and says it was a timeout', asy
 })
 
 test('a check without its own timeout gives up after ten seconds', async () => {
-  const flush = async () => { for (let i = 0; i < 50; i += 1) await Promise.resolve() }
+  const flush = async () => {
+    for (let i = 0; i < 50; i += 1) await Promise.resolve()
+  }
   jest.useFakeTimers()
   try {
     let code: string | null = null
-    checkForUpdate({ currentVersion: CURRENT, repo: REPO, fetchImpl: hangingFetch }).catch((e: UpdateCheckError) => { code = e.code })
+    checkForUpdate({ currentVersion: CURRENT, repo: REPO, fetchImpl: hangingFetch }).catch((e: UpdateCheckError) => {
+      code = e.code
+    })
     jest.advanceTimersByTime(9_999)
     await flush()
     expect(code).toBe(null)
@@ -276,28 +312,46 @@ test('rate limiting gets its own code, because it is the failure people actually
 })
 
 test('any other HTTP failure carries its status', async () => {
-  await rejects(() => check(CURRENT, answering({}, 500)), (err) => err.code === 'UPDATE_HTTP' && err.status === 500)
+  await rejects(
+    () => check(CURRENT, answering({}, 500)),
+    (err) => err.code === 'UPDATE_HTTP' && err.status === 500,
+  )
 })
 
 test('a transport failure - which is what a CSP block looks like - is UPDATE_NETWORK', async () => {
   await rejects(
-    () => check(CURRENT, async () => { throw new TypeError('Load failed') }),
+    () =>
+      check(CURRENT, async () => {
+        throw new TypeError('Load failed')
+      }),
     (err) => err.code === 'UPDATE_NETWORK',
   )
 })
 
 test('a reply of the wrong shape is malformed, not "up to date"', async () => {
   for (const body of [{}, { tag_name: '' }, { tag_name: 42 }, null, 'v9.9.9', []]) {
-    await rejects(() => check('1.0.0', answering(body)), (err) => err.code === 'UPDATE_MALFORMED', JSON.stringify(body))
+    await rejects(
+      () => check('1.0.0', answering(body)),
+      (err) => err.code === 'UPDATE_MALFORMED',
+      JSON.stringify(body),
+    )
   }
   for (const body of [{}, null, 'v9.9.9', apiRelease({ tag: 'v9.9.9' })]) {
-    await rejects(() => check('1.0.0-beta.1', answering(body)), (err) => err.code === 'UPDATE_MALFORMED', JSON.stringify(body))
+    await rejects(
+      () => check('1.0.0-beta.1', answering(body)),
+      (err) => err.code === 'UPDATE_MALFORMED',
+      JSON.stringify(body),
+    )
   }
 })
 
 test('unreadable JSON and a missing body are malformed too', async () => {
   for (const body of ['<html>', '', null]) {
-    await rejects(() => check(CURRENT, async () => new Response(body)), (err) => err.code === 'UPDATE_MALFORMED', String(body))
+    await rejects(
+      () => check(CURRENT, async () => new Response(body)),
+      (err) => err.code === 'UPDATE_MALFORMED',
+      String(body),
+    )
   }
 })
 
@@ -326,7 +380,10 @@ test('the release URL is built from an owner/name repository and nothing else', 
 
 test('without a repository or a current version the check refuses before any request', async () => {
   let fetched = 0
-  const fetchImpl: FetchImpl = async () => { fetched += 1; return reply(apiRelease({ tag: 'v9.9.9' })) }
+  const fetchImpl: FetchImpl = async () => {
+    fetched += 1
+    return reply(apiRelease({ tag: 'v9.9.9' }))
+  }
   for (const opts of [{ currentVersion: CURRENT }, { currentVersion: '0.1.0-beta.1', repo: '' }, { repo: REPO }, { repo: 'not a repo', currentVersion: CURRENT }, {}]) {
     await rejects(
       () => checkForUpdate({ ...opts, fetchImpl }),
@@ -345,12 +402,12 @@ test('build metadata never makes a version newer, and a numeric pre-release is s
 })
 
 test('pre-releases follow the precedence example of the SemVer specification', () => {
-  const ordered = [
-    '1.0.0-alpha', '1.0.0-alpha.1', '1.0.0-alpha.beta', '1.0.0-beta', '1.0.0-beta.2', '1.0.0-beta.11', '1.0.0-rc.1', '1.0.0',
-  ]
-  ordered.forEach((a, i) => ordered.forEach((b, j) => {
-    expect([a, b, compareVersions(a, b)]).toEqual([a, b, i === j ? 0 : i > j ? 1 : -1])
-  }))
+  const ordered = ['1.0.0-alpha', '1.0.0-alpha.1', '1.0.0-alpha.beta', '1.0.0-beta', '1.0.0-beta.2', '1.0.0-beta.11', '1.0.0-rc.1', '1.0.0']
+  ordered.forEach((a, i) =>
+    ordered.forEach((b, j) => {
+      expect([a, b, compareVersions(a, b)]).toEqual([a, b, i === j ? 0 : i > j ? 1 : -1])
+    }),
+  )
 })
 
 test('a pre-release is older than its release, and pre-release identifiers compare numerically', () => {

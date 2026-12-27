@@ -20,7 +20,12 @@ test('SwitchField is a native checkbox with role=switch, named by its label alon
 })
 
 test('SwitchField merges a caller aria-describedby with its hint', () => {
-  const host = mount(<><p id="why">Why</p><SwitchField label="Start" hint="Hint" aria-describedby="why" checked={false} /></>)
+  const host = mount(
+    <>
+      <p id="why">Why</p>
+      <SwitchField label="Start" hint="Hint" aria-describedby="why" checked={false} />
+    </>,
+  )
   const ids = within(host).getByRole('switch', { name: 'Start' }).getAttribute('aria-describedby')?.split(' ') ?? []
   expect(ids).toContain('why')
   expect(ids).toHaveLength(2)
@@ -55,7 +60,11 @@ test('Field names its control with its own label and keeps the tip outside it, b
 })
 
 test('the tip follows the label words in the same line, at every width', () => {
-  const host = mount(<Field row label="Folder" info="Where it lives.">{(id) => <TextInput id={id} />}</Field>)
+  const host = mount(
+    <Field row label="Folder" info="Where it lives.">
+      {(id) => <TextInput id={id} />}
+    </Field>,
+  )
   const tip = within(host).getByRole('button', { name: 'More about Folder' })
   const label = host.querySelector('label')!
   expect(tip.parentElement).toBe(label.parentElement)
@@ -63,7 +72,11 @@ test('the tip follows the label words in the same line, at every width', () => {
 })
 
 test('Field without info renders no tip; row adds the panel-row layout', () => {
-  const host = mount(<Field row label="Folder">{(id) => <TextInput id={id} />}</Field>)
+  const host = mount(
+    <Field row label="Folder">
+      {(id) => <TextInput id={id} />}
+    </Field>,
+  )
   expectAbsent(host.querySelector('.infotip-btn'))
   expect(host.firstElementChild?.classList.contains('panel-row')).toBe(true)
 })

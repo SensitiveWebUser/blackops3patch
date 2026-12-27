@@ -13,6 +13,7 @@ unsound = "all"
 ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant 5: unmaintained, merged into zbus 6; via zbus 5 (opener, single-instance plugins)" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names 4: unmaintained, merged into zbus 6; via zbus 5 (opener, single-instance plugins)" },
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5: a local D-Bus peer can stop the Linux installer's bus connection; fixed only in zbus 6.9, which the opener and single-instance plugins do not accept yet" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5: unmaintained, merged into zbus 6; via zbus 5 (opener, single-instance plugins)" },
   { id = "RUSTSEC-2024-0436", reason = "paste: unmaintained, compile-time macro via specta and tauri-specta, used only by the test-only bindings export; never shipped" },
 ]

@@ -3,8 +3,32 @@
 import { test, expect, afterEach } from 'bun:test'
 import { render as rtlRender } from '@testing-library/react'
 import {
-  Accordion, ActionIcon, Alert, Badge, Button, Code, Group, HoverCard, Loader, MantineProvider, NativeSelect, Notification, Paper, PasswordInput, Radio, SegmentedControl,
-  Stack, Switch, Table, Tabs, Text, TextInput, ThemeIcon, Title, UnstyledButton, VisuallyHidden,
+  Accordion,
+  ActionIcon,
+  Alert,
+  Badge,
+  Button,
+  Code,
+  Group,
+  HoverCard,
+  Loader,
+  MantineProvider,
+  NativeSelect,
+  Notification,
+  Paper,
+  PasswordInput,
+  Radio,
+  SegmentedControl,
+  Stack,
+  Switch,
+  Table,
+  Tabs,
+  Text,
+  TextInput,
+  ThemeIcon,
+  Title,
+  UnstyledButton,
+  VisuallyHidden,
 } from '@mantine/core'
 import en from '../i18n/en'
 import { ACCENT, colorSchemeOf, providerProps, theme } from './theme'
@@ -28,9 +52,7 @@ test('the primary colour is the accent at the shades Mantine uses for filled and
   expect([tokens.dark['--accent'], tokens.dark['--accent-hi']]).toEqual([ACCENT[4], ACCENT[5]])
 })
 
-const bridge = Object.fromEntries(
-  [...(await readCss('mantine/bridge.css')).matchAll(/(--mantine-[\w-]+)\s*:\s*var\((--[\w-]+)\)/g)].map((m) => [m[1], m[2]]),
-)
+const bridge = Object.fromEntries([...(await readCss('mantine/bridge.css')).matchAll(/(--mantine-[\w-]+)\s*:\s*var\((--[\w-]+)\)/g)].map((m) => [m[1], m[2]]))
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`${scheme}: Mantine's text colours, bridged to tokens, meet AA`, () => {
@@ -48,7 +70,10 @@ for (const scheme of ['light', 'dark'] as const) {
 
 test('Button is bordered by default, and filled text uses the bridged contrast colour', () => {
   const { container } = rtlRender(
-    <MantineProvider {...providerProps} env="test"><Button>A</Button><Button variant="filled">B</Button></MantineProvider>,
+    <MantineProvider {...providerProps} env="test">
+      <Button>A</Button>
+      <Button variant="filled">B</Button>
+    </MantineProvider>,
   )
   const buttons = container.querySelectorAll('button')
   const plain = nth(buttons, 0)
@@ -58,7 +83,11 @@ test('Button is bordered by default, and filled text uses the bridged contrast c
 })
 
 test("the provider's runtime variables use only selectors the bridge outranks", () => {
-  rtlRender(<MantineProvider {...providerProps}><span /></MantineProvider>)
+  rtlRender(
+    <MantineProvider {...providerProps}>
+      <span />
+    </MantineProvider>,
+  )
   const css = document.querySelector('style[data-mantine-styles]')?.textContent ?? ''
   const selectors = [...css.matchAll(/([^{}]+)\{/g)].flatMap(([, list = '']) => list.split(',').map((s) => s.trim()))
   const allowed = [':root', ':host', /^:root\[data-mantine-color-scheme="(light|dark)"\]$/, /^:host\(\[data-mantine-color-scheme="(light|dark)"\]\)$/]
@@ -68,7 +97,11 @@ test("the provider's runtime variables use only selectors the bridge outranks", 
 
 test('the provider marks reduced motion as respected and keeps no scheme in localStorage', () => {
   localStorage.clear()
-  rtlRender(<MantineProvider {...providerProps}><span /></MantineProvider>)
+  rtlRender(
+    <MantineProvider {...providerProps}>
+      <span />
+    </MantineProvider>,
+  )
   expect(document.documentElement.getAttribute('data-respect-reduced-motion')).toBe('true')
   expect(localStorage.length).toBe(0)
 })
@@ -87,10 +120,12 @@ test('the theme select saves the choice and sets the Mantine scheme', async () =
   expect(select.value).toBe('system')
   const root = document.documentElement
   expect(root.getAttribute('data-mantine-color-scheme')).toBe('light')
-  await user.selectOptions(select, 'dark'); await settle()
+  await user.selectOptions(select, 'dark')
+  await settle()
   expect(fake.prefSaves.at(-1)?.theme).toBe('dark')
   expect(root.getAttribute('data-mantine-color-scheme')).toBe('dark')
-  await user.selectOptions(select, 'system'); await settle()
+  await user.selectOptions(select, 'system')
+  await settle()
   expect(root.getAttribute('data-mantine-color-scheme')).toBe('light')
   expect(localStorage.length).toBe(0)
 })
@@ -101,15 +136,26 @@ test('the theme names the parts bridge.css and base.css style, in the shape thei
       <TextInput label="Name" readOnly />
       <PasswordInput label="Secret" />
       <Switch label="On" />
-      <Tabs value="a"><Tabs.List><Tabs.Tab value="a">A</Tabs.Tab></Tabs.List></Tabs>
-      <Accordion><Accordion.Item value="x"><Accordion.Control>X</Accordion.Control><Accordion.Panel>Y</Accordion.Panel></Accordion.Item></Accordion>
+      <Tabs value="a">
+        <Tabs.List>
+          <Tabs.Tab value="a">A</Tabs.Tab>
+        </Tabs.List>
+      </Tabs>
+      <Accordion>
+        <Accordion.Item value="x">
+          <Accordion.Control>X</Accordion.Control>
+          <Accordion.Panel>Y</Accordion.Panel>
+        </Accordion.Item>
+      </Accordion>
       <Radio label="R" value="r" />
       <Notification data-tone="error">N</Notification>
       <Paper>P</Paper>
       <Loader />
       <Button>B</Button>
       <SegmentedControl data={['a', 'b']} />
-      <Alert color="warn" title="T">A</Alert>
+      <Alert color="warn" title="T">
+        A
+      </Alert>
     </MantineProvider>,
   )
   const one = (sel: string) => {
@@ -134,10 +180,14 @@ test('the theme names the parts bridge.css and base.css style, in the shape thei
 
 test('an alert takes its colours from its tone', () => {
   const { container } = rtlRender(
-    <MantineProvider {...providerProps} env="test"><Alert color="warn">W</Alert><Alert color="note">N</Alert></MantineProvider>,
+    <MantineProvider {...providerProps} env="test">
+      <Alert color="warn">W</Alert>
+      <Alert color="note">N</Alert>
+    </MantineProvider>,
   )
-  const colours = [...container.querySelectorAll<HTMLElement>('.ui-alert')]
-    .map(({ style }) => ['--alert-bg', '--alert-bd', '--alert-color'].map((name) => style.getPropertyValue(name)))
+  const colours = [...container.querySelectorAll<HTMLElement>('.ui-alert')].map(({ style }) =>
+    ['--alert-bg', '--alert-bd', '--alert-color'].map((name) => style.getPropertyValue(name)),
+  )
   expect(colours).toEqual([
     ['var(--warn-soft)', '1px solid var(--warn-line)', 'var(--warn-text)'],
     ['var(--surface-2)', '1px solid var(--line)', 'var(--text)'],
@@ -165,7 +215,9 @@ test("an input's focus border wins: the bridge sets the resting border on the wr
 
 test('every input puts its hint under the control, from the theme rather than per field', () => {
   const { container } = rtlRender(
-    <MantineProvider {...providerProps} env="test"><TextInput label="Name" description="Hint" /></MantineProvider>,
+    <MantineProvider {...providerProps} env="test">
+      <TextInput label="Name" description="Hint" />
+    </MantineProvider>,
   )
   const input = container.querySelector('input')!
   const hint = container.querySelector(`#${input.getAttribute('aria-describedby')}`)!
@@ -174,7 +226,7 @@ test('every input puts its hint under the control, from the theme rather than pe
 
 test('the Mantine components the app uses find every class they render in a stylesheet mantine.css imports', async () => {
   const css = await readCss('mantine/mantine.css')
-  const layers = [...css.matchAll(/@import '(@mantine\/[^']+)';/g)].map(([, path = '']) => path)
+  const layers = [...css.matchAll(/@import ["'](@mantine\/[^"']+)["'];/g)].map(([, path = '']) => path)
   const imported = (await Promise.all(layers.map((path) => Bun.file(new URL(`../../node_modules/${path}`, import.meta.url)).text()))).join('\n')
   const { container } = rtlRender(
     <MantineProvider {...providerProps} env="test">
@@ -184,10 +236,36 @@ test('the Mantine components the app uses find every class they render in a styl
       <Switch label="On" />
       <Radio label="R" value="r" />
       <SegmentedControl data={['a', 'b']} />
-      <Tabs value="a"><Tabs.List><Tabs.Tab value="a">A</Tabs.Tab></Tabs.List><Tabs.Panel value="a">P</Tabs.Panel></Tabs>
-      <Accordion value="x"><Accordion.Item value="x"><Accordion.Control>X</Accordion.Control><Accordion.Panel>Y</Accordion.Panel></Accordion.Item></Accordion>
-      <HoverCard initiallyOpened withinPortal={false}><HoverCard.Target><button>H</button></HoverCard.Target><HoverCard.Dropdown>D</HoverCard.Dropdown></HoverCard>
-      <Table><Table.Thead><Table.Tr><Table.Th>H</Table.Th></Table.Tr></Table.Thead><Table.Tbody><Table.Tr><Table.Td>D</Table.Td></Table.Tr></Table.Tbody></Table>
+      <Tabs value="a">
+        <Tabs.List>
+          <Tabs.Tab value="a">A</Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="a">P</Tabs.Panel>
+      </Tabs>
+      <Accordion value="x">
+        <Accordion.Item value="x">
+          <Accordion.Control>X</Accordion.Control>
+          <Accordion.Panel>Y</Accordion.Panel>
+        </Accordion.Item>
+      </Accordion>
+      <HoverCard initiallyOpened withinPortal={false}>
+        <HoverCard.Target>
+          <button>H</button>
+        </HoverCard.Target>
+        <HoverCard.Dropdown>D</HoverCard.Dropdown>
+      </HoverCard>
+      <Table>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>H</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          <Table.Tr>
+            <Table.Td>D</Table.Td>
+          </Table.Tr>
+        </Table.Tbody>
+      </Table>
       <Alert title="T">A</Alert>
       <Notification>N</Notification>
       <Button>B</Button>
@@ -199,7 +277,11 @@ test('the Mantine components the app uses find every class they render in a styl
       <Badge>B</Badge>
       <ThemeIcon>I</ThemeIcon>
       <Loader />
-      <Group><Stack><Paper>P</Paper></Stack></Group>
+      <Group>
+        <Stack>
+          <Paper>P</Paper>
+        </Stack>
+      </Group>
       <VisuallyHidden>V</VisuallyHidden>
     </MantineProvider>,
   )

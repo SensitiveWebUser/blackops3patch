@@ -9,7 +9,10 @@ export type Plural = Partial<Record<Intl.LDMLPluralRule, string>> & { other: str
 export type Template = string | Plural
 export type Catalogue = Readonly<Record<string, Template>>
 export type Args = Readonly<Record<string, string | number | null | undefined | Message>>
-export interface Message { key: MessageKey, args?: Args | undefined }
+export interface Message {
+  key: MessageKey
+  args?: Args | undefined
+}
 
 const BUILTIN: Record<string, Catalogue> = { en }
 let CATALOGUES = BUILTIN
@@ -28,7 +31,9 @@ export const availableLocales = () => Object.keys(CATALOGUES)
 /** Tries the tag, its likely script (`zh-TW` -> `zh-Hant`, never Simplified), then the language. */
 export function resolveLocale(requested: string | null | undefined, available: readonly string[]): string {
   const byLower = new Map(available.map((tag) => [tag.toLowerCase(), tag]))
-  const tag = String(requested ?? '').replace(/_/g, '-').replace(/[.@].*$/, '')
+  const tag = String(requested ?? '')
+    .replace(/_/g, '-')
+    .replace(/[.@].*$/, '')
   if (!tag || /^(c|posix)$/i.test(tag)) return FALLBACK
   const candidates = [tag]
   try {
@@ -36,8 +41,7 @@ export function resolveLocale(requested: string | null | undefined, available: r
       const max = new Intl.Locale(tag).maximize()
       if (max.script) candidates.push(`${max.language}-${max.script}`)
     }
-  } catch {
-  }
+  } catch {}
   candidates.push(tag.split('-')[0] ?? tag)
   for (const candidate of candidates) {
     const hit = byLower.get(candidate.toLowerCase())
@@ -46,32 +50,33 @@ export function resolveLocale(requested: string | null | undefined, available: r
   return FALLBACK
 }
 
-const defaultSystemSource = (): string | undefined =>
-  (typeof navigator === 'undefined' ? undefined : navigator.languages?.[0] ?? navigator.language)
+const defaultSystemSource = (): string | undefined => (typeof navigator === 'undefined' ? undefined : (navigator.languages?.[0] ?? navigator.language))
 const systemSource = seam(defaultSystemSource)
 
 export function systemLocale(): string | undefined {
-  try { return systemSource.get()() } catch { return undefined }
+  try {
+    return systemSource.get()()
+  } catch {
+    return undefined
+  }
 }
 
-export const setSystemLocaleSource: (source: (() => string | undefined) | null) => () => string | undefined =
-  systemSource.set
+export const setSystemLocaleSource: (source: (() => string | undefined) | null) => () => string | undefined = systemSource.set
 
 let locale = resolveLocale(systemLocale(), availableLocales())
 
 type IntlCtors = {
-  NumberFormat: typeof Intl.NumberFormat,
-  DateTimeFormat: typeof Intl.DateTimeFormat,
-  RelativeTimeFormat: typeof Intl.RelativeTimeFormat,
-  PluralRules: typeof Intl.PluralRules,
+  NumberFormat: typeof Intl.NumberFormat
+  DateTimeFormat: typeof Intl.DateTimeFormat
+  RelativeTimeFormat: typeof Intl.RelativeTimeFormat
+  PluralRules: typeof Intl.PluralRules
 }
 type IntlName = keyof IntlCtors
 
 let intlOverride: Partial<Record<IntlName, unknown>> | null = null
 const formatters = new Map<string, unknown>()
 
-const intlCtor = (name: IntlName): unknown =>
-  (intlOverride && name in intlOverride ? intlOverride[name] : globalThis.Intl?.[name])
+const intlCtor = (name: IntlName): unknown => (intlOverride && name in intlOverride ? intlOverride[name] : globalThis.Intl?.[name])
 
 function formatter<N extends IntlName>(name: N, options?: object): InstanceType<IntlCtors[N]> | null {
   const id = `${name}:${JSON.stringify(options ?? {})}`
@@ -99,7 +104,7 @@ export function formatNumber(n: number): string {
   try {
     const f = formatter('NumberFormat')
     if (f) return f.format(n)
-  } catch { }
+  } catch {}
   return String(n)
 }
 
@@ -108,12 +113,16 @@ export function formatTime(date: Date | number | string): string {
   try {
     const f = formatter('DateTimeFormat', { hour: 'numeric', minute: '2-digit', second: '2-digit' })
     if (f) return f.format(d)
-  } catch { }
+  } catch {}
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-const RELATIVE_UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number, number])[] =
-  [['second', 1000, 60], ['minute', 60_000, 60], ['hour', 3600_000, 24], ['day', 86400_000, Infinity]]
+const RELATIVE_UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number, number])[] = [
+  ['second', 1000, 60],
+  ['minute', 60_000, 60],
+  ['hour', 3600_000, 24],
+  ['day', 86400_000, Infinity],
+]
 
 export function formatRelative(thenMs: number, nowMs: number): string {
   const gap = thenMs - nowMs
@@ -123,7 +132,7 @@ export function formatRelative(thenMs: number, nowMs: number): string {
       const [unit, size] = RELATIVE_UNITS.find(([, ms, limit]) => Math.round(Math.abs(gap) / ms) < limit)!
       return f.format(Math.round(gap / size), unit)
     }
-  } catch { }
+  } catch {}
   const d = new Date(thenMs)
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
@@ -132,7 +141,7 @@ function pluralCategory(count: unknown): Intl.LDMLPluralRule {
   try {
     const f = formatter('PluralRules')
     if (f) return f.select(count as number)
-  } catch { }
+  } catch {}
   return count === 1 ? 'one' : 'other'
 }
 
@@ -194,19 +203,22 @@ export const say = (desc: Message | null | undefined) => desc && t(desc.key, des
 
 function subscribe(listener: () => void) {
   listeners.add(listener)
-  return () => { listeners.delete(listener) }
+  return () => {
+    listeners.delete(listener)
+  }
 }
 
 export type Translate = typeof t & {
-  say: typeof say, time: typeof formatTime, relative: typeof formatRelative,
+  say: typeof say
+  time: typeof formatTime
+  relative: typeof formatRelative
 }
 
-let bound: { generation: number, fn: Translate } | null = null
+let bound: { generation: number; fn: Translate } | null = null
 
 function boundT(gen: number): Translate {
   if (bound?.generation === gen) return bound.fn
-  const fn = Object.assign((key: MessageKey, args?: Args) => t(key, args),
-    { say, time: formatTime, relative: formatRelative })
+  const fn = Object.assign((key: MessageKey, args?: Args) => t(key, args), { say, time: formatTime, relative: formatRelative })
   bound = { generation: gen, fn }
   return fn
 }

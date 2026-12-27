@@ -39,8 +39,7 @@ const NUMBER = '(?:0|[1-9]\\d*)'
 const PRE_ID = `(?:${NUMBER}|\\d*[A-Za-z-][0-9A-Za-z-]*)`
 const RELEASE_TAG = new RegExp(`^v?${NUMBER}(?:\\.${NUMBER}){2}(?:-${PRE_ID}(?:\\.${PRE_ID})*)?(?:\\+[0-9A-Za-z.-]+)?$`)
 
-export const isReleaseTag = (tag: unknown): tag is string =>
-  typeof tag === 'string' && tag.length <= 64 && RELEASE_TAG.test(tag)
+export const isReleaseTag = (tag: unknown): tag is string => typeof tag === 'string' && tag.length <= 64 && RELEASE_TAG.test(tag)
 
 function comparePrerelease(a: string[] | null, b: string[] | null): -1 | 0 | 1 {
   if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1

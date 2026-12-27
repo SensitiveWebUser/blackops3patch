@@ -88,14 +88,22 @@ test('writes and the licence texts succeed without errors=1', async () => {
 
 test('errors=1 makes a write fail with a code errorText knows', async () => {
   installMock('?fixture=full&errors=1')
-  const err = await ipc.install('/game').then(() => null, (e) => e)
+  const err = await ipc.install('/game').then(
+    () => null,
+    (e) => e,
+  )
   expect(ipc.errorText(err)).toBe(en['error.ACCESS_DENIED'])
 })
 
 test('gameupdate changes the game under an open tool, noticed at Play', async () => {
   installMock('?gameupdate=unsupported')
   expect(await ipc.installState('/game')).toEqual(STATES.full)
-  expect(await ipc.launchGame('/game').then(() => null, (e) => e)).toBe('GAME_VERSION_UNSUPPORTED')
+  expect(
+    await ipc.launchGame('/game').then(
+      () => null,
+      (e) => e,
+    ),
+  ).toBe('GAME_VERSION_UNSUPPORTED')
   expect(await ipc.installState('/game')).toEqual(STATES.unsupported)
 })
 

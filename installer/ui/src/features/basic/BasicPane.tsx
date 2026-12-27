@@ -56,9 +56,22 @@ interface StatusProps {
 }
 
 function StatusPanel({
-  prot, status, primary, busy = false, launching = false, onPrimary, dir, build = null, elevated = false,
-  autoLaunchRemaining = null, onCancelAutoLaunch, onCopyBuildReport,
-  autoLaunch = false, onAutoLaunch, autoLaunchNeedsConfirm = false, celebrate = false,
+  prot,
+  status,
+  primary,
+  busy = false,
+  launching = false,
+  onPrimary,
+  dir,
+  build = null,
+  elevated = false,
+  autoLaunchRemaining = null,
+  onCancelAutoLaunch,
+  onCopyBuildReport,
+  autoLaunch = false,
+  onAutoLaunch,
+  autoLaunchNeedsConfirm = false,
+  celebrate = false,
 }: StatusProps) {
   const t = useT()
   const elevatedId = useId()
@@ -90,15 +103,25 @@ function StatusPanel({
   return (
     <Paper className="basic-status" data-tone={tone} radius="lg" bd="1px solid var(--line)" bg="var(--surface)" miw={0}>
       <Group className="basic-status-main" gap="md" wrap="nowrap" miw={0} p="md">
-        <ThemeIcon className="basic-status-icon" data-pop={pop || undefined} onAnimationEnd={() => setPop(false)} size={34} radius="xl" bg={soft} c={ink}><ToneIcon size={18} aria-hidden /></ThemeIcon>
+        <ThemeIcon className="basic-status-icon" data-pop={pop || undefined} onAnimationEnd={() => setPop(false)} size={34} radius="xl" bg={soft} c={ink}>
+          <ToneIcon size={18} aria-hidden />
+        </ThemeIcon>
         <Stack role="status" gap={0} flex={1} miw={0}>
-          <Text span fw={600} className="basic-status-title">{checking ? t('status.checking') : launching ? t('status.launching') : t.say(status.word)}</Text>
+          <Text span fw={600} className="basic-status-title">
+            {checking ? t('status.checking') : launching ? t('status.launching') : t.say(status.word)}
+          </Text>
           {detail && (
-            <Text span className="basic-status-detail" truncate={fine} title={fine ? dir ?? '' : undefined} {...QUIET}>
-              {' '}{detail}
+            <Text span className="basic-status-detail" truncate={fine} title={fine ? (dir ?? '') : undefined} {...QUIET}>
+              {' '}
+              {detail}
             </Text>
           )}
-          {!checking && noPlay && <Text span className="basic-status-detail" id={elevatedId} {...QUIET}>{' '}{t('play.elevated')}</Text>}
+          {!checking && noPlay && (
+            <Text span className="basic-status-detail" id={elevatedId} {...QUIET}>
+              {' '}
+              {t('play.elevated')}
+            </Text>
+          )}
         </Stack>
         {(startSwitch || action) && (
           <Stack className="basic-status-actions" gap="sm" align="flex-end">
@@ -128,11 +151,19 @@ function StatusPanel({
           </Stack>
         )}
       </Group>
-      {waits && <Text id={waitId} mx="md" mb="md" {...QUIET}>{t('autolaunch.linuxNeedsConfirm')}</Text>}
+      {waits && (
+        <Text id={waitId} mx="md" mb="md" {...QUIET}>
+          {t('autolaunch.linuxNeedsConfirm')}
+        </Text>
+      )}
       {autoLaunchRemaining !== null && (
         <Group gap="sm" wrap="nowrap" mx="md" mb="md" px="md" py="sm" bdrs="md" bg="var(--surface-2)">
-          <Text role="status" className="basic-autolaunch-text" flex={1} miw={0}>{t('autolaunch.countdown', { count: autoLaunchRemaining })}</Text>
-          <Button size="xs" onClick={onCancelAutoLaunch}>{t('autolaunch.cancel')}</Button>
+          <Text role="status" className="basic-autolaunch-text" flex={1} miw={0}>
+            {t('autolaunch.countdown', { count: autoLaunchRemaining })}
+          </Text>
+          <Button size="xs" onClick={onCancelAutoLaunch}>
+            {t('autolaunch.cancel')}
+          </Button>
         </Group>
       )}
       <BuildNotice build={build} onCopy={onCopyBuildReport} />
@@ -156,7 +187,11 @@ export default function BasicPane({ cfg, edit, trimField, onCopyPassword, lock =
     <>
       <StatusPanel {...status} />
       <Panel title={t('basic.online')}>
-        {lock && <Alert className="pane-lock" color="warn" role="note" mx="md" my="sm" py="sm">{lock}</Alert>}
+        {lock && (
+          <Alert className="pane-lock" color="warn" role="note" mx="md" my="sm" py="sm">
+            {lock}
+          </Alert>
+        )}
         <PlayerNameField cfg={cfg} onEdit={edit} onTrim={trimField} max={limits?.playername_max} disabled={off} row />
         <PasswordField cfg={cfg} onEdit={edit} onTrim={trimField} onCopy={onCopyPassword} max={limits?.password_max} disabled={off} row />
         <LobbyPrivacyFields cfg={cfg} onEdit={edit} disabled={off} row />

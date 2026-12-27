@@ -31,7 +31,7 @@ test('a panel titled About: the licence row and the source code row, without any
   expect(textsButton(host).getAttribute('aria-expanded')).toBe('false')
 })
 
-test('the licence row\'s (i) says what the licence allows', async () => {
+test("the licence row's (i) says what the licence allows", async () => {
   const host = mount(<AboutPanel license="AGPL-3.0-or-later" sourceUrl="x" loadTexts={async () => TEXTS} />)
   await user.hover(within(host).getByRole('button', { name: `More about ${en['about.licence']}` }))
   expect(host.textContent).toContain(en['about.licenceInfo'])
@@ -40,7 +40,14 @@ test('the licence row\'s (i) says what the licence allows', async () => {
 test('Licence texts loads the three texts once, opens them below the licence row, and closes them', async () => {
   let calls = 0
   const host = mount(
-    <AboutPanel license="AGPL-3.0-or-later" sourceUrl={workspaceRepository} loadTexts={async () => { calls += 1; return TEXTS }} />,
+    <AboutPanel
+      license="AGPL-3.0-or-later"
+      sourceUrl={workspaceRepository}
+      loadTexts={async () => {
+        calls += 1
+        return TEXTS
+      }}
+    />,
   )
   await user.click(textsButton(host))
   expect(textsButton(host).getAttribute('aria-expanded')).toBe('true')
@@ -71,7 +78,15 @@ test('Licence texts loads the three texts once, opens them below the licence row
 test('a failed load shows the error and can be retried', async () => {
   let n = 0
   const host = mount(
-    <AboutPanel license="x" sourceUrl="https://example.invalid/r" loadTexts={async () => { n += 1; if (n === 1) throw new Error('boom'); return TEXTS }} />,
+    <AboutPanel
+      license="x"
+      sourceUrl="https://example.invalid/r"
+      loadTexts={async () => {
+        n += 1
+        if (n === 1) throw new Error('boom')
+        return TEXTS
+      }}
+    />,
   )
   await user.click(textsButton(host))
   expect(host.querySelector<HTMLElement>('[role=alert]')!.textContent).toBe(t('about.failed', { reason: t('error.UNEXPECTED', { detail: 'boom' }) }))

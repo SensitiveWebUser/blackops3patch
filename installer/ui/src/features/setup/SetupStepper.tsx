@@ -81,7 +81,11 @@ export default function SetupStepper({
   useEffect(() => {
     if (moved.current) heads.current[open]?.focus()
   }, [open])
-  const go = (id: SetupStep) => { moved.current = true; setOpen(id); setReached((r) => Math.max(r, SETUP_STEPS.indexOf(id))) }
+  const go = (id: SetupStep) => {
+    moved.current = true
+    setOpen(id)
+    setReached((r) => Math.max(r, SETUP_STEPS.indexOf(id)))
+  }
   const prev = SETUP_STEPS[SETUP_STEPS.indexOf(open) - 1]
   const back = prev && <Button onClick={() => go(prev)}>{t('setup.back')}</Button>
 
@@ -89,24 +93,49 @@ export default function SetupStepper({
     if (id === 'folder') {
       return (
         <FolderStep
-          dir={dir} candidates={candidates} build={state.game_build} buildUnsupported={buildUnsupported}
-          done={done.folder} busy={busy} onBrowse={onBrowse} onChoose={onChoose} onContinue={() => go('settings')} onQuit={onQuit}
+          dir={dir}
+          candidates={candidates}
+          build={state.game_build}
+          buildUnsupported={buildUnsupported}
+          done={done.folder}
+          busy={busy}
+          onBrowse={onBrowse}
+          onChoose={onChoose}
+          onContinue={() => go('settings')}
+          onQuit={onQuit}
         />
       )
     }
     if (id === 'settings') {
       return (
         <SettingsStep
-          cfg={cfg} edit={edit} trimField={trimField} limits={limits} lock={lock}
-          updates={updates} setUpdates={setUpdates} onCopyPassword={onCopyPassword} back={back}
-          onContinue={() => { onAnswerUpdates(updates); go('install') }}
+          cfg={cfg}
+          edit={edit}
+          trimField={trimField}
+          limits={limits}
+          lock={lock}
+          updates={updates}
+          setUpdates={setUpdates}
+          onCopyPassword={onCopyPassword}
+          back={back}
+          onContinue={() => {
+            onAnswerUpdates(updates)
+            go('install')
+          }}
         />
       )
     }
     return (
       <InstallStep
-        dir={dir} foreignDsound={state.foreign_dsound} done={done.install} launchOption={launchOption} proxy={proxy}
-        busy={busy} back={back} onInstall={onInstall} onDone={onDone}
+        dir={dir}
+        foreignDsound={state.foreign_dsound}
+        done={done.install}
+        launchOption={launchOption}
+        proxy={proxy}
+        busy={busy}
+        back={back}
+        onInstall={onInstall}
+        onDone={onDone}
       />
     )
   }
@@ -116,8 +145,12 @@ export default function SetupStepper({
   return (
     <div className="setup-frame">
       <Box component="section" className="setup" maw={520} mx="auto" miw={0} aria-labelledby="setup-title">
-        <Title order={1} id="setup-title" fz={18} fw={600} lh="var(--lh)" mt={0} mb={2}>{t('setup.title')}</Title>
-        <Text c="var(--text-2)" mb={14}>{t('setup.intro')}</Text>
+        <Title order={1} id="setup-title" fz={18} fw={600} lh="var(--lh)" mt={0} mb={2}>
+          {t('setup.title')}
+        </Title>
+        <Text c="var(--text-2)" mb={14}>
+          {t('setup.intro')}
+        </Text>
 
         <BuildNotice build={buildUnsupported ? state.game_build : null} onCopy={onCopyBuildReport} />
 
@@ -129,31 +162,53 @@ export default function SetupStepper({
             const folder = step.id === 'folder'
             return (
               <Paper
-                component="li" key={step.id} className="setup-step" data-step={step.id} data-status={status}
-                aria-current={isOpen ? 'step' : undefined} withBorder radius="lg" bg="var(--surface)" miw={0} style={stepBorder(status)}
+                component="li"
+                key={step.id}
+                className="setup-step"
+                data-step={step.id}
+                data-status={status}
+                aria-current={isOpen ? 'step' : undefined}
+                withBorder
+                radius="lg"
+                bg="var(--surface)"
+                miw={0}
+                style={stepBorder(status)}
               >
                 <Group
-                  component="h2" tabIndex={-1} ref={(el: HTMLElement | null) => { heads.current[step.id] = el }}
-                  gap={10} wrap="nowrap" m={0} px="md" py={10} fz="inherit" fw={600} miw={0}
-                  c={status === 'todo' ? 'var(--text-3)' : 'inherit'} style={NO_RING}
+                  component="h2"
+                  tabIndex={-1}
+                  ref={(el: HTMLElement | null) => {
+                    heads.current[step.id] = el
+                  }}
+                  gap={10}
+                  wrap="nowrap"
+                  m={0}
+                  px="md"
+                  py={10}
+                  fz="inherit"
+                  fw={600}
+                  miw={0}
+                  c={status === 'todo' ? 'var(--text-3)' : 'inherit'}
+                  style={NO_RING}
                 >
                   <ThemeIcon className="setup-num" aria-hidden="true" size={22} radius="xl" fz={12} fw={700} {...NUM[status]}>
                     {status === 'done' ? <IconCheck size={13} aria-hidden /> : i + 1}
                   </ThemeIcon>
-                  <Box component="span" flex="none">{t(`setup.step.${step.id}`)}</Box>
+                  <Box component="span" flex="none">
+                    {t(`setup.step.${step.id}`)}
+                  </Box>
                   {status === 'done' && <VisuallyHidden component="span">{t('setup.stepDone')}</VisuallyHidden>}
                   {sum && (
-                    <Text
-                      span className="setup-sum" title={sum} truncate ml="auto" miw={0} fz="var(--fs-hint)" fw={400} c="var(--text-3)"
-                      ff={folder ? 'monospace' : 'inherit'}
-                    >
+                    <Text span className="setup-sum" title={sum} truncate ml="auto" miw={0} fz="var(--fs-hint)" fw={400} c="var(--text-3)" ff={folder ? 'monospace' : 'inherit'}>
                       {folder ? shortPath(sum) : sum}
                     </Text>
                   )}
                 </Group>
                 {isOpen && (
                   <div className="setup-fold">
-                    <Stack className="setup-bd" gap={10} miw={0}>{body(step.id)}</Stack>
+                    <Stack className="setup-bd" gap={10} miw={0}>
+                      {body(step.id)}
+                    </Stack>
                   </div>
                 )}
               </Paper>

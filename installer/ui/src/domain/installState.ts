@@ -7,11 +7,18 @@ export type Level = 'none' | 'partial' | 'full' | 'warn'
 export type Action = 'browse' | 'install' | 'launch' | 'none'
 export type Gap = 'launch' | 'otherCopy' | 'notActive' | 'start' | 'unreadable'
 export type Protection = {
-  level: Level, action: Action, text?: Message | null, hint?: Message | null,
-  filesComplete?: boolean, gap?: Gap, steam?: string, count?: number, start?: StartOutcome,
-  unproven?: boolean,
+  level: Level
+  action: Action
+  text?: Message | null
+  hint?: Message | null
+  filesComplete?: boolean
+  gap?: Gap
+  steam?: string
+  count?: number
+  start?: StartOutcome
+  unproven?: boolean
 }
-export type FileNames = { patch: string, proxy: string }
+export type FileNames = { patch: string; proxy: string }
 export type Tone = 'ok' | 'neutral' | 'warn' | 'danger'
 type Verdict = Pick<LastSessionReport, 'session' | 'launch_option_confirmed'> & Partial<Pick<LastSessionReport, 'last_start' | 'log_modified_secs'>>
 
@@ -20,8 +27,10 @@ export type FolderState = InstallState & { updating?: boolean }
 
 const msg = (key: MessageKey, args?: Args): Message => ({ key, args })
 
-export const fileNames = (info: Pick<AppInfo, 'patch_dll' | 'proxy_dll'> | null | undefined): FileNames =>
-  ({ patch: info?.patch_dll ?? '', proxy: info?.proxy_dll ?? 'dsound.dll' })
+export const fileNames = (info: Pick<AppInfo, 'patch_dll' | 'proxy_dll'> | null | undefined): FileNames => ({
+  patch: info?.patch_dll ?? '',
+  proxy: info?.proxy_dll ?? 'dsound.dll',
+})
 
 const isStale = (s: InstallState) => s.patch_matches_payload === false || s.dsound_matches_payload === false
 
@@ -46,7 +55,12 @@ export function protectionOf(dir: string | null | undefined, s: FolderState, nam
     return { level: 'partial', text: msg('protection.foreignBlocked'), hint: msg('protection.actionMoveAside'), action: 'install' }
   }
   if (!s.dsound_installed || !s.patch_installed) {
-    return { level: 'partial', text: msg('protection.halfInstalled', { file: s.dsound_installed ? names.patch : names.proxy }), hint: msg('protection.actionRepair'), action: 'install' }
+    return {
+      level: 'partial',
+      text: msg('protection.halfInstalled', { file: s.dsound_installed ? names.patch : names.proxy }),
+      hint: msg('protection.actionRepair'),
+      action: 'install',
+    }
   }
   if (isStale(s)) {
     return { level: 'partial', text: msg('protection.stale'), hint: msg('protection.staleTip'), action: 'install' }
@@ -73,7 +87,7 @@ export function patchFilesOf(s: InstallState): PatchFiles {
   return 'installed'
 }
 
-export const PATCH_FILES: Readonly<Record<PatchFiles, Readonly<{ key: MessageKey, tone: Tone }>>> = Object.freeze({
+export const PATCH_FILES: Readonly<Record<PatchFiles, Readonly<{ key: MessageKey; tone: Tone }>>> = Object.freeze({
   upToDate: Object.freeze({ key: 'files.upToDate', tone: 'ok' }),
   installed: Object.freeze({ key: 'files.installed', tone: 'neutral' }),
   outOfDate: Object.freeze({ key: 'files.outOfDate', tone: 'warn' }),
@@ -129,9 +143,17 @@ export const PRIMARY_LABEL: Readonly<Record<Exclude<PrimaryAction, 'checking' | 
 export const playGate = (prot: Partial<Protection> | null | undefined): 'go' | 'confirm' => (prot?.level === 'full' || prot?.filesComplete === true ? 'go' : 'confirm')
 
 /** An unattended launch must never need a confirm, so only a fully protected folder qualifies. */
-export const autoLaunchAllowed = ({ level, isLinux, launchOptionConfirmed = false, otherCopy = false }:
-  { level: Level | undefined, isLinux: boolean, launchOptionConfirmed?: boolean, otherCopy?: boolean }) =>
-  level === 'full' && (!isLinux || launchOptionConfirmed === true) && !otherCopy
+export const autoLaunchAllowed = ({
+  level,
+  isLinux,
+  launchOptionConfirmed = false,
+  otherCopy = false,
+}: {
+  level: Level | undefined
+  isLinux: boolean
+  launchOptionConfirmed?: boolean
+  otherCopy?: boolean
+}) => level === 'full' && (!isLinux || launchOptionConfirmed === true) && !otherCopy
 
 /** Locked during uninstall too: a save then would write the conf back after it was deleted. */
 export function formLockOf(dir: string | null | undefined, state: Pick<FolderState, 'is_game_dir' | 'updating'> | null | undefined, busy: string | null = null): Message | null {
@@ -142,12 +164,11 @@ export function formLockOf(dir: string | null | undefined, state: Pick<FolderSta
 
 const hex8 = (n: number) => (n >>> 0).toString(16).toUpperCase().padStart(8, '0')
 
-export const buildLabel = (gameBuild: GameBuild | null | undefined): string | null =>
-  gameBuild ? `${hex8(gameBuild.time_date_stamp)}-${hex8(gameBuild.size_of_image)}` : null
+export const buildLabel = (gameBuild: GameBuild | null | undefined): string | null => (gameBuild ? `${hex8(gameBuild.time_date_stamp)}-${hex8(gameBuild.size_of_image)}` : null)
 
 export const launchOptionConfirmed = (report: Pick<LastSessionReport, 'launch_option_confirmed'> | null | undefined) => report?.launch_option_confirmed === true
 
-export function withLaunchConfirmation(prot: Protection, { isLinux, confirmed }: { isLinux: boolean, confirmed: boolean }): Protection {
+export function withLaunchConfirmation(prot: Protection, { isLinux, confirmed }: { isLinux: boolean; confirmed: boolean }): Protection {
   if (!isLinux || confirmed || prot.level !== 'full') return prot
   return { level: 'warn', action: 'launch', filesComplete: true, gap: 'launch' }
 }
@@ -179,8 +200,10 @@ function startGap(start: StartOutcome): Protection | null {
   return { ...gap, level: 'partial', hint: msg('protection.startFailedTip'), action: 'install' }
 }
 
-export function withKnownGaps(prot: Protection,
-  { otherCopy = false, steam = '', report = null }: { otherCopy?: boolean, steam?: string, report?: Verdict | null } = {}): Protection {
+export function withKnownGaps(
+  prot: Protection,
+  { otherCopy = false, steam = '', report = null }: { otherCopy?: boolean; steam?: string; report?: Verdict | null } = {},
+): Protection {
   if (otherCopy && (prot.level === 'full' || prot.gap === 'launch')) {
     return { level: 'warn', hint: msg('protection.otherCopyTip'), action: 'launch', filesComplete: true, gap: 'otherCopy', steam }
   }
@@ -196,7 +219,7 @@ export function withKnownGaps(prot: Protection,
   return launchOptionConfirmed(report) ? prot : { ...prot, unproven: true }
 }
 
-export type Status = { tone: Tone | 'checking', word: Message, detail: Message | null, fix?: 'chooseFolder' }
+export type Status = { tone: Tone | 'checking'; word: Message; detail: Message | null; fix?: 'chooseFolder' }
 
 export function statusOf(prot: Protection, { probed = true }: { probed?: boolean } = {}): Status {
   if (!probed) return { tone: 'checking', word: msg('footer.checking'), detail: null }

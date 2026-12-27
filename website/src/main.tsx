@@ -6,4 +6,8 @@ import '@fontsource-variable/hanken-grotesk/wght.css'
 import './site.css'
 import App from './App'
 
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>)
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+)

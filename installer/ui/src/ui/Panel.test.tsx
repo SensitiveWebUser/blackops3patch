@@ -24,7 +24,11 @@ test('Panel is a region named by its title heading, with its actions beside the 
 })
 
 test('Panel info puts an (i) beside the title, outside the heading, named for the title', async () => {
-  const host = mount(<Panel title="Mod library answers" info="Answers given in the game."><span /></Panel>)
+  const host = mount(
+    <Panel title="Mod library answers" info="Answers given in the game.">
+      <span />
+    </Panel>,
+  )
   const heading = within(host).getByRole('heading', { name: 'Mod library answers' })
   const tip = within(host).getByRole('button', { name: 'More about Mod library answers' })
   expect(heading.contains(tip)).toBe(false)
@@ -35,7 +39,11 @@ test('Panel info puts an (i) beside the title, outside the heading, named for th
 })
 
 test('Panel without actions renders only the title in its head', () => {
-  const host = mount(<Panel title="Online"><span /></Panel>)
+  const host = mount(
+    <Panel title="Online">
+      <span />
+    </Panel>,
+  )
   expect(within(host).getByRole('heading', { name: 'Online' }).parentElement!.children.length).toBe(1)
 })
 
@@ -56,8 +64,14 @@ test('PanelRow is a group named by its label, with the info icon after the label
 test('PanelTable renders its column headings and rows', () => {
   const host = mount(
     <PanelTable
-      columns={[{ key: 'file', label: 'File' }, { key: 'act', label: 'Actions', align: 'end' }]}
-      rows={[{ id: 'a', file: 'trace.log', act: <button type="button">Show</button> }, { id: 'b', file: 'crashes.log', act: null }]}
+      columns={[
+        { key: 'file', label: 'File' },
+        { key: 'act', label: 'Actions', align: 'end' },
+      ]}
+      rows={[
+        { id: 'a', file: 'trace.log', act: <button type="button">Show</button> },
+        { id: 'b', file: 'crashes.log', act: null },
+      ]}
       empty="No logs yet."
     />,
   )
@@ -76,7 +90,16 @@ test('PanelTable renders its column headings and rows', () => {
 })
 
 test('PanelTable shows the empty line when there are no rows', () => {
-  const host = mount(<PanelTable columns={[{ key: 'file', label: 'File' }, { key: 'x', label: 'X' }]} rows={[]} empty="No logs yet." />)
+  const host = mount(
+    <PanelTable
+      columns={[
+        { key: 'file', label: 'File' },
+        { key: 'x', label: 'X' },
+      ]}
+      rows={[]}
+      empty="No logs yet."
+    />,
+  )
   const cells = host.querySelectorAll<HTMLElement>('tbody td')
   expect(cells.length).toBe(1)
   expect(nth(cells, 0).textContent).toBe('No logs yet.')

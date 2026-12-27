@@ -12,7 +12,10 @@ import { useDom, expectAbsent, expectSame, text } from '../testing/dom'
 
 const { mount, user } = useDom()
 
-afterEach(() => { __setCataloguesForTest(null); setLocale('en') })
+afterEach(() => {
+  __setCataloguesForTest(null)
+  setLocale('en')
+})
 
 type Entry = ActivityEntry
 
@@ -42,7 +45,8 @@ test('info is announced politely; a success or error is not, its notification is
 })
 
 test('StatusLog reports open and close through onOpenChange, and the toggle controls its panel', async () => {
-  const seen: boolean[] = []; const host = mount(<StatusLog entries={[]} onOpenChange={(o) => seen.push(o)} />)
+  const seen: boolean[] = []
+  const host = mount(<StatusLog entries={[]} onOpenChange={(o) => seen.push(o)} />)
   const button = toggle(host)
   expect(hidden(panel(host))).toBe(true)
   await user.click(button)
@@ -125,7 +129,11 @@ test('switching language rewrites the rows but does not re-announce the newest l
 
 test('a clear announces nothing new, and a later entry is announced', () => {
   let set: Dispatch<SetStateAction<Entry[]>> = () => {}
-  function Harness() { const [entries, s] = useState([keyed(1)]); set = s; return <StatusLog entries={entries} /> }
+  function Harness() {
+    const [entries, s] = useState([keyed(1)])
+    set = s
+    return <StatusLog entries={entries} />
+  }
   const host = mount(<Harness />)
   const live = polite(host)
   act(() => set([]))
@@ -178,7 +186,11 @@ test('the ref reaches the toggle, so the caller can focus it', () => {
 
 test('after an error, the next info entry is announced again', async () => {
   let set: Dispatch<SetStateAction<Entry[]>> = () => {}
-  function Harness() { const [entries, s] = useState([e(1, 'info', 'Checking.')]); set = s; return <StatusLog entries={entries} unread={1} /> }
+  function Harness() {
+    const [entries, s] = useState([e(1, 'info', 'Checking.')])
+    set = s
+    return <StatusLog entries={entries} unread={1} />
+  }
   const host = mount(<Harness />)
   const live = polite(host)
   act(() => set((all) => [...all, e(2, 'error', 'Install failed.')]))

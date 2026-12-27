@@ -25,17 +25,35 @@ const flowOf = (host: HTMLElement) => host.querySelector<HTMLElement>('.setup')!
 const stepOf = (root: HTMLElement, id: string) => root.querySelector<HTMLElement>(`.setup-step[data-step="${id}"]`)!
 const openSteps = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('.setup-step')].filter((li) => li.querySelector('.setup-bd'))
 const button = (root: HTMLElement, key: string) => within(root).getByRole<HTMLButtonElement>('button', { name: en[key as keyof typeof en] as string })
-async function advance(root: HTMLElement, n: number) { for (let i = 0; i < n; i++) await user.click(button(root, 'setup.continue')) }
+async function advance(root: HTMLElement, n: number) {
+  for (let i = 0; i < n; i++) await user.click(button(root, 'setup.continue'))
+}
 
 type FlowProps = Omit<Partial<ComponentProps<typeof SetupStepper>>, 'prefs'> & { prefs?: Prefs }
 
 function flow(state: InstallState, { prefs = UNANSWERED, dir = '/game', ...over }: FlowProps = {}) {
   return mount(
     <SetupStepper
-      dir={dir} candidates={[]} state={state} prefs={prefs} cfg={CFG} edit={() => {}} trimField={() => {}}
-      limits={INFO} lock={null} launchOption={null} proxy="dsound.dll" busy={null}
-      onBrowse={noop} onChoose={noop} onInstall={noop} onAnswerUpdates={noop} onCopyPassword={noop}
-      onCopyBuildReport={noop} onDone={noop} {...over}
+      dir={dir}
+      candidates={[]}
+      state={state}
+      prefs={prefs}
+      cfg={CFG}
+      edit={() => {}}
+      trimField={() => {}}
+      limits={INFO}
+      lock={null}
+      launchOption={null}
+      proxy="dsound.dll"
+      busy={null}
+      onBrowse={noop}
+      onChoose={noop}
+      onInstall={noop}
+      onAnswerUpdates={noop}
+      onCopyPassword={noop}
+      onCopyBuildReport={noop}
+      onDone={noop}
+      {...over}
     />,
   )
 }
@@ -53,7 +71,7 @@ test('three steps in order, each a heading, and only the first one open', () => 
   const host = flow(STATES.notInstalled)
   const names = [...host.querySelectorAll<HTMLElement>('.setup-step')].map((li) => li.dataset.step)
   expect(names).toEqual(['folder', 'settings', 'install'])
-  for (const id of names) expect(within(stepOf(host, id!)).getAllByRole('heading', { name: new RegExp((en[('setup.step.' + id) as keyof typeof en] as string)) }).length).toBe(1)
+  for (const id of names) expect(within(stepOf(host, id!)).getAllByRole('heading', { name: new RegExp(en[('setup.step.' + id) as keyof typeof en] as string) }).length).toBe(1)
   expect(openSteps(host).map((li) => li.dataset.step)).toEqual(['folder'])
   expect(stepOf(host, 'folder').getAttribute('aria-current')).toBe('step')
   expect(stepOf(host, 'settings').hasAttribute('aria-current')).toBe(false)
@@ -93,7 +111,12 @@ test('Continue on the folder step is disabled until a game folder is adopted', (
 
 test('with no game folder the folder step says where Steam keeps games and offers Browse and Quit', async () => {
   let quits = 0
-  const host = flow(STATES.noFolder, { dir: null, onQuit: () => { quits++ } })
+  const host = flow(STATES.noFolder, {
+    dir: null,
+    onQuit: () => {
+      quits++
+    },
+  })
   const step = stepOf(host, 'folder')
   const note = within(step).getByRole('note')
   expect(note.textContent).toContain(en['setup.findTitle'])
@@ -101,7 +124,10 @@ test('with no game folder the folder step says where Steam keeps games and offer
   expect(en['setup.findSteam']).toContain('Manage > Browse local files')
   within(step).getByRole('button', { name: en['action.browse'] })
   const actions = [...step.querySelectorAll<HTMLButtonElement>('.setup-actions button')].map((b) => [b.textContent, b.disabled])
-  expect(actions).toEqual([[en['setup.quit'], false], [en['setup.continue'], true]])
+  expect(actions).toEqual([
+    [en['setup.quit'], false],
+    [en['setup.continue'], true],
+  ])
   await user.click(button(step, 'setup.quit'))
   expect(quits).toBe(1)
 })
@@ -166,8 +192,8 @@ test('the settings step holds the name, the password with Show, Generate and Cop
   const body = stepOf(host, 'settings')
   within(body).getByRole('textbox', { name: en['online.playerName'] })
   expect(body.querySelector('input[type=password]')).not.toBeNull()
-  for (const k of ['action.show', 'action.generate', 'action.copy']) within(body).getByRole('button', { name: (en[k as keyof typeof en] as string) })
-  for (const k of ['online.friendsOnly', 'online.privacyMode', 'setup.checkUpdates']) within(body).getByRole('switch', { name: (en[k as keyof typeof en] as string) })
+  for (const k of ['action.show', 'action.generate', 'action.copy']) within(body).getByRole('button', { name: en[k as keyof typeof en] as string })
+  for (const k of ['online.friendsOnly', 'online.privacyMode', 'setup.checkUpdates']) within(body).getByRole('switch', { name: en[k as keyof typeof en] as string })
   expect(within(body).getByRole<HTMLInputElement>('switch', { name: en['setup.checkUpdates'] }).checked).toBe(false)
   expect(button(body, 'setup.continue').disabled).toBe(false)
 })
@@ -184,7 +210,11 @@ test('the settings step shows no idle counters or hints, so all three steps fit 
 
 test('Continue on the settings step hands over the update choice as a boolean', async () => {
   const seen: boolean[] = []
-  const host = flow(STATES.full, { onAnswerUpdates: (on) => { seen.push(on) } })
+  const host = flow(STATES.full, {
+    onAnswerUpdates: (on) => {
+      seen.push(on)
+    },
+  })
   await advance(host, 2)
   await user.click(button(host, 'setup.back'))
   await user.click(within(host).getByRole('switch', { name: en['setup.checkUpdates'] }))
@@ -222,7 +252,14 @@ test('the install step says what it copies, then that it is done, with the match
 
 test('Done is never disabled, so a user who does not install can still leave', async () => {
   let left = 0
-  const host = await atInstall(flow(STATES.notInstalled, { prefs: ANSWERED, onDone: () => { left++ } }))
+  const host = await atInstall(
+    flow(STATES.notInstalled, {
+      prefs: ANSWERED,
+      onDone: () => {
+        left++
+      },
+    }),
+  )
   const done = button(host, 'setup.done')
   expect(done.disabled).toBe(false)
   await user.click(done)
@@ -233,7 +270,8 @@ test('a foreign dsound.dll is named in the install step', async () => {
   const host = await atInstall(flow(STATES.foreign, { prefs: ANSWERED }))
   expect(stepOf(host, 'install').textContent).toContain(en['protection.foreignBlocked'])
   const note = host.querySelector<HTMLElement>('.setup-note')!.textContent
-  expect(note).toContain(en['setup.moveAside']); expect(note).not.toMatch(/reinstall|repair/i)
+  expect(note).toContain(en['setup.moveAside'])
+  expect(note).not.toMatch(/reinstall|repair/i)
   button(host, 'install.installPatch')
 })
 
@@ -308,14 +346,22 @@ test('Install hands over the settings typed in step 2: the conf is written first
   await user.type(name, 'Alice')
   await user.click(button(wiz, 'setup.continue'))
   await user.click(button(wiz, 'install.installPatch'))
-  expect(fake.calls.map((c) => c.cmd).filter((c) => c === 'save_config' || c === 'install').at(-1)).toBe('install')
+  expect(
+    fake.calls
+      .map((c) => c.cmd)
+      .filter((c) => c === 'save_config' || c === 'install')
+      .at(-1),
+  ).toBe('install')
   expect(fake.saves.at(-1)!.cfg).toEqual(trimmedForSave({ ...CFG, playername: 'Alice' }))
 })
 
 test('on Linux the launch option appears in the open install step once Install succeeds', async () => {
   let installed = false
   const overrides = {
-    install: () => { installed = true; return { exports_verified: 2 } },
+    install: () => {
+      installed = true
+      return { exports_verified: 2 }
+    },
     install_state: () => (installed ? STATES.full : STATES.notInstalled),
   }
   const { host } = await mountApp({ setup: 'auto', state: STATES.notInstalled, prefs: ANSWERED, launchOption: 'WINEDLLOVERRIDES', overrides })
@@ -371,7 +417,15 @@ test('a copy running as administrator does not open setup for unanswered prefere
 })
 
 test('a failed preferences save is logged once and Done still leaves setup', async () => {
-  const { host } = await mountApp({ setup: 'auto', state: STATES.full, overrides: { save_prefs: () => { throw 'ACCESS_DENIED' } } })
+  const { host } = await mountApp({
+    setup: 'auto',
+    state: STATES.full,
+    overrides: {
+      save_prefs: () => {
+        throw 'ACCESS_DENIED'
+      },
+    },
+  })
   await advance(flowOf(host), 2)
   await user.click(button(flowOf(host), 'setup.done'))
   expectAbsent(flowOf(host))
@@ -380,7 +434,15 @@ test('a failed preferences save is logged once and Done still leaves setup', asy
 })
 
 test('an unreadable preferences file still renders setup with the update switch', async () => {
-  const { host } = await mountApp({ setup: 'auto', state: STATES.full, overrides: { load_prefs: () => { throw 'IO_OTHER:5' } } })
+  const { host } = await mountApp({
+    setup: 'auto',
+    state: STATES.full,
+    overrides: {
+      load_prefs: () => {
+        throw 'IO_OTHER:5'
+      },
+    },
+  })
   await advance(flowOf(host), 1)
   within(flowOf(host)).getByRole('switch', { name: en['setup.checkUpdates'] })
 })
@@ -410,13 +472,21 @@ test('step 3 is reached only through two presses of Continue', async () => {
 test('no request to the release feed while setup is open, even when an earlier run stored yes', async () => {
   const real = globalThis.fetch
   let fetched = 0
-  globalThis.fetch = (async () => { fetched++; return latestReply('v9.9.9') }) as unknown as typeof fetch
+  globalThis.fetch = (async () => {
+    fetched++
+    return latestReply('v9.9.9')
+  }) as unknown as typeof fetch
   try {
     const { host } = await mountApp({
-      setup: 'auto', state: STATES.noFolder, located: null, prefs: { ...PREFS, checkupdatesonlaunch: true },
+      setup: 'auto',
+      state: STATES.noFolder,
+      located: null,
+      prefs: { ...PREFS, checkupdatesonlaunch: true },
       info: { ...INFO, update_repo: 'acme/proj' },
     })
     expect(flowOf(host)).not.toBeNull()
     expect(fetched).toBe(0)
-  } finally { globalThis.fetch = real }
+  } finally {
+    globalThis.fetch = real
+  }
 })
