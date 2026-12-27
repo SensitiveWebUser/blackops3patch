@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+
+here=$(dirname "$0")
+git diff --cached --name-only --diff-filter=ACMRD | "$here/run-checks" pre-commit || exit 1
+
+local_dir=$(git config --get hooks.local) || exit 0
+[ -x "$local_dir/pre-commit" ] || exit 0
+exec "$local_dir/pre-commit" "$@"

@@ -251,3 +251,4 @@ so on.
   host. A password closes this.
 - **A dedicated server you choose to join** is trusted with what it relays about other players.
 - **Mods that add their own lobby types** do not work with the patch.
+- **Mods built on T7Overcharged**, such as All-around Enhancement, do not load with the patch.

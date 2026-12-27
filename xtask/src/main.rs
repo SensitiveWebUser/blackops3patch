@@ -34,11 +34,13 @@ commands:
                      discovery on a developer's machine. NEVER distribute that DLL; dist refuses
                      the flag and every build without it checks the DLL does not contain the
                      dump code
-  check              fmt --check, clippy (host + windows-gnu, each also with the DLL's
+  check [--fast]     fmt --check, clippy (host + windows-gnu, each also with the DLL's
                      devdump feature; no DLL is built), clippy of the installer shell
                      (windows-gnu; skipped, and said so, until `dist` has staged its inputs),
                      version sync, source rules, dependency allowlist, protection manifests,
-                     IPC bindings freshness (skipped, and said so, without WebKitGTK)
+                     IPC bindings freshness (skipped, and said so, without WebKitGTK).
+                     --fast: only the steps that compile nothing and need no bun (no clippy,
+                     UI checks or IPC bindings)
   test               cargo test (default members), the DLL's tests with --features devdump,
                      and the installer UI's bun tests
   fuzz [target] [--seconds N] [--seed N] [--repro FILE]
@@ -90,7 +92,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Build { profile, devdump } => ws.build(profile, devdump),
-        Command::Check => ws.check(),
+        Command::Check { fast } => ws.check(fast),
         Command::Test => ws.test(),
         Command::Fuzz(args) => ws.fuzz(&args),
         Command::Dist { installer, zip } => ws.dist(installer, zip),
@@ -194,9 +196,13 @@ impl Workspace {
     }
 
     fn bun(&self, args: &[&str]) -> Result<()> {
+        self.bun_in(plan::UI_DIR, args)
+    }
+
+    fn bun_in(&self, dir: &str, args: &[&str]) -> Result<()> {
         run(Process::new("bun")
             .args(args)
-            .current_dir(self.root.join(plan::UI_DIR)))
+            .current_dir(self.root.join(dir)))
     }
 
     fn read_text(&self, rel: &str) -> Result<String> {

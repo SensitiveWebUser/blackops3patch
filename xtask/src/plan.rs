@@ -23,6 +23,7 @@ pub const SHIPPED: [(&str, &str); 4] = [
 pub const DIST_DIR: &str = "dist";
 pub const ASSETS_DIR: &str = "installer/core/assets";
 pub const UI_DIR: &str = "installer/ui";
+pub const WEBSITE_DIR: &str = "website";
 
 pub const MSVC_TRIPLE: &str = "x86_64-pc-windows-msvc";
 pub const GNU_LINT_TRIPLE: &str = "x86_64-pc-windows-gnu";

@@ -24,7 +24,7 @@ fn header_comment_style(rel: &str) -> Option<(&'static str, &'static str, bool)>
         Some("html") => Some(("<!-- ", " -->", false)),
         Some("yml" | "yaml" | "toml") => Some(("# ", "", false)),
         Some("sh") => Some(("# ", "", true)),
-        None if rel == "build" => Some(("# ", "", true)),
+        None if rel == "build" || rel.starts_with(".githooks/") => Some(("# ", "", true)),
         _ => None,
     }
 }
@@ -364,6 +364,7 @@ mod tests {
             "a.mts",
             "a.cts",
             "build",
+            ".githooks/pre-commit",
             ".github/workflows/ci.yml",
             "Cargo.toml",
             ".cargo/config.toml",

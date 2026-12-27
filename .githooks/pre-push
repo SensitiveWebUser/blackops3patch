@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 The BlackOps3Patch Authors
+
+here=$(dirname "$0")
+zero=0000000000000000000000000000000000000000
+refs=$(cat)
+
+changed() {
+    while read -r _ local_sha _ remote_sha; do
+        [ -n "$local_sha" ] && [ "$local_sha" != "$zero" ] || continue
+        if [ "$remote_sha" = "$zero" ] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+            remote_sha=$(git merge-base "$local_sha" refs/remotes/origin/main 2>/dev/null) || continue
+        fi
+        git diff --name-only --diff-filter=ACMRD "$remote_sha" "$local_sha"
+    done <<EOF_REFS
+$refs
+EOF_REFS
+}
+
+if [ "$(git config --type=bool --get hooks.checkOnPush)" != false ]; then
+    changed | sort -u | "$here/run-checks" pre-push || exit 1
+fi
+
+local_dir=$(git config --get hooks.local) || exit 0
+[ -x "$local_dir/pre-push" ] || exit 0
+{ [ -z "$refs" ] || printf '%s\n' "$refs"; } | "$local_dir/pre-push" "$@"

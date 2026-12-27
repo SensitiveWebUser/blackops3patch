@@ -14,7 +14,7 @@ const LAUNCH_OPTION = 'WINEDLLOVERRIDES="dsound=n,b" %command%'
 
 const SYSTEMS = [
   { id: 'windows', name: 'Windows', Icon: IconBrandWindows, href: WINDOWS_FILE, text: "For most PCs. If you're not sure, pick this one." },
-  { id: 'deck', name: 'Steam Deck', Icon: IconDeviceGamepad2, href: LINUX_FILE, text: 'Install it in Desktop Mode, then play in Gaming Mode as normal.' },
+  { id: 'deck', name: 'Steam Deck', Icon: IconDeviceGamepad2, href: LINUX_FILE, text: "Install it in Desktop Mode. If the installer won't open, copy the files in yourself." },
   { id: 'linux', name: 'Linux', Icon: IconBrandUbuntu, href: LINUX_FILE, text: 'For Ubuntu 24.04 or newer. Other systems need WebKitGTK 2.44 or newer.' },
 ] as const
 
@@ -123,7 +123,7 @@ export default function DownloadSection({ platform, choose }: Props) {
           })}
         </div>
         <p className="release">
-          {details && <>Version {details.version}. </>}It's still early, so you may run into bugs. <a href={`${RELEASES}/latest`}>See what's in this version</a>
+          {details && <>Version {details.version}. </>}It's in active development, so you may run into bugs. <a href={`${RELEASES}/latest`}>See what's in this version</a>
         </p>
         <Guide platform={platform} choose={choose} />
         <div className="extras">
@@ -136,6 +136,7 @@ export default function DownloadSection({ platform, choose }: Props) {
                 it first.
               </p>
               <p>On Steam Deck and Linux, you also need the Steam setting from the steps above.</p>
+              <p>This can happen on a Steam Deck, because SteamOS may not include WebKitGTK, which the installer needs.</p>
             </div>
           </details>
           <details>

@@ -88,6 +88,8 @@ dbg_macro        = "deny"
 
 [profile.dev]
 panic = "abort"
+[profile.dev.package.xtask]
+opt-level = 1
 [profile.release]
 panic = "abort"
 codegen-units = 1

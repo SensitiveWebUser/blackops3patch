@@ -40,6 +40,8 @@ Everything else is in [BUILD.md](BUILD.md).
 | [protections/README.md](../protections/README.md) | The manifest that lists every protection |
 | [i18n/README.md](../installer/ui/src/i18n/README.md) | Adding an installer language |
 | [SECURITY.md](../SECURITY.md) | Reporting a vulnerability |
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | Reporting problems and sending changes |
+| [AGENTS.md](../AGENTS.md) | The rules for AI agents and tools that change the code |
 
 ## Repository layout
 

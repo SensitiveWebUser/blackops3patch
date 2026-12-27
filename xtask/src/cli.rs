@@ -10,7 +10,7 @@ pub enum Profile {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Command {
     Build { profile: Profile, devdump: bool },
-    Check,
+    Check { fast: bool },
     Test,
     Fuzz(Vec<String>),
     Dist { installer: bool, zip: bool },
@@ -36,7 +36,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     };
     match cmd.as_str() {
         "help" | "--help" | "-h" => no_args(rest, Command::Help),
-        "check" => no_args(rest, Command::Check),
+        "check" => match rest {
+            [] => Ok(Command::Check { fast: false }),
+            [a] if a == "--fast" => Ok(Command::Check { fast: true }),
+            [a, ..] => Err(format!("unexpected argument `{a}`")),
+        },
         "test" => no_args(rest, Command::Test),
         "fuzz" => Ok(Command::Fuzz(rest.to_vec())),
         "build" => {
@@ -272,10 +276,17 @@ mod tests {
 
     #[test]
     fn argument_free_commands_reject_arguments() {
-        assert_eq!(p(&["check"]), Ok(Command::Check));
+        assert_eq!(p(&["check"]), Ok(Command::Check { fast: false }));
         assert_eq!(p(&["test"]), Ok(Command::Test));
         assert!(p(&["check", "--fix"]).is_err());
         assert!(p(&["test", "x"]).is_err());
+    }
+
+    #[test]
+    fn check_takes_only_the_fast_flag() {
+        assert_eq!(p(&["check", "--fast"]), Ok(Command::Check { fast: true }));
+        assert!(p(&["check", "--fast", "--fast"]).is_err());
+        assert!(p(&["check", "--fast", "x"]).is_err());
     }
 
     #[test]

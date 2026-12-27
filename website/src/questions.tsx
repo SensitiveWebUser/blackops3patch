@@ -18,7 +18,7 @@ export const QUESTIONS: { topic: string; items: [question: string, answer: React
       ],
       [
         'Can I join a dedicated server?',
-        "Yes, if you know the server's address. Open the game console and type connect, then a space, then the address. You're safer than you would be without the patch, because it still blocks known attacks. Playing with friends who have it is safer still, because then it can also check who everyone is. We're still testing servers, so tell us if something breaks.",
+        "Yes, if you know the server's address. Open the game console and type connect, then a space, then the address. You're safer than you would be without the patch, because it still blocks known attacks. Playing with friends who have it is safer still, because then it can also check who everyone is. Tell us if something breaks.",
       ],
       [
         "Why can't my friend join me?",
@@ -30,7 +30,7 @@ export const QUESTIONS: { topic: string; items: [question: string, answer: React
       ],
       [
         'Can I use mods and custom maps?',
-        "Yes. The patch blocks some of what a bad mod or map can do, so you're safer than without it. But mods can run programs on your PC, with or without the patch, so stick to ones you trust. Mods that change how lobbies work may not work with it.",
+        "Yes. The patch blocks some of what a bad mod or map can do, so you're safer than without it. But mods can run programs on your PC, with or without the patch, so stick to ones you trust. Mods that change how lobbies work may not work with it, and mods built on T7Overcharged, such as All-around Enhancement, won't load.",
       ],
     ],
   },
@@ -45,7 +45,7 @@ export const QUESTIONS: { topic: string; items: [question: string, answer: React
       [
         'Is it finished?',
         <>
-          Not yet. We're still testing it in the real game, so you may run into bugs. If you do, please <a href={`${REPO}/issues`}>tell us on GitHub</a>.
+          Not yet. It's in active development, so you may run into bugs. If you do, please <a href={`${REPO}/issues`}>tell us on GitHub</a>.
         </>,
       ],
       [

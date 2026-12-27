@@ -12,7 +12,7 @@ use crate::{
 };
 
 impl Workspace {
-    pub(crate) fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self, fast: bool) -> Result<()> {
         let mut failed: Vec<String> = Vec::new();
         let mut step = |name: &str, r: Result<Vec<String>>| {
             if let Err(e) = r.and_then(|p| report(name, &p)) {
@@ -22,22 +22,24 @@ impl Workspace {
         };
         let ran = |r: Result<()>| r.map(|()| Vec::new());
         step("fmt", ran(self.cargo(&owned(&["fmt", "--all", "--check"]))));
-        step(
-            "clippy (host)",
-            ran(self.cargo(&plan::clippy_args(false, self.locked))),
-        );
-        step(
-            "clippy (windows-gnu)",
-            ran(self.cargo(&plan::clippy_args(true, self.locked))),
-        );
-        step(
-            "clippy (devdump, host)",
-            ran(self.cargo(&plan::devdump_clippy_args(false, self.locked))),
-        );
-        step(
-            "clippy (devdump, windows-gnu)",
-            ran(self.cargo(&plan::devdump_clippy_args(true, self.locked))),
-        );
+        if !fast {
+            step(
+                "clippy (host)",
+                ran(self.cargo(&plan::clippy_args(false, self.locked))),
+            );
+            step(
+                "clippy (windows-gnu)",
+                ran(self.cargo(&plan::clippy_args(true, self.locked))),
+            );
+            step(
+                "clippy (devdump, host)",
+                ran(self.cargo(&plan::devdump_clippy_args(false, self.locked))),
+            );
+            step(
+                "clippy (devdump, windows-gnu)",
+                ran(self.cargo(&plan::devdump_clippy_args(true, self.locked))),
+            );
+        }
         step("version sync", self.version_problems());
         step("expose rule", self.expose_problems());
         step(
@@ -68,9 +70,19 @@ impl Workspace {
         );
         step("devdump hygiene", self.devdump_problems());
         step("third-party notices", self.notice_problems());
-        step("ui typecheck", ran(self.ui_typecheck()));
+        if !fast {
+            step("ui typecheck", ran(self.ui_typecheck()));
+            step("ui format", ran(self.ui_format()));
+        }
         step("protections", ran(self.protections(false)));
         step("dependency allowlist", self.dependency_problems());
+        if fast {
+            if !failed.is_empty() {
+                bail!("check failed: {}", failed.join(", "));
+            }
+            eprintln!("check: ok (fast: no clippy, UI checks or IPC bindings)");
+            return Ok(());
+        }
         let bindings_blocker = self.bindings_blocker();
         match &bindings_blocker {
             None => step("IPC bindings", self.binding_problems()),
@@ -118,6 +130,16 @@ impl Workspace {
         let installed = self.root.join(plan::UI_DIR).join(UI_TSC).is_file();
         for args in ui_typecheck_steps(installed) {
             self.bun(args)?;
+        }
+        Ok(())
+    }
+
+    fn ui_format(&self) -> Result<()> {
+        for dir in FORMATTED_DIRS {
+            let installed = self.root.join(dir).join(UI_FMT).is_file();
+            for args in ui_format_steps(installed) {
+                self.bun_in(dir, args)?;
+            }
         }
         Ok(())
     }
@@ -386,13 +408,24 @@ const TEST_SUPPORT_FILES: [&str; 2] = [
 
 const UI_TSC: &str = "node_modules/typescript/package.json";
 
+const UI_FMT: &str = "node_modules/oxfmt/package.json";
+
+const FORMATTED_DIRS: [&str; 2] = [plan::UI_DIR, plan::WEBSITE_DIR];
+
 fn ui_typecheck_steps(installed: bool) -> Vec<&'static [&'static str]> {
+    bun_steps(installed, &["run", "typecheck"])
+}
+
+fn ui_format_steps(installed: bool) -> Vec<&'static [&'static str]> {
+    bun_steps(installed, &["run", "fmt:check"])
+}
+
+fn bun_steps(installed: bool, script: &'static [&'static str]) -> Vec<&'static [&'static str]> {
     const INSTALL: &[&str] = &["install", "--frozen-lockfile"];
-    const TYPECHECK: &[&str] = &["run", "typecheck"];
     if installed {
-        vec![TYPECHECK]
+        vec![script]
     } else {
-        vec![INSTALL, TYPECHECK]
+        vec![INSTALL, script]
     }
 }
 
@@ -415,6 +448,25 @@ mod tests {
             [&["install", "--frozen-lockfile"][..], &["run", "typecheck"]]
         );
         assert_eq!(ui_typecheck_steps(true), [&["run", "typecheck"][..]]);
+    }
+
+    #[test]
+    fn ui_format_installs_only_when_the_formatter_is_missing() {
+        assert_eq!(
+            ui_format_steps(false),
+            [&["install", "--frozen-lockfile"][..], &["run", "fmt:check"]]
+        );
+        assert_eq!(ui_format_steps(true), [&["run", "fmt:check"][..]]);
+    }
+
+    #[test]
+    fn both_ui_projects_have_the_format_check_script() {
+        for pkg in [
+            include_str!("../../../installer/ui/package.json"),
+            include_str!("../../../website/package.json"),
+        ] {
+            assert!(pkg.contains(r#""fmt:check": "oxfmt --check""#));
+        }
     }
 
     #[test]
