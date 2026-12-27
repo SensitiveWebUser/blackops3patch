@@ -13,9 +13,9 @@
     "fmt:check": "oxfmt --check"
   },
   "dependencies": {
-    "@mantine/core": "^9.8.2",
-    "@mantine/hooks": "^9.8.2",
-    "@mantine/notifications": "^9.8.2",
+    "@mantine/core": "^9.9.1",
+    "@mantine/hooks": "^9.9.1",
+    "@mantine/notifications": "^9.9.1",
     "@tabler/icons-react": "^3.53.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
