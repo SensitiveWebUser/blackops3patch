@@ -8,7 +8,12 @@ import InfoTip from './InfoTip'
 const { user } = useDom()
 
 const setup = () => {
-  const view = render(<><InfoTip topic="Password">Case-sensitive.</InfoTip><button type="button">Next</button></>)
+  const view = render(
+    <>
+      <InfoTip topic="Password">Case-sensitive.</InfoTip>
+      <button type="button">Next</button>
+    </>,
+  )
   const btn = screen.getByRole('button', { name: 'More about Password' })
   return { user, view, btn }
 }
@@ -21,7 +26,7 @@ test('closed: a button named after the topic, with no text in the page', () => {
   expect(view.container.textContent).not.toContain('Case-sensitive.')
 })
 
-test('keyboard focus opens it as the button\'s description; Escape closes it and keeps focus', async () => {
+test("keyboard focus opens it as the button's description; Escape closes it and keeps focus", async () => {
   const { user, btn } = setup()
   await user.tab()
   expectSame(document.activeElement, btn)

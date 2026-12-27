@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-export type FakeRelease = { tag: string, draft?: boolean, prerelease?: boolean, notes?: string }
+export type FakeRelease = { tag: string; draft?: boolean; prerelease?: boolean; notes?: string }
 
 export function apiRelease({ tag, draft = false, prerelease = tag.includes('-'), notes = 'Notes.' }: FakeRelease) {
   const api = 'https://api.github.com/repos/owner/repo'
@@ -24,29 +24,30 @@ export function apiRelease({ tag, draft = false, prerelease = tag.includes('-'),
     created_at: '2026-12-01T10:00:00Z',
     updated_at: '2026-12-01T11:00:00Z',
     published_at: draft ? null : '2026-12-01T11:00:00Z',
-    assets: [{
-      url: `${api}/releases/assets/1`,
-      id: 1,
-      node_id: 'RA_1',
-      name: 'BlackOps3Patch.exe',
-      label: '',
-      uploader: user,
-      content_type: 'application/octet-stream',
-      state: 'uploaded',
-      size: 1024,
-      digest: `sha256:${'0'.repeat(64)}`,
-      download_count: 3,
-      created_at: '2026-12-01T10:30:00Z',
-      updated_at: '2026-12-01T10:30:00Z',
-      browser_download_url: `${web}/releases/download/${tag}/BlackOps3Patch.exe`,
-    }],
+    assets: [
+      {
+        url: `${api}/releases/assets/1`,
+        id: 1,
+        node_id: 'RA_1',
+        name: 'BlackOps3Patch.exe',
+        label: '',
+        uploader: user,
+        content_type: 'application/octet-stream',
+        state: 'uploaded',
+        size: 1024,
+        digest: `sha256:${'0'.repeat(64)}`,
+        download_count: 3,
+        created_at: '2026-12-01T10:30:00Z',
+        updated_at: '2026-12-01T10:30:00Z',
+        browser_download_url: `${web}/releases/download/${tag}/BlackOps3Patch.exe`,
+      },
+    ],
     tarball_url: `${api}/tarball/${tag}`,
     zipball_url: `${api}/zipball/${tag}`,
     body: notes,
   }
 }
 
-export const reply = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
+export const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
 
 export const latestReply = (tag: string) => reply(apiRelease({ tag }))

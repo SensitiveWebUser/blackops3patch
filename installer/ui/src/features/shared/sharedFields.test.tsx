@@ -17,7 +17,12 @@ const { mount, user } = useDom()
 
 const hintOf = (el: HTMLElement) => {
   const ids = el.getAttribute('aria-describedby')
-  return ids ? ids.split(' ').map((id) => el.ownerDocument.getElementById(id)!.textContent).join(' ') : null
+  return ids
+    ? ids
+        .split(' ')
+        .map((id) => el.ownerDocument.getElementById(id)!.textContent)
+        .join(' ')
+    : null
 }
 
 test('LobbyPrivacyFields forces Friends only on and disables it under privacy mode', () => {
@@ -63,7 +68,13 @@ test('PlayerNameField trims on a real focus-leave only', async () => {
   const name = within(host).getByLabelText<HTMLInputElement>(t('online.playerName'))
   const doc = host.ownerDocument
   doc.hasFocus = () => false
-  try { await act(async () => { fireEvent.focusOut(name, { relatedTarget: null }) }) } finally { Reflect.deleteProperty(doc, 'hasFocus') }
+  try {
+    await act(async () => {
+      fireEvent.focusOut(name, { relatedTarget: null })
+    })
+  } finally {
+    Reflect.deleteProperty(doc, 'hasFocus')
+  }
   expect(trims).toEqual([])
   await user.click(name)
   await user.click(within(host).getByRole('button', { name: 'elsewhere' }))
@@ -74,8 +85,7 @@ test('PasswordField does not trim when focus moves to its own Show button, and d
   const trims: string[] = []
   const host = mount(
     <>
-      <PasswordField cfg={{ ...CFG, networkpassword: ' a b ' }} onEdit={() => {}}
-        onTrim={(k) => trims.push(k)} onCopy={async () => true} />
+      <PasswordField cfg={{ ...CFG, networkpassword: ' a b ' }} onEdit={() => {}} onTrim={(k) => trims.push(k)} onCopy={async () => true} />
       <button>elsewhere</button>
     </>,
   )
@@ -93,7 +103,18 @@ type FieldProps = { cfg: PatchConfig; onEdit: (p: PatchConfig) => void; onTrim: 
 
 function Controlled({ Field: F, edits, ...props }: { Field: ComponentType<FieldProps>; edits: PatchConfig[]; max?: number; row?: boolean }) {
   const [cfg, setCfg] = useState<PatchConfig>({ ...CFG, playername: '', networkpassword: '' })
-  return <F cfg={cfg} onEdit={(p) => { edits.push(p); setCfg((c) => ({ ...c, ...p })) }} onTrim={() => {}} onCopy={async () => true} {...props} />
+  return (
+    <F
+      cfg={cfg}
+      onEdit={(p) => {
+        edits.push(p)
+        setCfg((c) => ({ ...c, ...p }))
+      }}
+      onTrim={() => {}}
+      onCopy={async () => true}
+      {...props}
+    />
+  )
 }
 
 test('the name field caps bytes and shows a counter', async () => {
@@ -192,7 +213,12 @@ test('row: Friends only and Privacy mode are switches named by their rows, the f
   const fo = within(host).getByRole<HTMLInputElement>('switch', { name: t('online.friendsOnly') })
   expectSame(fo.closest('.panel-row'), rows[0])
   expect(hintOf(fo)).toBe(t('online.friendsOnlyForced'))
-  expectSame(within(host).getByRole('switch', { name: t('online.privacyMode') }).closest('.panel-row'), rows[1])
+  expectSame(
+    within(host)
+      .getByRole('switch', { name: t('online.privacyMode') })
+      .closest('.panel-row'),
+    rows[1],
+  )
 })
 
 test('every switch and field has exactly one <label>, and the tip is never inside it', async () => {
@@ -221,7 +247,7 @@ test('the name field explains itself in a tip, in every presentation', () => {
   }
 })
 
-test('the name tip says who sees the name and what an empty one becomes, naming core\'s default', async () => {
+test("the name tip says who sees the name and what an empty one becomes, naming core's default", async () => {
   const tip = t('online.playerNameInfo')
   expect(tip).toContain('other players')
   expect(tip).toContain(INFO.default_playername)
@@ -245,9 +271,13 @@ test('Show reveals the password and is renamed Hide, without aria-pressed; Gener
   const show = within(host).getByRole('button', { name: t('action.show') })
   expect(pw.type).toBe('password')
   expect(show.hasAttribute('aria-pressed')).toBe(false)
-  await act(async () => { fireEvent.keyDown(show, { key: 'Enter' }) })
+  await act(async () => {
+    fireEvent.keyDown(show, { key: 'Enter' })
+  })
   expect(pw.type).toBe('text')
-  await act(async () => { fireEvent.keyDown(within(host).getByRole('button', { name: t('action.hide') }), { key: 'Enter' }) })
+  await act(async () => {
+    fireEvent.keyDown(within(host).getByRole('button', { name: t('action.hide') }), { key: 'Enter' })
+  })
   expect(pw.type).toBe('password')
   await user.click(within(host).getByRole('button', { name: t('action.generate') }))
   expect(pw.type).toBe('text')
@@ -257,8 +287,7 @@ test('Show reveals the password and is renamed Hide, without aria-pressed; Gener
 
 test('PasswordField says a short password is easy to guess, until it is long enough or empty', () => {
   const noteFor = (networkpassword: string) =>
-    hintOf(within(mount(<PasswordField cfg={{ ...CFG, networkpassword }} onEdit={() => {}} onTrim={() => {}} max={200} />))
-      .getByLabelText<HTMLInputElement>(t('online.password')))
+    hintOf(within(mount(<PasswordField cfg={{ ...CFG, networkpassword }} onEdit={() => {}} onTrim={() => {}} max={200} />)).getByLabelText<HTMLInputElement>(t('online.password')))
   expect(noteFor('1234567')).toContain(t('online.passwordShort'))
   for (const fine of ['', '12345678']) expect(noteFor(fine) ?? '').not.toContain(t('online.passwordShort'))
 })

@@ -27,9 +27,15 @@ export function Panel({ title, info, actions, className, children }: PanelProps)
   return (
     <Paper component="section" className={className} aria-labelledby={id} radius="lg" bd="1px solid var(--line)" bg="var(--surface)" miw={0}>
       <Group className="panel-head" gap="sm" wrap="nowrap" mih={36} px="md" style={HEAD}>
-        <Text component="h2" id={id} m={0} py={9} fz={12} fw={600} lts="0.06em" tt="uppercase" c="var(--text-2)">{title}</Text>
+        <Text component="h2" id={id} m={0} py={9} fz={12} fw={600} lts="0.06em" tt="uppercase" c="var(--text-2)">
+          {title}
+        </Text>
         {info && <InfoTip topic={title}>{info}</InfoTip>}
-        {actions && <Group gap="sm" ml="auto" fz="var(--fs-hint)" c="var(--text-2)">{actions}</Group>}
+        {actions && (
+          <Group gap="sm" ml="auto" fz="var(--fs-hint)" c="var(--text-2)">
+            {actions}
+          </Group>
+        )}
       </Group>
       {children}
     </Paper>
@@ -41,7 +47,9 @@ export function PanelRow({ label, info, children }: { label: string; info?: Reac
   return (
     <div className="panel-row" role="group" aria-labelledby={id}>
       <div className="field-label">
-        <span className="row-label" id={id}>{label}</span>
+        <span className="row-label" id={id}>
+          {label}
+        </span>
         {info && <InfoTip topic={label}>{info}</InfoTip>}
       </div>
       <div className="row-body">{children}</div>
@@ -69,18 +77,28 @@ export function PanelTable<K extends string>({ columns, rows, empty, className }
     <Table className={className} fz="md" verticalSpacing={7} horizontalSpacing="md" borderColor="var(--line)" styles={TABLE}>
       <Table.Thead>
         <Table.Tr>
-          {columns.map((c) => <Table.Th key={c.key} scope="col" style={c.align === 'end' ? END : undefined}>{c.label}</Table.Th>)}
+          {columns.map((c) => (
+            <Table.Th key={c.key} scope="col" style={c.align === 'end' ? END : undefined}>
+              {c.label}
+            </Table.Th>
+          ))}
         </Table.Tr>
       </Table.Thead>
       <Table.Tbody>
         {rows.length === 0 ? (
           <Table.Tr>
-            <Table.Td colSpan={columns.length} c="dimmed" fz="var(--fs-hint)">{empty}</Table.Td>
+            <Table.Td colSpan={columns.length} c="dimmed" fz="var(--fs-hint)">
+              {empty}
+            </Table.Td>
           </Table.Tr>
         ) : (
           rows.map((row) => (
             <Table.Tr key={row.id}>
-              {columns.map((c) => <Table.Td key={c.key} style={c.align === 'end' ? END : undefined}>{row[c.key]}</Table.Td>)}
+              {columns.map((c) => (
+                <Table.Td key={c.key} style={c.align === 'end' ? END : undefined}>
+                  {row[c.key]}
+                </Table.Td>
+              ))}
             </Table.Tr>
           ))
         )}

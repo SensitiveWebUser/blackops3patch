@@ -3,5 +3,4 @@
 export type Platform = 'windows' | 'deck' | 'linux'
 
 /** Phones and unknown systems get Windows, which most players use. */
-export const platformOf = (userAgent: string): Platform =>
-  /Linux|X11/.test(userAgent) && !/Android|CrOS/.test(userAgent) ? 'linux' : 'windows'
+export const platformOf = (userAgent: string): Platform => (/Linux|X11/.test(userAgent) && !/Android|CrOS/.test(userAgent) ? 'linux' : 'windows')

@@ -47,7 +47,15 @@ test('the arrows move and wrap, Home and End jump, and focus follows the selecti
   await user.click(within(host).getByRole('tab', { name: 'Basic' }))
   expect(tabs().map((t) => t.tabIndex)).toEqual([0, -1, -1])
   expect(tabs().some((t) => (t as HTMLButtonElement).disabled)).toBe(false)
-  const steps: [string, string][] = [['{ArrowRight}', 'Advanced'], ['{ArrowRight}', 'Labs'], ['{ArrowRight}', 'Basic'], ['{ArrowLeft}', 'Labs'], ['{Home}', 'Basic'], ['{End}', 'Labs'], ['{ArrowLeft}', 'Advanced']]
+  const steps: [string, string][] = [
+    ['{ArrowRight}', 'Advanced'],
+    ['{ArrowRight}', 'Labs'],
+    ['{ArrowRight}', 'Basic'],
+    ['{ArrowLeft}', 'Labs'],
+    ['{Home}', 'Basic'],
+    ['{End}', 'Labs'],
+    ['{ArrowLeft}', 'Advanced'],
+  ]
   for (const [key, name] of steps) {
     await user.keyboard(key)
     expect(selected()).toBe(name)
@@ -102,7 +110,7 @@ test('the check-on-launch row uses settings.checkOnLaunch', async () => {
   expect(within(panelOf(host, 'advanced')).getByLabelText(en['settings.checkOnLaunch'])).toBeTruthy()
 })
 
-test('Basic offers Play only as the status panel\'s action', async () => {
+test("Basic offers Play only as the status panel's action", async () => {
   const { host } = await mountApp({ state: STATES.full, prefs: ANSWERED })
   expect(within(panelOf(host, 'basic')).getByRole('button', { name: en['action.play'] }).closest('.basic-status')).not.toBe(null)
   unmount(host)

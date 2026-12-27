@@ -2,7 +2,7 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 type FocusMove = {
-  currentTarget?: { ownerDocument?: { hasFocus?: () => boolean } | null, contains?: (node: Node) => boolean } | null
+  currentTarget?: { ownerDocument?: { hasFocus?: () => boolean } | null; contains?: (node: Node) => boolean } | null
   relatedTarget?: EventTarget | null
 }
 

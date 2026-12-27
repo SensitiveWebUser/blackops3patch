@@ -14,7 +14,7 @@ useDom()
 afterEach(() => clearMocks())
 
 function record(result: unknown = undefined) {
-  const calls: { cmd: string, args: unknown }[] = []
+  const calls: { cmd: string; args: unknown }[] = []
   mockIPC((cmd, args) => {
     calls.push({ cmd, args })
     if (result instanceof Error || typeof result === 'string') throw result
@@ -89,7 +89,11 @@ test('a rejection reaches the caller as the bare string Rust sent', async () => 
   const { restore } = record(ipc.NEEDS_ELEVATION)
   try {
     let err = null
-    try { await ipc.install('/games/bo3') } catch (e) { err = e }
+    try {
+      await ipc.install('/games/bo3')
+    } catch (e) {
+      err = e
+    }
     expect(err).toBe(ipc.NEEDS_ELEVATION)
     expect(typeof err).toBe('string')
   } finally {
@@ -130,7 +134,12 @@ test('only a bare string can be a sentinel', () => {
 test('errorText maps every code to its catalogue sentence', () => {
   for (const c of ipc.ERROR_CODES) expect([c, ipc.errorText(c)]).not.toEqual([c, `error.${c}`])
   expect(ipc.errorText('ACCESS_DENIED')).toBe(en['error.ACCESS_DENIED'])
-  expect(ipc.errorText('ACCESS_DENIED').split(/[.!?](\s|$)/).filter((s) => s && s.trim()).length).toBe(1)
+  expect(
+    ipc
+      .errorText('ACCESS_DENIED')
+      .split(/[.!?](\s|$)/)
+      .filter((s) => s && s.trim()).length,
+  ).toBe(1)
   expect(ipc.errorText('ACCESS_DENIED')).not.toMatch(/write to the game folder/)
   expect(ipc.errorText('GAME_IS_RUNNING')).toBe(en['error.GAME_IS_RUNNING'])
   expect(ipc.errorText('IO_OTHER:5')).toBe('The system reported error 5.')
@@ -161,15 +170,14 @@ test('errorCode splits a code from its detail, and anything unknown is UNKNOWN o
   expect(ipc.errorCode(null)).toEqual({ code: 'UNKNOWN', detail: 'null' })
 })
 
-const importedModules = (text: string) =>
-  [...text.matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"`]([^'"`]+)['"`]/g)].flatMap((m) => m[1] ?? [])
+const importedModules = (text: string) => [...text.matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"`]([^'"`]+)['"`]/g)].flatMap((m) => m[1] ?? [])
 const isSource = (name: string) => /\.[mc]?[jt]sx?$/.test(name) && !/\.test\.[mc]?[jt]sx?$/.test(name)
 const isGen = (spec: string) => /(?:^|\/)gen\//.test(spec)
 
 test('the import scan catches every import form and file extension', () => {
   const forms = [
     "import { invoke } from '@tauri-apps/api/core'",
-    "import type { X } from \"@tauri-apps/api/core\"",
+    'import type { X } from "@tauri-apps/api/core"',
     "export * from '@tauri-apps/api/core'",
     "import '@tauri-apps/api/core'",
     "await import('@tauri-apps/api/core')",
@@ -199,8 +207,7 @@ test('no module but lib/ipc imports @tauri-apps or src/gen', async () => {
         scanned++
         const mods = importedModules(readFileSync(path, 'utf8'))
         const tauri = mods.filter((m) => m.startsWith('@tauri-apps/'))
-        const allowed = rel === 'gen/bindings.ts' ? ['@tauri-apps/api/core']
-          : rel.startsWith('testing/') ? ['@tauri-apps/api/mocks'] : []
+        const allowed = rel === 'gen/bindings.ts' ? ['@tauri-apps/api/core'] : rel.startsWith('testing/') ? ['@tauri-apps/api/mocks'] : []
         if (tauri.some((m) => !allowed.includes(m)) || mods.some(isGen)) offenders.push(rel)
       }
     }
@@ -211,12 +218,18 @@ test('no module but lib/ipc imports @tauri-apps or src/gen', async () => {
   expect(typeof ipc.clipboardWriteText).toBe('function')
 })
 
-type Seen = [string, { title?: string, okLabel?: string, kind?: string, cancelLabel?: string }][]
+type Seen = [string, { title?: string; okLabel?: string; kind?: string; cancelLabel?: string }][]
 type DialogApi = ipc.DialogApi
 
 test('setDialogApi routes confirmUser and pickFolder, and returns the API it replaced', async () => {
   const seen: Seen = []
-  const api = { confirm: async (text: string, opts: Seen[number][1]) => { seen.push([text, opts]); return true }, open: async () => ['not', 'a string'] } as DialogApi
+  const api = {
+    confirm: async (text: string, opts: Seen[number][1]) => {
+      seen.push([text, opts])
+      return true
+    },
+    open: async () => ['not', 'a string'],
+  } as DialogApi
   const prev = ipc.setDialogApi(api)
   try {
     expect(await ipc.confirmUser('Remove?', { title: 'T' })).toBe(true)
@@ -230,7 +243,13 @@ test('setDialogApi routes confirmUser and pickFolder, and returns the API it rep
 
 test('confirmUser always passes translated button labels', async () => {
   const seen: Seen = []
-  const previous = ipc.setDialogApi({ confirm: async (text: string, o: Seen[number][1]) => { seen.push([text, o]); return true }, open: async () => null } as DialogApi)
+  const previous = ipc.setDialogApi({
+    confirm: async (text: string, o: Seen[number][1]) => {
+      seen.push([text, o])
+      return true
+    },
+    open: async () => null,
+  } as DialogApi)
   try {
     expect(await ipc.confirmUser('Sure?', { title: 'T' })).toBe(true)
     expect(seen[0]).toEqual(['Sure?', { title: 'T', kind: 'warning', okLabel: en['action.ok'], cancelLabel: en['action.cancel'] }])
@@ -245,9 +264,13 @@ test('without a webview, setWindowTitle rejects instead of throwing', async () =
   const previous = ipc.setWindowApi(null)
   try {
     let p: Promise<void> | undefined
-    expect(() => { p = ipc.setWindowTitle('X') }).not.toThrow()
+    expect(() => {
+      p = ipc.setWindowTitle('X')
+    }).not.toThrow()
     let rejected = false
-    await p?.catch(() => { rejected = true })
+    await p?.catch(() => {
+      rejected = true
+    })
     expect(rejected).toBe(true)
   } finally {
     ipc.setWindowApi(previous)
@@ -256,7 +279,13 @@ test('without a webview, setWindowTitle rejects instead of throwing', async () =
 
 test('setWindowTitle goes through the window api', async () => {
   const seen: string[] = []
-  const previous = ipc.setWindowApi({ setTitle: async (s: string) => { seen.push(s) }, onClose: async () => () => {}, onFocus: async () => () => {} })
+  const previous = ipc.setWindowApi({
+    setTitle: async (s: string) => {
+      seen.push(s)
+    },
+    onClose: async () => () => {},
+    onFocus: async () => () => {},
+  })
   try {
     await ipc.setWindowTitle('X')
     expect(seen).toEqual(['X'])
@@ -266,19 +295,32 @@ test('setWindowTitle goes through the window api', async () => {
 })
 
 test('work that fails before a close does not stop the window closing', async () => {
-  let close: () => Promise<void> = async () => { throw new Error('no listener') }
-  const previous = ipc.setWindowApi({ setTitle: async () => {}, onClose: async (before) => { close = before; return () => {} }, onFocus: async () => () => {} })
+  let close: () => Promise<void> = async () => {
+    throw new Error('no listener')
+  }
+  const previous = ipc.setWindowApi({
+    setTitle: async () => {},
+    onClose: async (before) => {
+      close = before
+      return () => {}
+    },
+    onFocus: async () => () => {},
+  })
   try {
-    await ipc.beforeWindowClose(async () => { throw new Error('save failed') })
+    await ipc.beforeWindowClose(async () => {
+      throw new Error('save failed')
+    })
     await close()
-    await ipc.beforeWindowClose(() => { throw new Error('threw before its promise') })
+    await ipc.beforeWindowClose(() => {
+      throw new Error('threw before its promise')
+    })
     await close()
   } finally {
     ipc.setWindowApi(previous)
   }
 })
 
-test('only the main window\'s own page may make calls, and exactly those it needs, destroying the window on close included', async () => {
+test("only the main window's own page may make calls, and exactly those it needs, destroying the window on close included", async () => {
   const folder = new URL('../../../src-tauri/capabilities/', import.meta.url)
   expect(readdirSync(folder)).toEqual(['default.json'])
   const capability = await Bun.file(new URL('default.json', folder)).json()
@@ -286,18 +328,35 @@ test('only the main window\'s own page may make calls, and exactly those it need
   expect(capability.webviews).toBeUndefined()
   expect(capability.remote).toBeUndefined()
   expect(capability.permissions.toSorted()).toEqual([
-    'clipboard-manager:allow-write-text', 'core:event:allow-listen', 'core:event:allow-unlisten',
-    'core:window:allow-destroy', 'core:window:allow-set-title', 'dialog:allow-message', 'dialog:allow-open',
+    'clipboard-manager:allow-write-text',
+    'core:event:allow-listen',
+    'core:event:allow-unlisten',
+    'core:window:allow-destroy',
+    'core:window:allow-set-title',
+    'dialog:allow-message',
+    'dialog:allow-open',
     'process:allow-exit',
   ])
 })
 
 test('Quit exits once the waiting work ends, also when it fails', async () => {
   const order: string[] = []
-  const b = fakeBackend({ overrides: { 'plugin:process|exit': () => { order.push('exit'); return null } } })
+  const b = fakeBackend({
+    overrides: {
+      'plugin:process|exit': () => {
+        order.push('exit')
+        return null
+      },
+    },
+  })
   try {
-    await ipc.exitAppAfter(async () => { await Promise.resolve(); order.push('saved') })
-    await ipc.exitAppAfter(async () => { throw 'DISK_FULL' })
+    await ipc.exitAppAfter(async () => {
+      await Promise.resolve()
+      order.push('saved')
+    })
+    await ipc.exitAppAfter(async () => {
+      throw 'DISK_FULL'
+    })
     expect(order).toEqual(['saved', 'exit', 'exit'])
   } finally {
     b.restore()

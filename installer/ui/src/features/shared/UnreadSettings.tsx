@@ -7,8 +7,12 @@ export default function UnreadSettings({ onRetry }: { onRetry: () => void }) {
   const t = useT()
   return (
     <Group component="span" gap="sm" justify="space-between" wrap="nowrap">
-      <Text span inherit>{t('settings.unread')}</Text>
-      <Button size="xs" onClick={onRetry}>{t('action.retry')}</Button>
+      <Text span inherit>
+        {t('settings.unread')}
+      </Text>
+      <Button size="xs" onClick={onRetry}>
+        {t('action.retry')}
+      </Button>
     </Group>
   )
 }

@@ -11,9 +11,14 @@ const { mountApp, settle, user } = useDom({ fakeTimers: true })
 test('two installs found: a picker, and choosing one adopts it', async () => {
   const { host, backend: fake } = await mountApp({ state: STATES.full, candidates: ['/a/BO3', '/b/BO3'] })
   await openTab(user, host, 'advanced')
-  expect(within(host).getAllByRole<HTMLInputElement>('radio').map((r) => r.value)).toEqual(['/a/BO3', '/b/BO3'])
+  expect(
+    within(host)
+      .getAllByRole<HTMLInputElement>('radio')
+      .map((r) => r.value),
+  ).toEqual(['/a/BO3', '/b/BO3'])
   expect(within(host).getByRole<HTMLInputElement>('radio', { name: '/a/BO3' }).checked).toBe(true)
-  await user.click(within(host).getByRole('radio', { name: '/b/BO3' })); await settle()
+  await user.click(within(host).getByRole('radio', { name: '/b/BO3' }))
+  await settle()
   expect(fake.callsOf('install_state').at(-1)).toEqual({ dir: '/b/BO3' })
   expect(within(host).getByRole<HTMLInputElement>('radio', { name: '/b/BO3' }).checked).toBe(true)
   expect(host.textContent).toContain('Found 2 installs')

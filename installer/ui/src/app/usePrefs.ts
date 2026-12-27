@@ -28,10 +28,14 @@ export function usePrefs({ log }: { log: Log }) {
   const persist = (next: LoadedPrefs) => {
     current.current = next
     setPrefs(next)
-    lastWrite.current = lastWrite.current.then(() => ipc.savePrefs(next)).then(
-      () => { lastFailed.current = null },
-      (e) => logOncePerFailure(lastFailed, e, () => log(msg('prefs.saveFailed'), { tone: 'error', error: e })),
-    )
+    lastWrite.current = lastWrite.current
+      .then(() => ipc.savePrefs(next))
+      .then(
+        () => {
+          lastFailed.current = null
+        },
+        (e) => logOncePerFailure(lastFailed, e, () => log(msg('prefs.saveFailed'), { tone: 'error', error: e })),
+      )
   }
 
   const loadFailed = useEffectEvent((e: unknown) => log(msg('prefs.loadFailed'), { tone: 'error', error: e }))
@@ -42,20 +46,27 @@ export function usePrefs({ log }: { log: Log }) {
     loaded.current = true
     setLocale(next.locale ?? null)
     if (Object.keys(changes).length > 0) persist(next)
-    else { current.current = next; setPrefs(next) }
+    else {
+      current.current = next
+      setPrefs(next)
+    }
     setReady(true)
   })
 
   useEffect(() => {
     let gone = false
-    ipc.loadPrefs().then(
-      normalize,
-      (e) => {
+    ipc
+      .loadPrefs()
+      .then(normalize, (e) => {
         if (!gone) loadFailed(e)
         return UNSET
-      },
-    ).then((fromFile) => { if (!gone) loadedFrom(fromFile) })
-    return () => { gone = true }
+      })
+      .then((fromFile) => {
+        if (!gone) loadedFrom(fromFile)
+      })
+    return () => {
+      gone = true
+    }
   }, [])
 
   const setPref: SetPref = (key, value) => {

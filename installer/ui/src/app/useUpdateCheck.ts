@@ -8,9 +8,9 @@ import type { Log } from './useActivityLog'
 import type { LoadedPrefs } from './usePrefs'
 
 export type UpdateStatus = 'idle' | 'checking' | 'current' | 'available' | 'error'
-export type UpdateResult = { status: UpdateStatus, tag?: string | null, error?: unknown }
-type Common = { info: ipc.AppInfo | null, log: Log, onSeen: (tag: string) => void, fetchImpl?: typeof fetch | undefined }
-type CheckArgs = Common & { automatic: boolean, lastSeenTag: string | null | undefined, setResult: (r: UpdateResult) => void }
+export type UpdateResult = { status: UpdateStatus; tag?: string | null; error?: unknown }
+type Common = { info: ipc.AppInfo | null; log: Log; onSeen: (tag: string) => void; fetchImpl?: typeof fetch | undefined }
+type CheckArgs = Common & { automatic: boolean; lastSeenTag: string | null | undefined; setResult: (r: UpdateResult) => void }
 
 // Module-level: React Compiler 1.0 cannot compile a try holding conditionals.
 async function checkOnce({ automatic, info, log, lastSeenTag, onSeen, fetchImpl, setResult }: CheckArgs) {
@@ -32,7 +32,7 @@ async function checkOnce({ automatic, info, log, lastSeenTag, onSeen, fetchImpl,
   }
 }
 
-export function useUpdateCheck({ info, log, prefs, onSeen, fetchImpl, paused = false }: Common & { prefs?: LoadedPrefs | null, paused?: boolean }) {
+export function useUpdateCheck({ info, log, prefs, onSeen, fetchImpl, paused = false }: Common & { prefs?: LoadedPrefs | null; paused?: boolean }) {
   const [result, setResult] = useState<UpdateResult>({ status: 'idle', tag: null, error: null })
   const launched = useRef(false)
 
@@ -50,8 +50,11 @@ export function useUpdateCheck({ info, log, prefs, onSeen, fetchImpl, paused = f
   const tag = result.tag
   const openRelease = async () => {
     if (!tag) return
-    try { await ipc.openReleasePage(tag) }
-    catch (e) { log(msg('update.openFailed'), { tone: 'error', error: e }) }
+    try {
+      await ipc.openReleasePage(tag)
+    } catch (e) {
+      log(msg('update.openFailed'), { tone: 'error', error: e })
+    }
   }
 
   return { ...result, check, openRelease }

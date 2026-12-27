@@ -11,8 +11,12 @@ export default function CopyCommand({ text }: { text: string }) {
     return () => clearTimeout(timer)
   }, [said])
   const copy = async () => {
-    try { await navigator.clipboard.writeText(text); setSaid('copied') }
-    catch { setSaid('failed') }
+    try {
+      await navigator.clipboard.writeText(text)
+      setSaid('copied')
+    } catch {
+      setSaid('failed')
+    }
   }
   return (
     <div className="copy">

@@ -4,8 +4,14 @@ import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
 const CSP = [
-  "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self'", "font-src 'self'",
-  'connect-src https://api.github.com/repos/SensitiveWebUser/blackops3patch/', "base-uri 'none'", "form-action 'none'",
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self'",
+  "font-src 'self'",
+  'connect-src https://api.github.com/repos/SensitiveWebUser/blackops3patch/',
+  "base-uri 'none'",
+  "form-action 'none'",
 ].join('; ')
 
 const csp: Plugin = {

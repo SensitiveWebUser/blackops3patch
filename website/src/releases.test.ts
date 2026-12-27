@@ -5,20 +5,26 @@ import { LINUX_FILE, RELEASES, SUMS_FILE, WINDOWS_FILE } from './links'
 import { findDetails, readDetails } from './releases'
 
 const release = (tag: string, extra: object = {}) => ({
-  tag_name: tag, prerelease: false, draft: false,
-  assets: [['BlackOps3Patch.exe', 7766016], ['BlackOps3Patch', 10277792], [`BlackOps3Patch-${tag.slice(1)}-dlls.zip`, 2166964]]
-    .map(([name, size]) => ({ name, size, browser_download_url: `${RELEASES}/download/${tag}/${name}` })),
+  tag_name: tag,
+  prerelease: false,
+  draft: false,
+  assets: [
+    ['BlackOps3Patch.exe', 7766016],
+    ['BlackOps3Patch', 10277792],
+    [`BlackOps3Patch-${tag.slice(1)}-dlls.zip`, 2166964],
+  ].map(([name, size]) => ({ name, size, browser_download_url: `${RELEASES}/download/${tag}/${name}` })),
   ...extra,
 })
 
 test('the download links name the files a release holds', () => {
-  expect([WINDOWS_FILE, LINUX_FILE, SUMS_FILE]).toEqual(
-    ['BlackOps3Patch.exe', 'BlackOps3Patch', 'SHA256SUMS'].map((file) => `${RELEASES}/latest/download/${file}`))
+  expect([WINDOWS_FILE, LINUX_FILE, SUMS_FILE]).toEqual(['BlackOps3Patch.exe', 'BlackOps3Patch', 'SHA256SUMS'].map((file) => `${RELEASES}/latest/download/${file}`))
 })
 
 test('a stable release gives its version, sizes and zip', () => {
   expect(readDetails(release('v0.1.0'))).toEqual({
-    version: '0.1.0', windowsSize: '7.8 MB', linuxSize: '10.3 MB',
+    version: '0.1.0',
+    windowsSize: '7.8 MB',
+    linuxSize: '10.3 MB',
     zip: `${RELEASES}/download/v0.1.0/BlackOps3Patch-0.1.0-dlls.zip`,
   })
 })
@@ -38,9 +44,14 @@ test('missing files and files from elsewhere are left out', () => {
 test('an error, no network and a stalled reply give no details, and soon', async () => {
   expect(await findDetails(async () => Response.json(release('v0.1.0')))).toMatchObject({ version: '0.1.0' })
   expect(await findDetails(async () => Response.json(release('v0.1.0'), { status: 403 }))).toBeNull()
-  expect(await findDetails(async () => { throw new TypeError('offline') })).toBeNull()
-  const stalled = (_: string, { signal }: RequestInit) => new Promise<Response>((_, reject) => {
-    signal!.addEventListener('abort', () => reject(signal!.reason))
-  })
+  expect(
+    await findDetails(async () => {
+      throw new TypeError('offline')
+    }),
+  ).toBeNull()
+  const stalled = (_: string, { signal }: RequestInit) =>
+    new Promise<Response>((_, reject) => {
+      signal!.addEventListener('abort', () => reject(signal!.reason))
+    })
   expect(await findDetails(stalled, 20)).toBeNull()
 })

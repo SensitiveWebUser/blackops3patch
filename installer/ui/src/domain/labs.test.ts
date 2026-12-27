@@ -5,8 +5,8 @@ import en from '../i18n/en'
 import { lastSessionCounts } from './labs'
 import type { BetaId, LastSessionReport } from '../lib/ipc'
 
-type IdsOf<P extends string> = keyof typeof en extends infer K ? K extends `${P}.${infer Id}` ? Id : never : never
-type Same<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false
+type IdsOf<P extends string> = keyof typeof en extends infer K ? (K extends `${P}.${infer Id}` ? Id : never) : never
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
 const named: Same<IdsOf<'labs.name'>, BetaId> = true
 const tipped: Same<IdsOf<'labs.tip'>, BetaId> = true
 
@@ -14,12 +14,11 @@ test('every beta has its strings and no string outlives its beta (checked by tsc
   expect(named && tipped).toBe(true)
 })
 
-const report = (beta_activity: LastSessionReport['beta_activity'], kind: 'checked' | 'no_log' = 'checked') => ({
-  session: kind === 'checked'
-    ? { kind, at: null, counted: 1, off: 0, not_active_count: 0, not_active: [], online_refused: false, rows_missing: false }
-    : { kind },
-  beta_activity,
-}) satisfies Pick<LastSessionReport, 'session' | 'beta_activity'>
+const report = (beta_activity: LastSessionReport['beta_activity'], kind: 'checked' | 'no_log' = 'checked') =>
+  ({
+    session: kind === 'checked' ? { kind, at: null, counted: 1, off: 0, not_active_count: 0, not_active: [], online_refused: false, rows_missing: false } : { kind },
+    beta_activity,
+  }) satisfies Pick<LastSessionReport, 'session' | 'beta_activity'>
 
 test('lastSessionCounts: a dash without a checked session or for an off row', () => {
   expect(lastSessionCounts({ id: 'NET-042', mode: 'observe', counts: 'blocks' }, null)).toBe(null)
@@ -27,10 +26,12 @@ test('lastSessionCounts: a dash without a checked session or for an off row', ()
   expect(lastSessionCounts({ id: 'NET-042', mode: 'off', counts: 'blocks' }, report([{ id: 'NET-042', blocked: 3, would: 0, recorded: 0 }]))).toBe(null)
 })
 
-test('lastSessionCounts: both verbs when both counted, else 0 under the mode\'s verb', () => {
+test("lastSessionCounts: both verbs when both counted, else 0 under the mode's verb", () => {
   const r = report([{ id: 'NET-042', blocked: 2, would: 5, recorded: 0 }])
-  expect(lastSessionCounts({ id: 'NET-042', mode: 'enforce', counts: 'blocks' }, r))
-    .toEqual([{ verb: 'blocked', count: 2 }, { verb: 'would', count: 5 }])
+  expect(lastSessionCounts({ id: 'NET-042', mode: 'enforce', counts: 'blocks' }, r)).toEqual([
+    { verb: 'blocked', count: 2 },
+    { verb: 'would', count: 5 },
+  ])
   expect(lastSessionCounts({ id: 'STEAM-019', mode: 'enforce', counts: 'blocks' }, r)).toEqual([{ verb: 'blocked', count: 0 }])
   expect(lastSessionCounts({ id: 'STEAM-019', mode: 'observe', counts: 'blocks' }, r)).toEqual([{ verb: 'would', count: 0 }])
 })

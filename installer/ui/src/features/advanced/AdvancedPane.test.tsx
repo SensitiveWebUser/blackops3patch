@@ -40,7 +40,7 @@ test.each([
   expect(badge.style.getPropertyValue('--badge-color')).toBe(TONE[tone] ?? `no colour for ${tone}`)
   expect(badge.querySelector('svg') !== null).toBe(tone === 'ok')
   const buttons = [...row.querySelectorAll<HTMLElement>('.row-ctl button')]
-  expect(buttons.map((b) => b.textContent)).toEqual([(en[action as keyof typeof en] as string), en['install.uninstall']])
+  expect(buttons.map((b) => b.textContent)).toEqual([en[action as keyof typeof en] as string, en['install.uninstall']])
   expect(nth(buttons, 1).dataset.variant).toBe('outline')
   expect(nth(buttons, 1).style.getPropertyValue('--button-color')).toBe('var(--danger-text)')
   expect(badge.compareDocumentPosition(nth(buttons, 0)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -99,7 +99,14 @@ test('on Linux the launch option row carries Copy and the tip names the proxy', 
 })
 
 test('Open game folder sits in the folder row, sends the enum, and a failure is a sentence', async () => {
-  const { host, backend: fake } = await mountApp({ state: STATES.full, overrides: { open_target: () => { throw 'OPEN_FAILED' } } })
+  const { host, backend: fake } = await mountApp({
+    state: STATES.full,
+    overrides: {
+      open_target: () => {
+        throw 'OPEN_FAILED'
+      },
+    },
+  })
   await openAdvanced(host)
   const open = within(installation(host)).getByRole('button', { name: en['diag.openFolder'] })
   expect(open.textContent).toBe(en['action.open'])

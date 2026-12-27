@@ -2,7 +2,7 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import type { BetaState, LastSessionReport } from '../lib/ipc'
 
-export type SessionCount = { verb: 'blocked' | 'would' | 'recorded', count: number }
+export type SessionCount = { verb: 'blocked' | 'would' | 'recorded'; count: number }
 
 export function lastSessionCounts(
   row: Pick<BetaState, 'id' | 'mode' | 'counts'>,

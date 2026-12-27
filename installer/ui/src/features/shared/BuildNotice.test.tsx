@@ -29,13 +29,20 @@ test('BuildNotice warns about an unsupported build and shows the exact report bl
   const host = mount(<BuildNotice build={UNSUPPORTED} />)
   expect(host.textContent).toContain(t('build.unsupportedTitle'))
   await user.click(reportToggle(host))
-  expect(host.querySelector<HTMLElement>('pre')!.textContent)
-    .toBe('TimeDateStamp: 0x11111111\nSizeOfImage:   0x22222000\nEntryPoint:    0x00333333')
+  expect(host.querySelector<HTMLElement>('pre')!.textContent).toBe('TimeDateStamp: 0x11111111\nSizeOfImage:   0x22222000\nEntryPoint:    0x00333333')
 })
 
 test('BuildNotice copies the report block through the caller', async () => {
   let copied: string | undefined
-  const host = mount(<BuildNotice build={UNSUPPORTED} onCopy={async (v) => { copied = v; return true }} />)
+  const host = mount(
+    <BuildNotice
+      build={UNSUPPORTED}
+      onCopy={async (v) => {
+        copied = v
+        return true
+      }}
+    />,
+  )
   await user.click(reportToggle(host))
   await user.click(within(host).getByRole('button', { name: en['action.copy'] }))
   expect(copied).toBe(host.querySelector<HTMLElement>('pre')!.textContent)
@@ -50,6 +57,7 @@ test('BuildNotice keeps its body short and folds the report block away until ask
   expectAbsent(host.querySelector('pre'))
   await user.click(toggle)
   expect(toggle.getAttribute('aria-expanded')).toBe('true')
-  expect(within(host).getByRole('region', { name: 'Report details' }).querySelector<HTMLElement>('pre')!.textContent)
-    .toBe('TimeDateStamp: 0x11111111\nSizeOfImage:   0x22222000\nEntryPoint:    0x00333333')
+  expect(within(host).getByRole('region', { name: 'Report details' }).querySelector<HTMLElement>('pre')!.textContent).toBe(
+    'TimeDateStamp: 0x11111111\nSizeOfImage:   0x22222000\nEntryPoint:    0x00333333',
+  )
 })

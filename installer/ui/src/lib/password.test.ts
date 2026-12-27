@@ -4,12 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { nth } from '../testing/dom'
 
-import {
-  DEFAULT_PASSWORD_LENGTH,
-  PASSWORD_ALPHABET,
-  generatePassword,
-  isShortPassword,
-} from './password'
+import { DEFAULT_PASSWORD_LENGTH, PASSWORD_ALPHABET, generatePassword, isShortPassword } from './password'
 
 const N = PASSWORD_ALPHABET.length
 const LIMIT = 256 - (256 % N)
@@ -58,10 +53,7 @@ test('bytes at or above the rejection limit produce no character at all', () => 
 
 test('an accepted byte maps to its modulo position', () => {
   const password = generatePassword(4, { randomBytes: sequence([0, 1, N - 1, N]) })
-  assert.equal(
-    password,
-    PASSWORD_ALPHABET.charAt(0) + PASSWORD_ALPHABET.charAt(1) + PASSWORD_ALPHABET.charAt(N - 1) + PASSWORD_ALPHABET.charAt(0),
-  )
+  assert.equal(password, PASSWORD_ALPHABET.charAt(0) + PASSWORD_ALPHABET.charAt(1) + PASSWORD_ALPHABET.charAt(N - 1) + PASSWORD_ALPHABET.charAt(0))
 })
 
 test('a generated password is the requested length and drawn only from the alphabet', () => {

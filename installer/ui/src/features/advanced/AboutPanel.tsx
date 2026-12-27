@@ -40,32 +40,42 @@ export default function AboutPanel({ license, sourceUrl, loadTexts }: { license:
         <div className="row-ctl">
           <span className="about-licence">{license}</span>
           <span className="row-spacer" />
-          <Button
-            aria-expanded={open}
-            aria-controls={shown ? textsId : undefined}
-            onClick={toggle}
-            loading={loading}
-          >
+          <Button aria-expanded={open} aria-controls={shown ? textsId : undefined} onClick={toggle} loading={loading}>
             {t('about.texts')}
           </Button>
         </div>
       </PanelRow>
       {shown && (
         <Stack className="panel-sub about-texts" id={textsId} gap="xs">
-          {error && <p className="panel-error" role="alert">{t('about.failed', { reason: error })}</p>}
+          {error && (
+            <p className="panel-error" role="alert">
+              {t('about.failed', { reason: error })}
+            </p>
+          )}
           {texts && (
             <Accordion multiple chevronPosition="left" chevronIconSize={12}>
-              {([
-                ['license', t('about.license'), texts.license],
-                ['notice', t('about.notice'), texts.notice],
-                ['thirdParty', t('about.thirdParty'), texts.third_party],
-              ] as const).map(([key, name, body]) => (
+              {(
+                [
+                  ['license', t('about.license'), texts.license],
+                  ['notice', t('about.notice'), texts.notice],
+                  ['thirdParty', t('about.thirdParty'), texts.third_party],
+                ] as const
+              ).map(([key, name, body]) => (
                 <Accordion.Item key={key} value={key}>
                   <Accordion.Control>{name}</Accordion.Control>
                   <Accordion.Panel>
                     <Code
-                      block role="group" aria-label={name} tabIndex={0}
-                      mah="14rem" p="sm" bd="1px solid var(--line)" bdrs="md" bg="var(--bg)" c="inherit" style={{ whiteSpace: 'pre-wrap' }}
+                      block
+                      role="group"
+                      aria-label={name}
+                      tabIndex={0}
+                      mah="14rem"
+                      p="sm"
+                      bd="1px solid var(--line)"
+                      bdrs="md"
+                      bg="var(--bg)"
+                      c="inherit"
+                      style={{ whiteSpace: 'pre-wrap' }}
                     >
                       {body}
                     </Code>
@@ -79,7 +89,9 @@ export default function AboutPanel({ license, sourceUrl, loadTexts }: { license:
 
       <PanelRow label={t('about.source')}>
         <div className="row-ctl">
-          <Text span className="about-url" miw={0} ff="monospace" fz="var(--fs-hint)" style={{ overflowWrap: 'anywhere' }}>{sourceUrl}</Text>
+          <Text span className="about-url" miw={0} ff="monospace" fz="var(--fs-hint)" style={{ overflowWrap: 'anywhere' }}>
+            {sourceUrl}
+          </Text>
           <span className="row-spacer" />
           <CopyButton value={sourceUrl} />
         </div>

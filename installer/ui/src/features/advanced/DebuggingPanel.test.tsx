@@ -43,7 +43,9 @@ test('Show asks core by enum and puts the tail under the table; a missing log is
   expectSame(within(host).getByRole('group', { name: 'crashes.log' }), tail)
   expect(tail.textContent).toBe('log line\n')
   expect(debugging(host).querySelector<HTMLElement>('table')!.compareDocumentPosition(tail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  fake.on('read_log_tail', () => { throw 'LOG_MISSING' })
+  fake.on('read_log_tail', () => {
+    throw 'LOG_MISSING'
+  })
   await user.click(within(host).getByRole('button', { name: 'Show crashes.log' }))
   await settle()
   expect(host.textContent).toContain(en['error.LOG_MISSING'])
@@ -51,7 +53,15 @@ test('Show asks core by enum and puts the tail under the table; a missing log is
 })
 
 test('a successful Show clears an earlier failed Open', async () => {
-  const { host, backend: fake } = await mountApp({ state: STATES.full, located: '/game', overrides: { open_target: () => { throw 'OPEN_FAILED' } } })
+  const { host, backend: fake } = await mountApp({
+    state: STATES.full,
+    located: '/game',
+    overrides: {
+      open_target: () => {
+        throw 'OPEN_FAILED'
+      },
+    },
+  })
   await openAdvanced(host)
   await user.click(within(host).getByRole('button', { name: 'Open trace.log' }))
   await settle()
@@ -111,14 +121,17 @@ test('the debug-log tip names the trace log and the folder app_info sends', asyn
   const { host } = await mountApp({ state: STATES.full, located: '/game', info: { ...INFO, trace_log: 'custom_trace.log', data_dir: 'custom_dir' } })
   await openAdvanced(host)
   const tip = within(debugging(host)).getByRole('button', { name: t('info.more', { topic: en['settings.debugLog'] }) })
-  await user.hover(tip); await settle()
+  await user.hover(tip)
+  await settle()
   expect(host.ownerDocument.getElementById(tip.getAttribute('aria-describedby')!)!.textContent).toBe('Writes custom_trace.log in the custom_dir folder inside the game folder.')
 })
 
 test('the last session is a row of the Debugging panel', async () => {
   const report = {
     session: { kind: 'checked' as const, at: null, counted: 22, off: 0, not_active_count: 0, not_active: [], online_refused: false, rows_missing: false },
-    log_modified_secs: null, installed_secs: null, launch_option_confirmed: true,
+    log_modified_secs: null,
+    installed_secs: null,
+    launch_option_confirmed: true,
   }
   const { host } = await mountApp({ state: STATES.full, located: '/game', lastSession: report })
   await openAdvanced(host)
@@ -129,7 +142,20 @@ test('the last session is a row of the Debugging panel', async () => {
 test('the crashes are a row of the Debugging panel, read from core for the game folder', async () => {
   const crashLog = {
     more: false,
-    entries: [{ time_secs: null, version: '1.2.3', code: 'C0000005', exception: 'access violation', module: 'BlackOps3.exe+0x10', culprit: 'evil.dll+0x20', script: null, script_message: null, panic: null, fired: null }],
+    entries: [
+      {
+        time_secs: null,
+        version: '1.2.3',
+        code: 'C0000005',
+        exception: 'access violation',
+        module: 'BlackOps3.exe+0x10',
+        culprit: 'evil.dll+0x20',
+        script: null,
+        script_message: null,
+        panic: null,
+        fired: null,
+      },
+    ],
   }
   const { host, backend: fake } = await mountApp({ state: STATES.full, located: '/game', crashLog })
   await openAdvanced(host)
@@ -146,7 +172,15 @@ test('no crashes is a sentence; a failed read or no game folder leaves the row o
   await openAdvanced(host)
   await settle()
   expect(within(debugging(host)).getByRole('group', { name: en['diag.crashes'] }).textContent).toContain(en['crash.none'])
-  const failed = await mountApp({ state: STATES.full, located: '/game', overrides: { crash_log: () => { throw 'ACCESS_DENIED' } } })
+  const failed = await mountApp({
+    state: STATES.full,
+    located: '/game',
+    overrides: {
+      crash_log: () => {
+        throw 'ACCESS_DENIED'
+      },
+    },
+  })
   await openAdvanced(failed.host)
   await settle()
   expectAbsent(within(debugging(failed.host)).queryByRole('group', { name: en['diag.crashes'] }))
@@ -158,29 +192,49 @@ test('no crashes is a sentence; a failed read or no game folder leaves the row o
 })
 
 test('a folder change drops the shown log and crashes, and late answers for the old folder', async () => {
-  const report = (code: string) => ({ more: false, entries: [{ time_secs: null, version: null, code, exception: null, module: null, culprit: null, script: null, script_message: null, panic: null, fired: null }] })
+  const report = (code: string) => ({
+    more: false,
+    entries: [{ time_secs: null, version: null, code, exception: null, module: null, culprit: null, script: null, script_message: null, panic: null, fired: null }],
+  })
   const held: Record<string, (value: unknown) => void> = {}
   const fake = fakeBackend()
-  const hold = (cmd: string) => fake.on(cmd, ({ dir }: { dir: string }) => new Promise((r) => { held[`${cmd} ${dir}`] = r }))
+  const hold = (cmd: string) =>
+    fake.on(
+      cmd,
+      ({ dir }: { dir: string }) =>
+        new Promise((r) => {
+          held[`${cmd} ${dir}`] = r
+        }),
+    )
   let setDir: (dir: string) => void = () => {}
   function Host() {
-    const [dir, set] = useState('/a'); setDir = set
+    const [dir, set] = useState('/a')
+    setDir = set
     return <DebuggingPanel info={INFO} dir={dir} state={STATES.full} cfg={CFG} edit={() => {}} />
   }
   hold('crash_log')
-  const host = mount(<Host />); await settle()
-  await user.click(within(host).getByRole('button', { name: 'Show trace.log' })); await settle()
+  const host = mount(<Host />)
+  await settle()
+  await user.click(within(host).getByRole('button', { name: 'Show trace.log' }))
+  await settle()
   within(host).getByRole('group', { name: 'trace.log' })
   hold('read_log_tail')
   await user.click(within(host).getByRole('button', { name: 'Show crashes.log' }))
-  await act(async () => setDir('/b')); await settle()
+  await act(async () => setDir('/b'))
+  await settle()
   expectAbsent(host.querySelector('pre.diag-tail'))
-  await act(async () => { held['read_log_tail /a']!('old folder\n'); held['crash_log /a']!(report('AAAAAAAA')) }); await settle()
+  await act(async () => {
+    held['read_log_tail /a']!('old folder\n')
+    held['crash_log /a']!(report('AAAAAAAA'))
+  })
+  await settle()
   expectAbsent(host.querySelector('pre.diag-tail'))
   expectAbsent(within(host).queryByRole('group', { name: en['diag.crashes'] }))
-  await act(async () => held['crash_log /b']!(report('BBBBBBBB'))); await settle()
+  await act(async () => held['crash_log /b']!(report('BBBBBBBB')))
+  await settle()
   expect(within(host).getByRole('group', { name: en['diag.crashes'] }).textContent).toContain('Crash BBBBBBBB')
-  await act(async () => setDir('/c')); await settle()
+  await act(async () => setDir('/c'))
+  await settle()
   expectAbsent(within(host).queryByRole('group', { name: en['diag.crashes'] }))
 })
 
@@ -189,7 +243,11 @@ type Backend = Awaited<ReturnType<typeof mountApp>>['backend']
 
 async function withClipboard(opts: Opts, fn: (host: HTMLElement, written: string[], backend: Backend) => Promise<void>) {
   const written: string[] = []
-  setClipboardWriter({ writeText: async (v: string) => { written.push(v) } })
+  setClipboardWriter({
+    writeText: async (v: string) => {
+      written.push(v)
+    },
+  })
   try {
     const { host, backend } = await mountApp(opts)
     await openAdvanced(host)
@@ -213,21 +271,35 @@ test('Copy diagnostics copies the report, which has no folder path, and no dsoun
 
 test('Copy diagnostics includes the dsound log tail when it has content', async () => {
   const tail = '--- launch: pid 4, tick 9 ---\r\nLoadLibrary failed: 126.\r\n'
-  await withClipboard({ state: STATES.full, located: '/game', overrides: { read_log_tail: ({ target }: { target: string }) => (target === 'DsoundLog' ? tail : '') } }, async (host, written) => {
-    await user.click(within(debugging(host)).getByRole('button', { name: en['diag.copy'] }))
-    await settle()
-    expect(written[0]).toContain('dsound log (tail):\n--- launch: pid 4, tick 9 ---\nLoadLibrary failed: 126.\n')
-    within(debugging(host)).getByRole('button', { name: en['action.copied'] })
-  })
+  await withClipboard(
+    { state: STATES.full, located: '/game', overrides: { read_log_tail: ({ target }: { target: string }) => (target === 'DsoundLog' ? tail : '') } },
+    async (host, written) => {
+      await user.click(within(debugging(host)).getByRole('button', { name: en['diag.copy'] }))
+      await settle()
+      expect(written[0]).toContain('dsound log (tail):\n--- launch: pid 4, tick 9 ---\nLoadLibrary failed: 126.\n')
+      within(debugging(host)).getByRole('button', { name: en['action.copied'] })
+    },
+  )
 })
 
 test('Copy diagnostics still copies when the dsound log cannot be read, and reads none without a game folder', async () => {
-  await withClipboard({ state: STATES.full, located: '/game', overrides: { read_log_tail: () => { throw 'LOG_MISSING' } } }, async (host, written) => {
-    await user.click(within(debugging(host)).getByRole('button', { name: en['diag.copy'] }))
-    await settle()
-    expect(written).toHaveLength(1)
-    expect(written[0]).not.toContain('dsound log')
-  })
+  await withClipboard(
+    {
+      state: STATES.full,
+      located: '/game',
+      overrides: {
+        read_log_tail: () => {
+          throw 'LOG_MISSING'
+        },
+      },
+    },
+    async (host, written) => {
+      await user.click(within(debugging(host)).getByRole('button', { name: en['diag.copy'] }))
+      await settle()
+      expect(written).toHaveLength(1)
+      expect(written[0]).not.toContain('dsound log')
+    },
+  )
   await withClipboard({ state: STATES.noFolder, located: null }, async (host, written, fake) => {
     await user.click(within(debugging(host)).getByRole('button', { name: t('diag.copy') }))
     await settle()

@@ -4,10 +4,8 @@
 :root {
   color-scheme: light dark;
 
-  --font-ui: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Ubuntu, Cantarell,
-    "Noto Sans", sans-serif;
-  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono",
-    monospace;
+  --font-ui: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Ubuntu, Cantarell, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
   --fs-xs: 11.5px;
   --fs-sm: 13px;
   --fs-md: 14px;
@@ -58,7 +56,9 @@
   --switch-knob: #ffffff;
 }
 
-:root[data-mantine-color-scheme="light"] { color-scheme: light; }
+:root[data-mantine-color-scheme="light"] {
+  color-scheme: light;
+}
 
 :root[data-mantine-color-scheme="dark"] {
   color-scheme: dark;

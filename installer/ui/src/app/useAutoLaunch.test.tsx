@@ -12,7 +12,9 @@ import { latestReply } from '../testing/releases'
 const { renderHook, advance, mountApp, unmount, user } = useDom({ fakeTimers: true })
 
 const { lines, log } = logRecorder()
-beforeEach(() => { lines.length = 0 })
+beforeEach(() => {
+  lines.length = 0
+})
 
 test('counts down 5 s, then launches once', async () => {
   const launch = jest.fn()
@@ -56,7 +58,10 @@ test('cancel stops it and says so once', async () => {
 
 test('not allowed, or not enabled, never starts', async () => {
   const launch = jest.fn()
-  for (const opts of [{ enabled: true, allowed: false }, { enabled: false, allowed: true }]) {
+  for (const opts of [
+    { enabled: true, allowed: false },
+    { enabled: false, allowed: true },
+  ]) {
     const r = renderHook(() => useAutoLaunch({ ...opts, launch, log }))
     await advance(6000)
     expect(r.result.current.remaining).toBe(null)
@@ -71,9 +76,11 @@ test('losing permission mid-countdown stops it, and it does not start again in t
   let allowed = true
   const r = renderHook(() => useAutoLaunch({ enabled: true, allowed, launch, log }))
   await advance(2000)
-  allowed = false; r.rerender()
+  allowed = false
+  r.rerender()
   expect(r.result.current.remaining).toBe(null)
-  allowed = true; r.rerender()
+  allowed = true
+  r.rerender()
   await advance(10_000)
   expect(launch).not.toHaveBeenCalled()
   expect(r.result.current.remaining).toBe(null)
@@ -83,12 +90,20 @@ let fetchCount = 0
 const realFetch = globalThis.fetch
 beforeEach(() => {
   fetchCount = 0
-  globalThis.fetch = (async () => { fetchCount += 1; return latestReply('v9.9.9') }) as unknown as typeof fetch
+  globalThis.fetch = (async () => {
+    fetchCount += 1
+    return latestReply('v9.9.9')
+  }) as unknown as typeof fetch
 })
-afterEach(() => { globalThis.fetch = realFetch })
+afterEach(() => {
+  globalThis.fetch = realFetch
+})
 
 const homePanel = (host: HTMLElement) => within(host).getByRole('tabpanel', { name: t('tab.basic') })
-const countdown = (host: HTMLElement) => within(homePanel(host)).getAllByRole('status').find((el) => el.classList.contains('basic-autolaunch-text'))!
+const countdown = (host: HTMLElement) =>
+  within(homePanel(host))
+    .getAllByRole('status')
+    .find((el) => el.classList.contains('basic-autolaunch-text'))!
 const errorToasts = (host: HTMLElement) => within(host).queryAllByRole('alert')
 
 test('auto-launch needs autolaunchgame === true: null (never answered) shows no countdown', async () => {
@@ -100,7 +115,8 @@ test('auto-launch needs autolaunchgame === true: null (never answered) shows no 
 
 test('the countdown is a status line with a Cancel button, and Cancel stops the launch', async () => {
   const { host, backend: fake } = await mountApp({
-    state: STATES.full, prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
+    state: STATES.full,
+    prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
     overrides: { launch_game: () => null },
   })
   expect(countdown(host).textContent).toContain('Starting the game in 5 seconds')
@@ -113,7 +129,8 @@ test('the countdown is a status line with a Cancel button, and Cancel stops the 
 
 test('a full install with auto-launch on starts the game once after the countdown', async () => {
   const { backend: fake } = await mountApp({
-    state: STATES.full, prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
+    state: STATES.full,
+    prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
     overrides: { launch_game: () => null },
   })
   await advance(4999)
@@ -126,7 +143,9 @@ test('a full install with auto-launch on starts the game once after the countdow
 
 test('no countdown runs while the setup flow is open', async () => {
   const { backend: fake } = await mountApp({
-    setup: 'auto', state: STATES.full, prefs: { ...PREFS, checkupdatesonlaunch: null, autolaunchgame: true },
+    setup: 'auto',
+    state: STATES.full,
+    prefs: { ...PREFS, checkupdatesonlaunch: null, autolaunchgame: true },
     overrides: { launch_game: () => null },
   })
   expect(fake.callsOf('launch_game')).toHaveLength(0)
@@ -146,15 +165,22 @@ test('a folder that is not fully protected never counts down, and neither does u
 
 test('a last start that was not fully protected never counts down, asks or launches', async () => {
   const session = { session: { kind: 'no_log' as const }, beta_activity: [], launch_option_confirmed: false }
-  const starts = (['degraded', 'unfinished', 'unsupported_build', 'hooking_failed', 'integrity_failed'] as const)
-    .map((outcome) => ({ ...session, last_start: { outcome, secs: 1 } }))
+  const starts = (['degraded', 'unfinished', 'unsupported_build', 'hooking_failed', 'integrity_failed'] as const).map((outcome) => ({
+    ...session,
+    last_start: { outcome, secs: 1 },
+  }))
   const notActive = {
     session: { kind: 'checked' as const, counted: 1, off: 0, not_active_count: 1, not_active: [], online_refused: false, rows_missing: false },
-    beta_activity: [], log_modified_secs: 2, launch_option_confirmed: true, last_start: { outcome: 'active' as const, secs: 1 },
+    beta_activity: [],
+    log_modified_secs: 2,
+    launch_option_confirmed: true,
+    last_start: { outcome: 'active' as const, secs: 1 },
   }
   for (const lastSession of [...starts, notActive]) {
     const { host, backend: fake } = await mountApp({
-      state: STATES.full, lastSession, prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
+      state: STATES.full,
+      lastSession,
+      prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
       overrides: { launch_game: () => null },
     })
     expect(host.textContent).not.toContain('Starting the game')
@@ -166,9 +192,16 @@ test('a last start that was not fully protected never counts down, asks or launc
 })
 
 test('Linux auto-launch waits for the platform check, and a failed check never starts it', async () => {
-  for (const linux_launch_option of [() => new Promise(() => {}), () => { throw 'IO_OTHER' }]) {
+  for (const linux_launch_option of [
+    () => new Promise(() => {}),
+    () => {
+      throw 'IO_OTHER'
+    },
+  ]) {
     const { host, backend: fake } = await mountApp({
-      state: STATES.full, info: { ...INFO, os: 'linux' }, prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
+      state: STATES.full,
+      info: { ...INFO, os: 'linux' },
+      prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
       overrides: { linux_launch_option, launch_game: () => null },
     })
     expect(host.textContent).not.toContain('Starting the game')
@@ -197,10 +230,13 @@ test('Linux auto-launch unlocks only with a confirmed session', async () => {
 
 test('a copy started elevated to resume an install never counts down', async () => {
   const { host, backend: fake } = await mountApp({
-    state: STATES.full, prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true }, confirms: [true],
+    state: STATES.full,
+    prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
+    confirms: [true],
     overrides: {
       startup_args: () => ({ dir: '/game', resume: 'install', wait_pid: 9 }),
-      install: () => ({ exports_verified: 2 }), launch_game: () => null,
+      install: () => ({ exports_verified: 2 }),
+      launch_game: () => null,
     },
   })
   await advance(10_000)
@@ -212,8 +248,15 @@ test('a copy started elevated to resume an install never counts down', async () 
 test('an install started during the countdown ends it without launching', async () => {
   let finish: (r: unknown) => void = () => {}
   const { host, backend: fake } = await mountApp({
-    state: STATES.full, prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
-    overrides: { install: () => new Promise((resolve) => { finish = resolve }), launch_game: () => null },
+    state: STATES.full,
+    prefs: { ...PREFS, checkupdatesonlaunch: false, autolaunchgame: true },
+    overrides: {
+      install: () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+      launch_game: () => null,
+    },
   })
   expect(countdown(host).textContent).toContain('Starting the game')
   await advance(2000)
@@ -230,10 +273,23 @@ test('an install started during the countdown ends it without launching', async 
 })
 
 test('a missing, corrupt or unwritable preferences.conf blocks nothing', async () => {
-  for (const load of [() => { throw 'NOT_FOUND' }, () => { throw 'IO_OTHER:5' }]) {
+  for (const load of [
+    () => {
+      throw 'NOT_FOUND'
+    },
+    () => {
+      throw 'IO_OTHER:5'
+    },
+  ]) {
     const { host, backend: fake } = await mountApp({
-      state: STATES.full, info: { ...INFO, update_repo: 'o/n' },
-      overrides: { load_prefs: load, save_prefs: () => { throw 'ACCESS_DENIED' } },
+      state: STATES.full,
+      info: { ...INFO, update_repo: 'o/n' },
+      overrides: {
+        load_prefs: load,
+        save_prefs: () => {
+          throw 'ACCESS_DENIED'
+        },
+      },
     })
     await advance(6000)
     expect(within(host).getByRole('tab', { name: t('tab.basic') })).toBeTruthy()
@@ -246,7 +302,8 @@ test('a missing, corrupt or unwritable preferences.conf blocks nothing', async (
 
 test('check-on-launch on with a repository checks once at start-up', async () => {
   const { host } = await mountApp({
-    state: STATES.full, info: { ...INFO, version: '0.0.1', update_repo: 'o/n' },
+    state: STATES.full,
+    info: { ...INFO, version: '0.0.1', update_repo: 'o/n' },
     prefs: { ...PREFS, checkupdatesonlaunch: true },
   })
   await advance(100)

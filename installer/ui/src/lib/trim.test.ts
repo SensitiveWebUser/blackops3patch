@@ -51,11 +51,16 @@ test('inner whitespace is kept, all-whitespace is empty, non-strings pass throug
 
 test('trimmedForSave trims only the name and the password', () => {
   const cfg = {
-    playername: ' Bob\t', networkpassword: '\r\n hunter 2 \n', isfriendsonly: true,
+    playername: ' Bob\t',
+    networkpassword: '\r\n hunter 2 \n',
+    isfriendsonly: true,
     othertext: ' v1 ',
   }
   assert.deepEqual(trimmedForSave(cfg), {
-    playername: 'Bob', networkpassword: 'hunter 2', isfriendsonly: true, othertext: ' v1 ',
+    playername: 'Bob',
+    networkpassword: 'hunter 2',
+    isfriendsonly: true,
+    othertext: ' v1 ',
   })
   assert.equal(cfg.playername, ' Bob\t', 'the input is not mutated')
   assert.deepEqual(trimmedForSave({ playername: '  ', networkpassword: '\t' }), { playername: '', networkpassword: '' })

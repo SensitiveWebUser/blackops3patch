@@ -9,10 +9,23 @@ const A = ['en', 'de', 'pt', 'pt-BR', 'zh-Hant']
 const hasMaximize = typeof Intl.Locale?.prototype.maximize === 'function'
 
 const CASES: [string | null | undefined, string[], string][] = [
-  ['zh-Hant-TW', A, 'zh-Hant'], ['zh-TW', A, 'zh-Hant'] , ['zh-CN', A, 'en'],
-  ['pt-BR', A, 'pt-BR'], ['pt-PT', A, 'pt'], ['pt-br', A, 'pt-BR'] ,
-  ['', A, 'en'], [undefined, A, 'en'], [null, A, 'en'], ['C', A, 'en'], ['POSIX', A, 'en'], ['c.UTF-8', A, 'en'],
-  ['de_DE.UTF-8', A, 'de'], ['de_AT@euro', A, 'de'], ['en-US', ['en'], 'en'], ['x-klingon', A, 'en'], ['!!', A, 'en'],
+  ['zh-Hant-TW', A, 'zh-Hant'],
+  ['zh-TW', A, 'zh-Hant'],
+  ['zh-CN', A, 'en'],
+  ['pt-BR', A, 'pt-BR'],
+  ['pt-PT', A, 'pt'],
+  ['pt-br', A, 'pt-BR'],
+  ['', A, 'en'],
+  [undefined, A, 'en'],
+  [null, A, 'en'],
+  ['C', A, 'en'],
+  ['POSIX', A, 'en'],
+  ['c.UTF-8', A, 'en'],
+  ['de_DE.UTF-8', A, 'de'],
+  ['de_AT@euro', A, 'de'],
+  ['en-US', ['en'], 'en'],
+  ['x-klingon', A, 'en'],
+  ['!!', A, 'en'],
 ]
 
 for (const [req, avail, want] of CASES) {

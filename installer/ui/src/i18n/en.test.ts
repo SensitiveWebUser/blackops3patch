@@ -12,10 +12,9 @@ const text = (key: string): string => {
   return value
 }
 
-const strings = Object.entries(en).flatMap(([key, value]): [string, string][] =>
-  (typeof value === 'string' ? [[key, value]] : Object.values(value).map((form) => [key, form])))
+const strings = Object.entries(en).flatMap(([key, value]): [string, string][] => (typeof value === 'string' ? [[key, value]] : Object.values(value).map((form) => [key, form])))
 
-test('no string names another patch\'s files', () => {
+test("no string names another patch's files", () => {
   expect(strings.filter(([, text]) => /t7patch/i.test(text))).toEqual([])
 })
 

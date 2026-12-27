@@ -26,14 +26,37 @@ test('no UI source file uses a banned Mantine feature', async () => {
 
 test('each ban catches its pattern and spares look-alikes', () => {
   for (const bad of [
-    '<HoverCard blur={2}>', "{ blur: 4 }", 'style={{ backdropFilter: "x" }}', '.a { backdrop-filter: blur(2px) }',
-    '.a { filter: blur(2px) }', '.a { filter: grayscale(1) blur(var(--r)) }', "style={{ filter: 'blur(.5rem)' }}", 'el.style.filter = `blur(${r}px)`',
-    '.a { filter: blur(min(4px, 1vw)) }', '.a { filter: blur(clamp(1px, 2px, 3px)) }', '.a { filter: blur(+4px) }', "style={{ filter: 'blur(' + r + 'px)' }}", '.a { filter: BLUR(4px) }',
-    '<ColorSchemeScript />', "import '@mantine/core/styles.css'", "@import '@mantine/core/styles.layer.css';",
+    '<HoverCard blur={2}>',
+    '{ blur: 4 }',
+    'style={{ backdropFilter: "x" }}',
+    '.a { backdrop-filter: blur(2px) }',
+    '.a { filter: blur(2px) }',
+    '.a { filter: grayscale(1) blur(var(--r)) }',
+    "style={{ filter: 'blur(.5rem)' }}",
+    'el.style.filter = `blur(${r}px)`',
+    '.a { filter: blur(min(4px, 1vw)) }',
+    '.a { filter: blur(clamp(1px, 2px, 3px)) }',
+    '.a { filter: blur(+4px) }',
+    "style={{ filter: 'blur(' + r + 'px)' }}",
+    '.a { filter: BLUR(4px) }',
+    '<ColorSchemeScript />',
+    "import '@mantine/core/styles.css'",
+    "@import '@mantine/core/styles.layer.css';",
     "import { Button, CopyButton } from '@mantine/core'",
-  ]) expect({ bad, hits: banned(bad).length }).toEqual({ bad, hits: 1 })
+  ])
+    expect({ bad, hits: banned(bad).length }).toEqual({ bad, hits: 1 })
   for (const ok of [
-    '<input onBlur={f} />', 'export const blur = (el) => el', 'onBlur: () => {}', 'el.blur()', 'blur(el)', 'blur(ref.current)', 'blur(document.querySelector("input"))', '.a { filter: none }', "import '@mantine/core/styles/Button.layer.css'",
-    "import CopyButton from '../ui/CopyButton.jsx'", '/* no backdrop-filter or blur (slow) */',
-  ]) expect(banned(ok)).toEqual([])
+    '<input onBlur={f} />',
+    'export const blur = (el) => el',
+    'onBlur: () => {}',
+    'el.blur()',
+    'blur(el)',
+    'blur(ref.current)',
+    'blur(document.querySelector("input"))',
+    '.a { filter: none }',
+    "import '@mantine/core/styles/Button.layer.css'",
+    "import CopyButton from '../ui/CopyButton.jsx'",
+    '/* no backdrop-filter or blur (slow) */',
+  ])
+    expect(banned(ok)).toEqual([])
 })

@@ -26,28 +26,45 @@ function fakeDocument({ execResult = true, throwOnSelect = false } = {}) {
         value: '',
         style: {},
         attributes: {},
-        setAttribute(k, v) { this.attributes[k] = v },
-        select() { if (throwOnSelect) throw new Error('no selection'); doc.selected = el },
+        setAttribute(k, v) {
+          this.attributes[k] = v
+        },
+        select() {
+          if (throwOnSelect) throw new Error('no selection')
+          doc.selected = el
+        },
         setSelectionRange() {},
-        remove() { appended.splice(appended.indexOf(el), 1) },
+        remove() {
+          appended.splice(appended.indexOf(el), 1)
+        },
       }
       doc.lastElement = el
       return el
     },
-    body: { appendChild(el: FakeTextarea) { appended.push(el) } },
+    body: {
+      appendChild(el: FakeTextarea) {
+        appended.push(el)
+      },
+    },
     execCommand(command: string) {
       if (command !== 'copy' || !doc.selected || !appended.includes(doc.selected)) return false
       doc.copied = doc.selected.value
       return execResult
     },
-    get appended() { return appended },
+    get appended() {
+      return appended
+    },
   }
   return doc as typeof doc & Document
 }
 
 test('the async Clipboard API is used when it works', async () => {
   const written: string[] = []
-  const clipboard = { writeText: async (t: string) => { written.push(t) } }
+  const clipboard = {
+    writeText: async (t: string) => {
+      written.push(t)
+    },
+  }
   const doc = fakeDocument()
   assert.equal(await copyText('hunter2', { clipboard, doc }), true)
   assert.deepEqual(written, ['hunter2'])
@@ -55,7 +72,11 @@ test('the async Clipboard API is used when it works', async () => {
 })
 
 test('a rejected Clipboard API falls back to the textarea, not to failure', async () => {
-  const clipboard = { writeText: async () => { throw new Error('NotAllowedError') } }
+  const clipboard = {
+    writeText: async () => {
+      throw new Error('NotAllowedError')
+    },
+  }
   const doc = fakeDocument()
   assert.equal(await copyText('hunter2', { clipboard, doc }), true)
   assert.equal(doc.copied, 'hunter2')
@@ -93,7 +114,11 @@ test('no clipboard and no document reports failure instead of throwing', async (
 
 test('a non-string is coerced rather than pasted as [object Object]', async () => {
   const written: string[] = []
-  const clipboard = { writeText: async (t: string) => { written.push(t) } }
+  const clipboard = {
+    writeText: async (t: string) => {
+      written.push(t)
+    },
+  }
   await copyText(3.05, { clipboard, doc: null })
   await copyText(null, { clipboard, doc: null })
   assert.deepEqual(written, ['3.05', ''])

@@ -7,9 +7,7 @@ const wrap = (v: string) => `⟦${v}⟧`
 export function pseudoCatalogue(en: Record<string, string | Record<string, string>>): Catalogue {
   const out: Record<string, string | Record<string, string>> = {}
   for (const [key, value] of Object.entries(en)) {
-    out[key] = typeof value === 'object'
-      ? Object.fromEntries(Object.entries(value).map(([form, v]) => [form, wrap(v)]))
-      : wrap(value)
+    out[key] = typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([form, v]) => [form, wrap(v)])) : wrap(value)
   }
   return out as Catalogue
 }

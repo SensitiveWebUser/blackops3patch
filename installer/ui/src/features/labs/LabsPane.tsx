@@ -34,7 +34,11 @@ function LastSessionCell({ counts }: { counts: SessionCount[] | null }) {
       </Text>
     )
   }
-  return <Text span className="labs-last" {...QUIET}>{counts.map(({ verb, count }) => VERBS[verb](t, count)).join(', ')}</Text>
+  return (
+    <Text span className="labs-last" {...QUIET}>
+      {counts.map(({ verb, count }) => VERBS[verb](t, count)).join(', ')}
+    </Text>
+  )
 }
 
 const SEGMENT_CLASSES = { root: 'labs-seg', input: 'labs-seg-input', label: 'labs-seg-label' }
@@ -61,10 +65,14 @@ export default function LabsPane({ dir, lock = null, reloadKey, lastSession = nu
       protection: (
         <Stack gap={2} miw={0} data-beta={id}>
           <Group gap={6} wrap="nowrap" miw={0}>
-            <Text span className="labs-name" id={nameId} miw={0}>{t(`labs.name.${id}`)}</Text>
+            <Text span className="labs-name" id={nameId} miw={0}>
+              {t(`labs.name.${id}`)}
+            </Text>
             <InfoTip topic={t(`labs.name.${id}`)}>{t(`labs.tip.${id}`)}</InfoTip>
           </Group>
-          <Text span className="labs-id" ff="monospace" style={{ whiteSpace: 'nowrap' }} {...QUIET}>{id}</Text>
+          <Text span className="labs-id" ff="monospace" style={{ whiteSpace: 'nowrap' }} {...QUIET}>
+            {id}
+          </Text>
         </Stack>
       ),
       mode: row.locked ? (
@@ -84,8 +92,19 @@ export default function LabsPane({ dir, lock = null, reloadKey, lastSession = nu
     }
   })
   return (
-    <Panel title={t('labs.title')} actions={<Text span {...QUIET}>{t('labs.intro')}</Text>}>
-      {lock && <Alert className="pane-lock" color="warn" role="note" mx="md" my="sm" py="sm">{lock}</Alert>}
+    <Panel
+      title={t('labs.title')}
+      actions={
+        <Text span {...QUIET}>
+          {t('labs.intro')}
+        </Text>
+      }
+    >
+      {lock && (
+        <Alert className="pane-lock" color="warn" role="note" mx="md" my="sm" py="sm">
+          {lock}
+        </Alert>
+      )}
       {rows && (
         <PanelTable
           className="labs-table"

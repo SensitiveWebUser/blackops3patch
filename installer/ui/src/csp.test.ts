@@ -12,7 +12,11 @@ test('index.html has no inline <style>', async () => {
 
 test('the CSP is exactly the reviewed policy', async () => {
   const csp: string = (await security()).csp
-  const directives = csp.split(';').map((d) => d.trim()).filter(Boolean).map((d) => d.split(/\s+/))
+  const directives = csp
+    .split(';')
+    .map((d) => d.trim())
+    .filter(Boolean)
+    .map((d) => d.split(/\s+/))
   expect(Object.fromEntries(directives.map(([name, ...tokens]) => [name, tokens.sort()]))).toEqual({
     'default-src': ["'none'"],
     'script-src': ["'self'"],

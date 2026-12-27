@@ -30,29 +30,28 @@ test('every token defined in styles/tokens.css is used somewhere, apart from the
 const tokens = await readTokens()
 
 test('the dark override redefines every colour token the light theme defines', () => {
-  const colours = (block: Record<string, string>) => Object.entries(block).filter(([, v]) => /^#/.test(v)).map(([k]) => k)
+  const colours = (block: Record<string, string>) =>
+    Object.entries(block)
+      .filter(([, v]) => /^#/.test(v))
+      .map(([k]) => k)
   expect(colours(tokens.light).filter((n) => !(n in tokens.dark))).toEqual([])
 })
 
 for (const theme of ['light', 'dark'] as const) {
   test(`${theme}: hint and body text meet AA on every surface`, () => {
     const v = tokens[theme]
-    for (const bg of ['--bg', '--surface', '--surface-2'])
-      for (const fg of ['--text', '--text-2', '--text-3'])
-        expect(contrastRatio(v[fg], v[bg])).toBeGreaterThanOrEqual(4.5)
+    for (const bg of ['--bg', '--surface', '--surface-2']) for (const fg of ['--text', '--text-2', '--text-3']) expect(contrastRatio(v[fg], v[bg])).toBeGreaterThanOrEqual(4.5)
   })
   test(`${theme}: accent, status text and the focus ring`, () => {
     const v = tokens[theme]
     expect(contrastRatio(v['--accent-ink'], v['--accent'])).toBeGreaterThanOrEqual(4.5)
     expect(contrastRatio(v['--accent-ink'], v['--accent-hi'])).toBeGreaterThanOrEqual(4.5)
-    for (const s of ['ok', 'warn', 'danger', 'info'])
-      expect(contrastRatio(v[`--${s}-text`], v[`--${s}-soft`])).toBeGreaterThanOrEqual(4.5)
+    for (const s of ['ok', 'warn', 'danger', 'info']) expect(contrastRatio(v[`--${s}-text`], v[`--${s}-soft`])).toBeGreaterThanOrEqual(4.5)
     expect(contrastRatio(v['--focus'], v['--bg'])).toBeGreaterThanOrEqual(3)
   })
   test(`${theme}: the off switch track and its knob meet 3:1`, () => {
     const v = tokens[theme]
-    for (const bg of ['--bg', '--surface', '--surface-2'])
-      expect(contrastRatio(v['--switch-track'], v[bg])).toBeGreaterThanOrEqual(3)
+    for (const bg of ['--bg', '--surface', '--surface-2']) expect(contrastRatio(v['--switch-track'], v[bg])).toBeGreaterThanOrEqual(3)
     expect(contrastRatio(v['--switch-knob'], v['--switch-track'])).toBeGreaterThanOrEqual(3)
   })
 }

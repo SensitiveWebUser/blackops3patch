@@ -10,10 +10,10 @@ import { logOncePerFailure } from './logOnce'
 import type { Log } from './useActivityLog'
 
 export type Config = ipc.PatchConfig
-type Handlers = { log: Log, onSaved: (folder: string) => unknown }
-type Options = Handlers & { dir: string | null, reloadKey?: unknown, locked?: boolean, defaultPlayername?: string | undefined }
+type Handlers = { log: Log; onSaved: (folder: string) => unknown }
+type Options = Handlers & { dir: string | null; reloadKey?: unknown; locked?: boolean; defaultPlayername?: string | undefined }
 export type EditOptions = { now?: boolean }
-type SaveArgs = Pick<Handlers, 'log' | 'onSaved'> & { folder: string, write: Promise<unknown>, lastFailed: RefObject<string | null> }
+type SaveArgs = Pick<Handlers, 'log' | 'onSaved'> & { folder: string; write: Promise<unknown>; lastFailed: RefObject<string | null> }
 
 export const SAVE_WAIT_MS = 5000
 
@@ -30,17 +30,26 @@ async function saveNow({ folder, write, lastFailed, log, onSaved }: SaveArgs) {
 
 const hasSwitch = (patch: Partial<Config>) => Object.values(patch).some((v) => typeof v === 'boolean')
 
-const settled = (p: Promise<unknown>) => p.then(() => {}, () => {})
+const settled = (p: Promise<unknown>) =>
+  p.then(
+    () => {},
+    () => {},
+  )
 
 export function useSettings({ dir, reloadKey, locked = false, log, onSaved, defaultPlayername }: Options) {
   const [cfg, setCfg, mergeCfg] = useConfigState(DEFAULT_CONFIG as Config)
-  const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>, values: Config }>())
+  const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; values: Config }>())
   const cfgLoaded = useRef(false)
   const lastFailed = useRef<string | null>(null)
-  useEffect(() => { lastFailed.current = null }, [dir, reloadKey])
+  useEffect(() => {
+    lastFailed.current = null
+  }, [dir, reloadKey])
   const loadedFor = useRef<string | null>(null)
   const [shownFor, setShownFor] = useState<string | null>(null)
-  const holds = (folder: string | null) => { loadedFor.current = folder; setShownFor(folder) }
+  const holds = (folder: string | null) => {
+    loadedFor.current = folder
+    setShownFor(folder)
+  }
   const edits = useRef(0)
   const [failedFor, setFailedFor] = useState<string | null>(null)
   const [retries, setRetries] = useState(0)
@@ -48,15 +57,20 @@ export function useSettings({ dir, reloadKey, locked = false, log, onSaved, defa
   const lastWrite = useRef<Promise<void> | null>(null)
   const save = (folder: string, values: Config) => {
     const write = (lastWrite.current ?? Promise.resolve()).then(() => ipc.saveConfig(folder, trimmedForSave(values)))
-    const done = settled(write).then(() => { if (lastWrite.current === done) lastWrite.current = null })
+    const done = settled(write).then(() => {
+      if (lastWrite.current === done) lastWrite.current = null
+    })
     lastWrite.current = done
     return saveNow({ folder, write, lastFailed, log, onSaved })
   }
 
-  useEffect(() => () => {
-    for (const waiting of pending.current.values()) clearTimeout(waiting.timer)
-    pending.current.clear()
-  }, [])
+  useEffect(
+    () => () => {
+      for (const waiting of pending.current.values()) clearTimeout(waiting.timer)
+      pending.current.clear()
+    },
+    [],
+  )
 
   const drop = (folder: string) => {
     const waiting = pending.current.get(folder)
@@ -81,32 +95,39 @@ export function useSettings({ dir, reloadKey, locked = false, log, onSaved, defa
   useEffect(() => {
     if (!dir) return
     let stale = false
-    const load = (asOf: number): Promise<void> => ipc.loadConfig(dir).then(
-      (fromFile) => {
-        if (stale) return
-        if (edits.current !== asOf) return reread()
-        setCfg(fromFile); cfgLoaded.current = true; holds(dir)
-        setFailedFor(null)
-      },
-      (e) => {
-        if (stale) return
-        holds(null)
-        drop(dir)
-        setFailedFor(dir); failed(e)
-      },
-    )
+    const load = (asOf: number): Promise<void> =>
+      ipc.loadConfig(dir).then(
+        (fromFile) => {
+          if (stale) return
+          if (edits.current !== asOf) return reread()
+          setCfg(fromFile)
+          cfgLoaded.current = true
+          holds(dir)
+          setFailedFor(null)
+        },
+        (e) => {
+          if (stale) return
+          holds(null)
+          drop(dir)
+          setFailedFor(dir)
+          failed(e)
+        },
+      )
     const reread = async () => {
       const asOf = edits.current
       const overdue = setTimeout(() => {
         if (stale || loadedFor.current === dir) return
-        setFailedFor(dir); failed('SAVE_UNFINISHED')
+        setFailedFor(dir)
+        failed('SAVE_UNFINISHED')
       }, SAVE_WAIT_MS)
       await flushAll()
       clearTimeout(overdue)
       if (!stale) await load(asOf)
     }
     reread()
-    return () => { stale = true }
+    return () => {
+      stale = true
+    }
   }, [dir, reloadKey, retries, setCfg])
 
   useEffect(() => {
@@ -117,7 +138,9 @@ export function useSettings({ dir, reloadKey, locked = false, log, onSaved, defa
   const retryFailedSave = useEffectEvent(() => {
     if (dir && loadedFor.current === dir && lastFailed.current !== null) save(dir, cfg)
   })
-  useEffect(() => { if (!locked) retryFailedSave() }, [locked])
+  useEffect(() => {
+    if (!locked) retryFailedSave()
+  }, [locked])
 
   const edit = (patch: Partial<Config>, options?: EditOptions) => {
     if (dir && loadedFor.current !== dir) return
@@ -157,7 +180,14 @@ export function useSettings({ dir, reloadKey, locked = false, log, onSaved, defa
   const retryLoad = () => setRetries((n) => n + 1)
 
   return {
-    cfg, edit, trimField, flush: flushPending, flushAll, cancelPending, retryLoad,
-    loaded: dir !== null && shownFor === dir, loadFailed: dir !== null && failedFor === dir,
+    cfg,
+    edit,
+    trimField,
+    flush: flushPending,
+    flushAll,
+    cancelPending,
+    retryLoad,
+    loaded: dir !== null && shownFor === dir,
+    loadFailed: dir !== null && failedFor === dir,
   }
 }

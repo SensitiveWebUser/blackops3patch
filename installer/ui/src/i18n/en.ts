@@ -47,7 +47,7 @@ export default {
   'online.allowDedicated': 'Dedicated servers',
   'online.allowDedicatedInfo': 'Dedicated servers run the unmodified game. Their connection is not peer-authenticated; all other protections stay on.',
   'online.incomingVoice': 'Hear voice chat',
-  'online.incomingVoiceInfo': 'Lets you hear other players. The patch guards the game\'s voice handler. Applies the next time the game starts.',
+  'online.incomingVoiceInfo': "Lets you hear other players. The patch guards the game's voice handler. Applies the next time the game starts.",
 
   'advanced.installation': 'Installation',
   'install.gameFolder': 'Game folder',
@@ -55,7 +55,8 @@ export default {
   'folder.foundMany': { one: 'Found 1 install', other: 'Found {count} installs' },
   'folder.choose': 'Which one should be patched?',
   'install.filesTitle': 'Patch files',
-  'install.filesInfo': '{patch} and {proxy} in the game folder, and a blackops3patch folder beside them for the settings and logs. Repair writes both files again; Uninstall removes all three and puts back a dsound.dll that was moved aside.',
+  'install.filesInfo':
+    '{patch} and {proxy} in the game folder, and a blackops3patch folder beside them for the settings and logs. Repair writes both files again; Uninstall removes all three and puts back a dsound.dll that was moved aside.',
   'files.upToDate': 'Up to date',
   'files.installed': 'Installed',
   'files.outOfDate': 'Out of date',
@@ -79,7 +80,7 @@ export default {
   'settings.debugLogInfo': 'Writes {file} in the {folder} folder inside the game folder.',
   'settings.needFolder': 'Choose the game folder first.',
   'settings.notGameFolder': 'This folder has no BlackOps3.exe. Choose the game folder.',
-  'settings.loading': 'Reading this folder\'s settings…',
+  'settings.loading': "Reading this folder's settings…",
   'settings.unread': 'Your settings file could not be read. It is left as it is, and the settings are locked.',
   'settings.updating': 'Settings are locked while Steam updates the game.',
   'settings.uninstalling': 'Settings are locked while the uninstall runs.',
@@ -120,17 +121,27 @@ export default {
   'labs.tip.STEAM-019': 'Blocks host UI commands with an unexpected argument count.',
   'labs.tip.STEAM-027': 'Shows a Yes/No box in game before a mod loads a DLL; answers appear on the Advanced tab.',
   'labs.tip.NET-047': 'Blocks a server from changing protected settings (read-only, cheat or latched) or saved settings on your game. May refuse settings a normal server sends.',
-  'labs.tip.CFG-017': 'Stops the game loading DLLs from network shares or network drives. Read when the game starts, so restart it after changing this. Skipped when the game itself is on a network location. Refused DLLs are not counted.',
+  'labs.tip.CFG-017':
+    'Stops the game loading DLLs from network shares or network drives. Read when the game starts, so restart it after changing this. Skipped when the game itself is on a network location. Refused DLLs are not counted.',
   'labs.tip.STEAM-034': 'Blocks host UI commands that arrive faster than normal play sends them, weighted by their size. The limit is an estimate until tested.',
-  'labs.tip.NET-048': 'Watches for a player asking to disconnect another player instead of themselves. Split-screen guests are let through, since their own console removes them. Observe only until that is confirmed in play.',
-  'labs.tip.NET-050': 'Watches for a player who is not the party leader sending a lobby command only the leader should — disconnecting someone, or changing session settings. Enforce refuses only the disconnect, never that player\'s ready-up or vote; the other kinds are only counted. Observe only until that is confirmed in play.',
-  'labs.tip.NET-051': 'Watches for a player setting another player\'s connectivity info during host migration instead of their own. Low impact (a hint, not a change to your game); observe only while it is measured.',
-  'labs.tip.NET-052': 'Watches for a lobby content update about another player (their relayed content and their session and game mode) sent by a player who is not the host, which only the host should send. Low impact; observe only while it is measured.',
-  'labs.tip.NET-054': 'Watches for a player answering a party\'s join question for someone else. Split-screen guests are let through. Low impact; observe only while it is measured.',
-  'labs.tip.NET-055': 'Watches for a player answering a host-migration connection test for someone else. Split-screen guests are let through. Low impact; observe only while it is measured.',
-  'labs.tip.NET-056': 'Watches for a player starting host migration towards someone who is not in the lobby, which only wastes time. Low impact; observe only while it is measured.',
-  'labs.tip.STEAM-035': 'Records when a mod script opens a file: how, and whether it is in the game folder, one of the patch\'s own files or elsewhere. Never the path. It only records: Enforce blocks nothing.',
-  'labs.tip.STEAM-036': 'Stops a mod script from starting a program on your PC through Lua\'s io.popen. The script is told the start failed. Takes effect at the next game start if it was off.',
+  'labs.tip.NET-048':
+    'Watches for a player asking to disconnect another player instead of themselves. Split-screen guests are let through, since their own console removes them. Observe only until that is confirmed in play.',
+  'labs.tip.NET-050':
+    "Watches for a player who is not the party leader sending a lobby command only the leader should — disconnecting someone, or changing session settings. Enforce refuses only the disconnect, never that player's ready-up or vote; the other kinds are only counted. Observe only until that is confirmed in play.",
+  'labs.tip.NET-051':
+    "Watches for a player setting another player's connectivity info during host migration instead of their own. Low impact (a hint, not a change to your game); observe only while it is measured.",
+  'labs.tip.NET-052':
+    'Watches for a lobby content update about another player (their relayed content and their session and game mode) sent by a player who is not the host, which only the host should send. Low impact; observe only while it is measured.',
+  'labs.tip.NET-054':
+    "Watches for a player answering a party's join question for someone else. Split-screen guests are let through. Low impact; observe only while it is measured.",
+  'labs.tip.NET-055':
+    'Watches for a player answering a host-migration connection test for someone else. Split-screen guests are let through. Low impact; observe only while it is measured.',
+  'labs.tip.NET-056':
+    'Watches for a player starting host migration towards someone who is not in the lobby, which only wastes time. Low impact; observe only while it is measured.',
+  'labs.tip.STEAM-035':
+    "Records when a mod script opens a file: how, and whether it is in the game folder, one of the patch's own files or elsewhere. Never the path. It only records: Enforce blocks nothing.",
+  'labs.tip.STEAM-036':
+    "Stops a mod script from starting a program on your PC through Lua's io.popen. The script is told the start failed. Takes effect at the next game start if it was off.",
   'labs.tip.STEAM-037': 'Records when a map or mod file loads more data than the memory it asked for, which can crash the game or worse. It only records: Enforce blocks nothing.',
   'labs.tip.STEAM-040': 'Records when a map or mod file points outside the memory it loaded, which can crash the game or worse. It only records: Enforce blocks nothing.',
   'crash.title': 'BlackOps3Patch hit an unexpected error',
@@ -140,7 +151,7 @@ export default {
   'crash.copy': 'Copy details',
   'advanced.debugging': 'Debugging',
   'diag.copy': 'Copy diagnostics',
-  'diag.copyTip': 'Versions, game build, install state and the dsound log\'s last lines. No name, password, ID or folder path.',
+  'diag.copyTip': "Versions, game build, install state and the dsound log's last lines. No name, password, ID or folder path.",
   'diag.openFolder': 'Open game folder',
   'diag.show': 'Show {file}',
   'diag.open': 'Open {file}',
@@ -149,7 +160,8 @@ export default {
   'diag.lastSession': 'Last session',
   'diag.empty': 'The log is empty.',
   'diag.crashes': 'Crashes',
-  'diag.crashesInfo': 'From crashes.log in the blackops3patch folder inside the game folder. The likely culprit is the first module on the stack that is not the game, Windows or the patch: often a mod, an overlay or a driver.',
+  'diag.crashesInfo':
+    'From crashes.log in the blackops3patch folder inside the game folder. The likely culprit is the first module on the stack that is not the game, Windows or the patch: often a mod, an overlay or a driver.',
   'crash.none': 'No crashes recorded.',
   'crash.exception': 'Crash {code}',
   'crash.unknown': 'Crash',
@@ -199,7 +211,8 @@ export default {
   'build.supported': 'This game version is supported.',
 
   'install.exportsVerified': { one: 'Installed. {count} export verified.', other: 'Installed. {count} exports verified.' },
-  'install.displacedDsound': 'There was already a dsound.dll here that was not ours, so it was renamed to {backup} rather than overwritten. Uninstalling puts it back, unless the file is damaged.',
+  'install.displacedDsound':
+    'There was already a dsound.dll here that was not ours, so it was renamed to {backup} rather than overwritten. Uninstalling puts it back, unless the file is damaged.',
   'install.olderBackup': 'An earlier, different dsound.dll backup was kept in the blackops3patch folder as {backup}.',
   'install.noFolder': 'No game folder selected - browse for it first.',
   'install.failed': 'Install failed: {reason}',
@@ -207,15 +220,18 @@ export default {
   'install.confirmResumeBody': 'Install BlackOps3Patch into {folder}? Only continue if this is the game folder you chose.',
   'install.confirmResumeUnsaved': 'Settings typed before the restart were not kept: set your name and password on the Basic tab afterwards.',
   'install.confirmForeignTitle': 'Move another dsound.dll aside?',
-  'install.confirmForeignBody': 'The {file} in this folder is not ours. It will be moved into the blackops3patch folder as {backup} and put back when you uninstall, unless the file is damaged.',
+  'install.confirmForeignBody':
+    'The {file} in this folder is not ours. It will be moved into the blackops3patch folder as {backup} and put back when you uninstall, unless the file is damaged.',
 
   'uninstall.confirmTitle': 'Uninstall BlackOps3Patch?',
   'uninstall.confirmOk': 'Uninstall',
-  'uninstall.confirmBody': 'This removes dsound.dll, blackops3patch.dll, and the blackops3patch folder from {folder}. Your player name, password, and other saved settings live in blackops3patch.conf in that folder and will be deleted with it, along with the logs. This cannot be undone. Continue?',
+  'uninstall.confirmBody':
+    'This removes dsound.dll, blackops3patch.dll, and the blackops3patch folder from {folder}. Your player name, password, and other saved settings live in blackops3patch.conf in that folder and will be deleted with it, along with the logs. This cannot be undone. Continue?',
   'uninstall.succeeded': 'Removed BlackOps3Patch from {folder}.',
   'uninstall.restoredDsound': 'The dsound.dll that was moved aside at install was put back.',
   'uninstall.foreignDsoundLeft': 'Another dsound.dll is still in place, so it and the dsound.dll.before-blackops3patch backup in the blackops3patch folder were left untouched.',
-  'uninstall.damagedBackup': 'The dsound.dll that was moved aside at install is damaged (cut short) and would stop the game from starting, so it was not put back. It is in the blackops3patch folder as {backup}.',
+  'uninstall.damagedBackup':
+    'The dsound.dll that was moved aside at install is damaged (cut short) and would stop the game from starting, so it was not put back. It is in the blackops3patch folder as {backup}.',
   'uninstall.failed': 'Uninstall failed: {reason}',
   'uninstall.confirmResumeTitle': 'Uninstall with administrator rights?',
   'uninstall.confirmResumeBody': 'Remove BlackOps3Patch from {folder}? Only continue if this is the game folder you chose.',
@@ -258,7 +274,8 @@ export default {
   'protection.startDegradedTip': 'To see which ones, turn on the debug log on the Advanced tab and play once.',
   'protection.startUnfinishedTip': 'If the game is starting now, wait a moment. If this stays, look at the crash log on the Advanced tab.',
   'protection.startUnsupportedTip': 'Do not play online until there is a version of BlackOps3Patch for this game version.',
-  'protection.startFailedTip': 'Close the game, restart the PC and choose Repair. Check whether antivirus or another game tool blocks the patch. Until it starts, do not play online.',
+  'protection.startFailedTip':
+    'Close the game, restart the PC and choose Repair. Check whether antivirus or another game tool blocks the patch. Until it starts, do not play online.',
   'play.elevated': 'This window runs as administrator, so it does not start the game. Close it and play from the normal window.',
 
   'start.active': 'The patch was active at the last game start.',
@@ -266,7 +283,7 @@ export default {
   'start.unfinished': 'The last game start ended before the patch was ready.',
   'start.unsupportedBuild': 'The last game start was not protected: the patch does not support this game version.',
   'start.hookingFailed': 'The last game start was not protected: the patch could not start.',
-  'start.integrityFailed': 'The last game start was not protected: the patch could not get past the game\'s integrity checks.',
+  'start.integrityFailed': "The last game start was not protected: the patch could not get past the game's integrity checks.",
   'start.when': 'Last start: {when}',
 
   'session.allActive': { one: 'The 1 protection was active last session', other: 'All {count} protections were active last session' },
@@ -288,7 +305,7 @@ export default {
   'setup.back': 'Back',
   'setup.continue': 'Continue',
   'setup.done': 'Done',
-  'setup.findTitle': 'Can\'t find your game?',
+  'setup.findTitle': "Can't find your game?",
   'setup.findSteam': 'Steam keeps games in its library folders. To open this one, right-click Black Ops III in your Steam Library and choose Manage > Browse local files.',
   'setup.quit': 'Quit',
   'setup.checkUpdates': 'Check for updates when this tool opens',
@@ -298,9 +315,11 @@ export default {
   'setup.moveAside': 'Installing moves it aside; uninstalling puts it back.',
 
   'mods.autoInstall': 'Auto-install mods',
-  'mods.autoInstallInfo': 'When a lobby needs a Workshop mod you do not have, it is installed for you. A mod can run programs on your PC, so turn this on only if you trust the lobbies you join.',
+  'mods.autoInstallInfo':
+    'When a lobby needs a Workshop mod you do not have, it is installed for you. A mod can run programs on your PC, so turn this on only if you trust the lobbies you join.',
   'mods.title': 'Mod library answers',
-  'mods.info': 'When a mod asks to load a native library (a DLL), the game can ask you first. Your answers are kept here; forget one to be asked again. The game picks up a change within a second.',
+  'mods.info':
+    'When a mod asks to load a native library (a DLL), the game can ask you first. Your answers are kept here; forget one to be asked again. The game picks up a change within a second.',
   'mods.empty': 'No answers yet.',
   'mods.allowed': 'Allowed',
   'mods.denied': 'Denied',
@@ -323,8 +342,10 @@ export default {
   'error.GAME_IS_RUNNING': 'The game or another program is using the files. Close Black Ops III and anything else that has its folder open, then try again.',
   'error.NEEDS_ELEVATION': 'That folder needs administrator rights to write to - this is common when the game is installed under Program Files.',
   'error.ACCESS_DENIED': 'Access to that file or folder was denied: if it is in the game folder, close the game or start this tool as administrator.',
-  'error.EMBEDDED_PAYLOAD_MISSING': 'This copy of the tool was built without the patch files, so it cannot install. Nothing was written to the game folder. Use a release build of the tool.',
-  'error.EMBEDDED_PAYLOAD_INVALID': 'This copy of the tool has a damaged built-in blackops3patch.dll: it is missing {detail}. Nothing was written to the game folder. Download the tool again.',
+  'error.EMBEDDED_PAYLOAD_MISSING':
+    'This copy of the tool was built without the patch files, so it cannot install. Nothing was written to the game folder. Use a release build of the tool.',
+  'error.EMBEDDED_PAYLOAD_INVALID':
+    'This copy of the tool has a damaged built-in blackops3patch.dll: it is missing {detail}. Nothing was written to the game folder. Download the tool again.',
   'error.PAYLOAD_UNREADABLE': 'This copy of the tool could not read its built-in files. Download the tool again.',
   'error.NOT_FOUND': 'A file or folder it needed was not there.',
   'error.ALREADY_EXISTS': 'A file it needed to create already exists.',
@@ -336,8 +357,10 @@ export default {
   'error.GAME_VERSION_UNREADABLE': 'The game file could not be read. Steam may be updating it. Wait for it to finish, then try again.',
   'error.PREFS_DIR_UNAVAILABLE': "There is no folder to keep this tool's preferences in.",
   'error.NOT_A_GAME_DIR': 'That folder has no BlackOps3.exe, so nothing was changed. Choose the game folder.',
-  'error.LINKED_FILE': 'blackops3patch.dll, dsound.dll, the blackops3patch folder or a file in it is a link, so nothing was changed. Replace the link with a plain copy, or delete it.',
-  'error.LINKED_GAME_DIR': 'With administrator rights this tool does not write into a folder reached through a link or junction, so nothing was changed. Choose the folder where the game really is.',
+  'error.LINKED_FILE':
+    'blackops3patch.dll, dsound.dll, the blackops3patch folder or a file in it is a link, so nothing was changed. Replace the link with a plain copy, or delete it.',
+  'error.LINKED_GAME_DIR':
+    'With administrator rights this tool does not write into a folder reached through a link or junction, so nothing was changed. Choose the folder where the game really is.',
   'error.RELEASE_NOT_CONFIGURED': 'This build has no release page to open.',
   'error.BAD_TAG': 'GitHub sent a version name this tool will not open.',
   'error.OPEN_FAILED': 'It could not be opened.',
@@ -387,7 +410,8 @@ export default {
   'log.modHashCopied': 'Mod library hash copied.',
   'log.buildReportCopied': 'Game build details copied.',
 
-  'state.foreignDsound': 'Something else is using dsound.dll - DSOAL, dgVoodoo or similar. Installing moves it aside to dsound.dll.before-blackops3patch in the blackops3patch folder; an older copy there is kept under another name.',
+  'state.foreignDsound':
+    'Something else is using dsound.dll - DSOAL, dgVoodoo or similar. Installing moves it aside to dsound.dll.before-blackops3patch in the blackops3patch folder; an older copy there is kept under another name.',
   'log.stateFailed': "Couldn't check the game folder: {reason}",
   'action.copyFailed': 'Copy failed',
 } satisfies Catalogue

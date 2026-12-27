@@ -6,7 +6,7 @@ import { msg } from '../i18n'
 import type { Log } from './useActivityLog'
 
 /** `late` once the tool has been used: opening it may start the game, coming back to it may not. */
-type Options = { enabled: boolean, allowed: boolean, late?: boolean, seconds?: number, launch: () => void, log: Log }
+type Options = { enabled: boolean; allowed: boolean; late?: boolean; seconds?: number; launch: () => void; log: Log }
 
 export function useAutoLaunch({ enabled, allowed, late = false, seconds = 5, launch, log }: Options) {
   const [remaining, setRemaining] = useState<number | null>(null)
@@ -45,7 +45,9 @@ export function useAutoLaunch({ enabled, allowed, late = false, seconds = 5, lau
     timer.start()
     return timer.stop
   }, [go, late, seconds])
-  useEffect(() => { if (remaining === null) timer.stop() }, [remaining])
+  useEffect(() => {
+    if (remaining === null) timer.stop()
+  }, [remaining])
 
   const cancel = () => {
     if (over.current || left.current === null) return

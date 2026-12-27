@@ -4,14 +4,8 @@
 export type ClipboardWriter = { writeText(t: string): Promise<void> }
 
 /** Must run inside the user-gesture handler itself, not after an `await`. */
-export async function copyText(
-  text: unknown,
-  deps: { clipboard?: ClipboardWriter | null, doc?: Document | null } = {},
-): Promise<boolean> {
-  const {
-    clipboard = pluginWriter ?? globalThis.navigator?.clipboard,
-    doc = globalThis.document,
-  } = deps
+export async function copyText(text: unknown, deps: { clipboard?: ClipboardWriter | null; doc?: Document | null } = {}): Promise<boolean> {
+  const { clipboard = pluginWriter ?? globalThis.navigator?.clipboard, doc = globalThis.document } = deps
 
   const value = typeof text === 'string' ? text : String(text ?? '')
 
@@ -19,8 +13,7 @@ export async function copyText(
     try {
       await clipboard.writeText(value)
       return true
-    } catch {
-    }
+    } catch {}
   }
 
   return legacyCopy(value, doc)
