@@ -29,9 +29,10 @@ To check your work as you go, turn on the Git hooks once:
 git config core.hooksPath .githooks
 ```
 
-Each commit then runs the quick checks and the tests for the parts you changed. Each push runs the
-gate and every test, in the container when cargo or bun is missing, and stops if it cannot run them. They check the files on disk, not only what is staged. `--no-verify` skips them, and
-`git config hooks.checkOnPush false` turns the push check off. CI still runs everything.
+Each commit then runs the quick checks and the tests for the parts you staged. Each push does the same
+for the parts its commits change. A check whose tool is missing is skipped with a line saying so;
+`git config hooks.strict true` makes that a failure. The hooks check the files on disk. `--no-verify`
+skips them, and `git config hooks.checkOnPush false` turns the push check off. CI still runs everything.
 
 ## Before you open a pull request
 

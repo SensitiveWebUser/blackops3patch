@@ -2,51 +2,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 The BlackOps3Patch Authors
 
-root=$(git rev-parse --show-toplevel) || exit 1
-cd "$root" || exit 1
-
-say() { printf 'pre-push: %s\n' "$*" >&2; }
-
-have() { command -v "$1" >/dev/null 2>&1; }
-
+here=$(dirname "$0")
+zero=0000000000000000000000000000000000000000
 refs=$(cat)
 
-sends=0
-while read -r _ local_sha _; do
-    case "$local_sha" in
-        *[!0]*) sends=1 ;;
-    esac
-done <<EOF_REFS
+changed() {
+    while read -r _ local_sha _ remote_sha; do
+        [ -n "$local_sha" ] && [ "$local_sha" != "$zero" ] || continue
+        if [ "$remote_sha" = "$zero" ] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+            remote_sha=$(git merge-base "$local_sha" refs/remotes/origin/main 2>/dev/null) || continue
+        fi
+        git diff --name-only --diff-filter=ACMRD "$remote_sha" "$local_sha"
+    done <<EOF_REFS
 $refs
 EOF_REFS
-
-run() {
-    log=$(mktemp) || exit 1
-    start=$(date +%s)
-    say "running $* (this can take a few minutes)"
-    if "$@" >"$log" 2>&1 </dev/null; then
-        say "ok      $* ($(($(date +%s) - start))s)"
-        rm -f "$log"
-    else
-        cat "$log" >&2
-        rm -f "$log"
-        say "stopped the push: $* failed"
-        say "fix it, or skip the hook with: git push --no-verify"
-        exit 1
-    fi
 }
 
-if [ "$sends" = 1 ] && [ "$(git config --type=bool --get hooks.checkOnPush)" != false ]; then
-    if have cargo && have bun; then
-        run cargo xtask check
-        run cargo xtask test
-    elif have docker || have podman; then
-        run ./build --check --test
-    else
-        say "stopped the push: the checks need cargo and bun, or docker or podman"
-        say "install them, or skip the hook with: git push --no-verify"
-        exit 1
-    fi
+if [ "$(git config --type=bool --get hooks.checkOnPush)" != false ]; then
+    changed | sort -u | "$here/run-checks" pre-push || exit 1
 fi
 
 local_dir=$(git config --get hooks.local) || exit 0

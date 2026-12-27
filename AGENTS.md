@@ -37,7 +37,8 @@ bun run build
 ```
 
 Turn on the Git hooks once: `git config core.hooksPath .githooks`. A commit then runs
-`cargo xtask check --fast` and the lints and tests for the parts it changes, and a push runs the gate and every test.
+`cargo xtask check --fast` and the lints and tests for the parts it changes. A push does the same for
+the parts its commits change.
 The hooks are a quick warning. Run the gate and the tests yourself before a pull request.
 
 The gate checks formatting, lints, the source and comment rules, dependencies, manifests and generated
