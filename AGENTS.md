@@ -88,8 +88,12 @@ and shell follow the same rule. Tool directives and action version pins stay.
 - Commit on a branch. Never commit to `main`.
 - Pull requests are squash-merged, one commit each.
 - Release notes are built from pull request titles. Write the title for players: what changed for them,
-  in a few plain words. Put one or two sentences of detail in the description.
-- Labels: `major` for a major update, none for a smaller one, `skip-notes` for website, CI, tests and
-  version bumps.
+  in a few plain words. Never leave a branch name or a default title.
+- Every pull request has a description: one or two sentences on what changed, then anything a reviewer
+  must know, such as what was not tested. Follow the template.
+- Keep both true. When later commits change what the pull request does, update the title and the
+  description before it is merged.
+- Labels: `major` for a major update, none for a smaller one, `skip-notes` for website, CI, tests,
+  documents and version bumps.
 - Report a new vulnerability privately first ([SECURITY.md](SECURITY.md)). In code, commits and pull
   requests, name the kind of input, never how to build it.

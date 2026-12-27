@@ -103,7 +103,7 @@ words. Put one or two sentences of detail in the description.
 |---|---|
 | `major` | Under **Major updates** |
 | none | Under **Smaller updates** |
-| `skip-notes` | Left out: website, CI, tests, version bumps |
+| `skip-notes` | Left out: website, CI, tests, documents, version bumps |
 
 The rest of the notes comes from `docs/templates/RELEASE-NOTES.md`.
 
