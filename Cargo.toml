@@ -50,7 +50,7 @@ netauth-engine = { package = "blackops3patch-netauth-engine", path = "crates/net
 windows-sys = { version = "0.61.2", default-features = false }
 minhook     = "=0.9.0"
 zeroize     = "1"
-siphasher   = { version = "=1.0.4", default-features = false }
+siphasher   = { version = "=1.0.5", default-features = false }
 curve25519-dalek = { version = "=5.1.0", default-features = false }
 sha2        = { version = "0.11", default-features = false }
 blake2      = { version = "0.11", default-features = false }
