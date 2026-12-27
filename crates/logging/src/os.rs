@@ -31,7 +31,7 @@ pub fn delete_pending(file: &std::fs::File) -> bool {
             size_of::<FILE_STANDARD_INFO>() as u32,
         )
     };
-    ok != 0 && info.DeletePending
+    ok != 0 && info.DeletePending != 0
 }
 
 #[derive(Clone, Copy, Default, Debug)]
