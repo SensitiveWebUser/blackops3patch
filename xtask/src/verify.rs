@@ -211,6 +211,45 @@ pub fn verify_installer_exe(image: &[u8]) -> Vec<String> {
     problems
 }
 
+/// `strip` keeps `.debug_gdb_scripts`, which is data the program loads.
+const DEBUG_SECTIONS: [&[u8]; 2] = [b".debug_info", b".debug_line"];
+
+/// The section names of a 64-bit little-endian ELF file.
+fn elf_sections(image: &[u8]) -> Option<Vec<&[u8]>> {
+    let int = |at: usize, len: usize| -> Option<usize> {
+        let bytes = image.get(at..at.checked_add(len)?)?;
+        let n = bytes
+            .iter()
+            .rev()
+            .fold(0u64, |n, b| (n << 8) | u64::from(*b));
+        usize::try_from(n).ok()
+    };
+    if !image.starts_with(b"\x7fELF\x02\x01") {
+        return None;
+    }
+    let (table, size) = (int(0x28, 8)?, int(0x3A, 2)?);
+    let (count, names) = (int(0x3C, 2)?, int(0x3E, 2)?);
+    let header = |i: usize| table.checked_add(i.checked_mul(size)?);
+    let strings = int(header(names)?.checked_add(0x18)?, 8)?;
+    (0..count)
+        .map(|i| {
+            let name = image.get(strings.checked_add(int(header(i)?, 4)?)?..)?;
+            name.split(|b| *b == 0).next()
+        })
+        .collect()
+}
+
+/// The file players download: a program for Linux, without its debug information.
+pub fn verify_linux_installer(image: &[u8]) -> Vec<String> {
+    match elf_sections(image) {
+        None => vec!["is not a Linux program".to_owned()],
+        Some(names) if names.iter().any(|n| DEBUG_SECTIONS.contains(n)) => {
+            vec!["still has its debug information".to_owned()]
+        }
+        Some(_) => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,5 +628,55 @@ mod tests {
     fn artifact_file_names_come_from_contracts() {
         assert_eq!(Artifact::Patch.file_name(), "blackops3patch.dll");
         assert_eq!(Artifact::Proxy.file_name(), "dsound.dll");
+    }
+
+    fn elf(names: &[&str]) -> Vec<u8> {
+        let mut strings = vec![0u8];
+        let mut offsets = Vec::new();
+        for n in names {
+            offsets.push(u32::try_from(strings.len()).unwrap());
+            strings.extend_from_slice(n.as_bytes());
+            strings.push(0);
+        }
+        let table = 0x40 + strings.len();
+        let mut image = b"\x7fELF\x02\x01".to_vec();
+        image.resize(0x40, 0);
+        image[0x28..0x30].copy_from_slice(&(table as u64).to_le_bytes());
+        image[0x3A..0x3C].copy_from_slice(&0x40u16.to_le_bytes());
+        let count = u16::try_from(names.len()).unwrap();
+        image[0x3C..0x3E].copy_from_slice(&count.to_le_bytes());
+        image.extend_from_slice(&strings);
+        for o in offsets {
+            let mut header = [0u8; 0x40];
+            header[..4].copy_from_slice(&o.to_le_bytes());
+            header[0x18..0x20].copy_from_slice(&0x40u64.to_le_bytes());
+            image.extend_from_slice(&header);
+        }
+        image
+    }
+
+    #[test]
+    fn a_linux_installer_is_an_elf_without_debug_information() {
+        assert!(verify_linux_installer(&elf(&[".text", ".data"])).is_empty());
+        let mut mentions = elf(&[".text"]);
+        mentions.extend_from_slice(b"\0.debug_info\0");
+        assert!(verify_linux_installer(&mentions).is_empty());
+        assert!(verify_linux_installer(&elf(&[".text", ".debug_gdb_scripts"])).is_empty());
+        let kept = verify_linux_installer(&elf(&[".text", ".debug_line"]));
+        assert_eq!(kept, ["still has its debug information"]);
+        for bad in [&b"MZ"[..], b"\x7fELF\x02\x01", b""] {
+            assert_eq!(verify_linux_installer(bad), ["is not a Linux program"]);
+        }
+    }
+
+    /// This test's own program is a real one, built with debug information.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_real_program_with_debug_information_is_refused() {
+        let own = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        assert_eq!(
+            verify_linux_installer(&own),
+            ["still has its debug information"]
+        );
     }
 }

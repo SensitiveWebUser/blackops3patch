@@ -17,6 +17,12 @@ release workflow run the same script.
 ./build --help          # every option
 ```
 
+For a test in the game, `./build --dll` is enough: it skips both installers, which take the longest.
+
+Compiled packages are kept between builds in a Docker volume of this checkout's own. A new Rust version or a
+change in `docker/` starts a new one and removes the old volume and image. `--clean` removes the volume too:
+run it before you delete or move a checkout.
+
 Options combine, and checks and tests run first. The Windows files are built with MSVC's CRT and SDK by
 clang on Linux; `docker/msvc.env` pins the versions. The container is `linux/amd64`; other machines run
 it emulated.

@@ -98,7 +98,7 @@ fn no_selector_means_all() {
     assert_eq!(value(&bare, "installer"), Some("1"));
     assert_eq!(value(&bare, "check"), Some("0"));
     assert_eq!(value(&bare, "test"), Some("0"));
-    assert_eq!(steps(&bare), ["cargo xtask build", "cargo xtask dist"]);
+    assert_eq!(steps(&bare), ["cargo xtask dist"], "dist builds the DLLs");
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn preflight_asks_for_exactly_the_tools_the_selected_steps_use() {
         needs(&["--installer"]),
         with(
             &["cargo"],
-            &[&msvc[..], &["bun", "llvm-rc", "pkg-config"]].concat()
+            &[&msvc[..], &["bun", "llvm-rc", "pkg-config", "strip"]].concat()
         )
     );
     assert_eq!(needs(&["--shell"]), ["cargo"]);
@@ -298,8 +298,13 @@ fn preflight_asks_for_exactly_the_tools_the_selected_steps_use() {
 
 #[test]
 fn ci_and_local_runs_plan_the_same_build() {
+    let but_the_cache = |mut p: Vec<String>| {
+        p.retain(|l| !l.starts_with("target="));
+        p
+    };
     for ci in [Some("1"), Some("true"), Some("false"), Some("")] {
-        assert_eq!(plan_with(&[], ci), plan(&[]), "CI={ci:?}");
+        let got = but_the_cache(plan_with(&[], ci));
+        assert_eq!(got, but_the_cache(plan(&[])), "CI={ci:?}");
     }
 }
 
@@ -481,16 +486,10 @@ fn devdump_refuses_the_installer() {
 
 #[test]
 fn zip_packs_the_release_dlls_only() {
-    assert_eq!(
-        steps(&plan(&["--zip"])),
-        ["cargo xtask build", "cargo xtask dist --zip"]
-    );
+    assert_eq!(steps(&plan(&["--zip"])), ["cargo xtask dist --zip"]);
     let dll = plan(&["--dll", "--zip"]);
     assert_eq!(value(&dll, "installer"), Some("0"));
-    assert_eq!(
-        steps(&dll),
-        ["cargo xtask build", "cargo xtask dist --no-installer --zip"]
-    );
+    assert_eq!(steps(&dll), ["cargo xtask dist --no-installer --zip"]);
     assert_eq!(value(&plan(&["--check", "--zip"]), "dll"), Some("1"));
     assert_eq!(value(&plan(&["--dll"]), "zip"), Some("0"));
     for args in [
@@ -594,12 +593,13 @@ fn the_plan_names_the_update_repo_only_when_set() {
     );
 }
 
-fn container_calls(repo: Option<&str>) -> Vec<String> {
+fn container_calls(repo: Option<&str>, args: &[&str], ci: bool) -> Vec<String> {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = std::env::temp_dir().join(format!(
-        "blackops3patch-container-{}-{}",
+        "blackops3patch-container-{}-{}-{}-{ci}",
         std::process::id(),
-        repo.is_some()
+        repo.is_some(),
+        args.concat()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     let bin = dir.join("bin");
@@ -613,14 +613,18 @@ fn container_calls(repo: Option<&str>) -> Vec<String> {
         .expect("cp runs");
     assert!(copied.success());
     let docker = bin.join("docker");
-    let stub = "#!/bin/sh\necho \"$*\" >> \"$0.log\"\n[ \"$1\" != image ]\n";
+    let stub = "#!/bin/sh\necho \"$*\" >> \"$0.log\"\n[ \"$1 $2\" = \"volume ls\" ] && echo old-volume\n\
+        [ \"$1\" != image ] && [ \"$1 $2\" != \"volume inspect\" ]\n";
     std::fs::write(&docker, stub).expect("stub");
     std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
     let path = std::env::var("PATH").expect("PATH");
-    let mut c = clean_cmd_of(&dir.join("build"), &["--installer"]);
+    let mut c = clean_cmd_of(&dir.join("build"), args);
     c.env("PATH", format!("{}:{path}", bin.display()))
         .env("BLACKOPS3PATCH_BUILD_ID", "0123456789ab");
+    if ci {
+        c.env("CI", "true");
+    }
     if let Some(repo) = repo {
         c.env("BLACKOPS3PATCH_UPDATE_REPO", repo);
     }
@@ -630,7 +634,7 @@ fn container_calls(repo: Option<&str>) -> Vec<String> {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let log = std::fs::read_to_string(bin.join("docker.log")).expect("the calls");
+    let log = std::fs::read_to_string(bin.join("docker.log")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);
     log.lines().map(str::to_owned).collect()
 }
@@ -638,7 +642,7 @@ fn container_calls(repo: Option<&str>) -> Vec<String> {
 #[test]
 fn the_container_gets_the_platform_build_id_and_update_repo() {
     for repo in [None, Some("owner/name")] {
-        let calls = container_calls(repo);
+        let calls = container_calls(repo, &["--installer"], false);
         for start in ["build ", "run "] {
             let call = calls.iter().find(|c| c.starts_with(start)).expect(start);
             assert!(call.contains(" --platform linux/amd64 "), "{call}");
@@ -652,4 +656,89 @@ fn the_container_gets_the_platform_build_id_and_update_repo() {
             "{run}"
         );
     }
+}
+
+#[test]
+fn a_local_build_keeps_its_cache_in_a_volume_of_its_own() {
+    let calls = container_calls(None, &["--dll"], false);
+    let at = |start: &str| {
+        let i = calls.iter().position(|c| c.starts_with(start));
+        i.unwrap_or_else(|| panic!("no `{start}` in {calls:#?}"))
+    };
+    let create = at("volume create --label blackops3patch.checkout=");
+    let name = calls[create].rsplit(' ').next().expect("a name");
+    assert!(name.starts_with("blackops3patch-"), "{name}");
+    assert!(at("volume rm old-volume") < create, "outdated caches go");
+    let own = at("run --rm --platform linux/amd64 --user 0:0 ");
+    assert!(create < own && calls[own].contains(" chown "));
+    let run = calls.last().expect("the run");
+    assert!(run.ends_with(" ./build --dll"));
+    let build = &calls[at("build ")];
+    assert!(
+        build.contains(" --label blackops3patch.checkout="),
+        "{build}"
+    );
+    let old = &calls[at("image ls ")];
+    assert!(
+        old.contains(" --filter label=blackops3patch.checkout="),
+        "{old}"
+    );
+    let mount = format!(" -v {name}:/work/target/container/target ");
+    assert!(run.contains(&mount), "{run}");
+}
+
+#[test]
+fn ci_keeps_its_cache_in_the_checkout() {
+    assert_eq!(value(&plan(&[]), "target"), Some("volume"));
+    assert_eq!(
+        value(&plan_with(&[], Some("true")), "target"),
+        Some("folder")
+    );
+    let calls = container_calls(None, &["--dll"], true);
+    assert!(!calls.iter().any(|c| c.starts_with("volume")), "{calls:#?}");
+}
+
+#[test]
+fn clean_removes_the_build_volumes() {
+    let calls = container_calls(None, &["--clean"], false);
+    assert!(
+        calls.contains(&"volume rm old-volume".to_owned()),
+        "{calls:#?}"
+    );
+}
+
+#[test]
+fn dlls_that_are_not_the_embedded_ones_never_stay_in_out() {
+    let text = repo_file("build");
+    let start = text.find("check_dlls() {").expect("the check");
+    let body = &text[start..];
+    let body = &body[..body.find("\n}\n").expect("its end") + 3];
+    let dir = std::env::temp_dir().join(format!("blackops3patch-dlls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let assets = dir.join("installer/core/assets");
+    let out = dir.join("out");
+    for d in [&assets, &out.join("symbols")] {
+        std::fs::create_dir_all(d).expect("scratch dir");
+    }
+    let run = || {
+        let head = format!(
+            "die() {{ exit 1; }}; root='{0}'; dll_out='{0}/out'\n",
+            dir.display()
+        );
+        let call = format!("{head}{body}check_dlls");
+        let status = Command::new("bash").args(["-euc", &call]).status();
+        status.expect("bash runs").success()
+    };
+    for d in [&assets, &out] {
+        std::fs::write(d.join("blackops3patch.dll"), "one").expect("written");
+        std::fs::write(d.join("dsound.dll"), "two").expect("written");
+    }
+    assert!(run());
+    assert!(out.join("blackops3patch.dll").exists());
+    std::fs::write(out.join("dsound.dll"), "other").expect("written");
+    assert!(!run());
+    for gone in ["blackops3patch.dll", "dsound.dll", "symbols"] {
+        assert!(!out.join(gone).exists(), "{gone}");
+    }
+    std::fs::remove_dir_all(&dir).expect("removed");
 }
