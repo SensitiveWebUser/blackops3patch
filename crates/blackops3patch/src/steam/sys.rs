@@ -144,7 +144,7 @@ impl friends::FriendsApi for LiveFriends {
         match self.slot::<FriendCountFn>(game_data::steam::FRIENDS_GET_COUNT) {
             // SAFETY: Steam's GetFriendCount on its own interface.
             Some(f) => unsafe { f(self.iface, friends::FRIEND_FLAG_IMMEDIATE) },
-            None => 0,
+            None => -1,
         }
     }
 
