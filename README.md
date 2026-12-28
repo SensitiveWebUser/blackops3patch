@@ -99,8 +99,7 @@ your settings.
 - **Auto-install mods**: installs a Workshop mod when a lobby needs it.
 
 Changes save at once, and most reach a running game within a second. **Hear voice chat** needs a game
-restart. The **Labs** tab holds new checks that are still being tested; leave it alone unless you
-want to help test.
+restart. The **Labs** tab holds new checks that are not finished yet and may cause problems.
 
 ## Uninstalling
 
