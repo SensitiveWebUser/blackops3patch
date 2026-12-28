@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-const LEAD: &str = "start v1: ";
-pub const MAX_BYTES: usize = 64;
+pub const TAG: &str = "START";
+/// Columns a tag fills in the log.
+pub const TAG_WIDTH: usize = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
@@ -42,13 +43,20 @@ impl Start {
         )
     }
 
-    pub fn render(self) -> String {
-        format!("{LEAD}{}\r\n", self.code())
+    /// What the log says after [`TAG`].
+    pub const fn text(self) -> &'static str {
+        match self {
+            Start::Unfinished => "starting",
+            Start::Active => "protected",
+            Start::Degraded => "running, but some protections are not active",
+            Start::UnsupportedBuild => "NOT PROTECTED: this game version is not supported",
+            Start::HookingFailed => "NOT PROTECTED: the patch could not hook into the game",
+            Start::IntegrityFailed => "NOT PROTECTED: the game's own checks could not be handled",
+        }
     }
 
-    pub fn parse(file: &[u8]) -> Option<Start> {
-        let code = file.trim_ascii_end().strip_prefix(LEAD.as_bytes())?;
-        Start::ALL.into_iter().find(|s| s.code().as_bytes() == code)
+    pub fn parse(text: &str) -> Option<Start> {
+        Start::ALL.into_iter().find(|s| s.text() == text)
     }
 }
 
@@ -57,26 +65,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_outcome_reads_back_and_fits() {
+    fn every_outcome_reads_back() {
         for s in Start::ALL {
-            let line = s.render();
-            assert!(line.len() < MAX_BYTES, "{line}");
-            assert_eq!(Start::parse(line.as_bytes()), Some(s));
+            assert_eq!(Start::parse(s.text()), Some(s));
+            assert_eq!(s.text().starts_with("NOT PROTECTED"), s.failed());
         }
-        assert_eq!(Start::Active.render(), "start v1: active\r\n");
     }
 
     #[test]
-    fn anything_else_is_no_record() {
-        for bad in [
-            &b""[..],
-            b"start v1: ",
-            b"start v2: active",
-            b"start v1: fine",
-            b"start v1: active extra",
-            b"active",
-            b"\xff\xfe",
-        ] {
+    fn anything_else_is_no_outcome() {
+        for bad in ["", "protected ", "Protected", "start v1: active"] {
             assert_eq!(Start::parse(bad), None, "{bad:?}");
         }
     }

@@ -52,9 +52,22 @@ on. The switchable ones share a framework in `protections/`:
 - Settings can change a mode and nothing else. There are no configurable limits and no remote control.
 - A bad setting never turns a running protection off.
 
-The first block is logged at once, then at most one line every 5 seconds per protection. The startup
+The first block is logged at once, then at most one line every 5 seconds per protection. NET-057 names each refused player instead, at most once a
+second. The startup
 checklist (`lifecycle/checklist.rs`) names every protection as active, off or not active; the installer
-reads it to show whether the last start was protected.
+reads it to show whether the last start was protected. With the debug log off, only the rows that are not
+active and the result are written.
+
+## Log
+
+`crates/logging` writes one file and keeps it open while the debug log is on, with one write per line and no
+forced flush. With it off, the file is open only while the game starts and for a later `NOTE`. There are two kinds of line:
+
+- **Events** (`logging::event`, `detail_event`) are for players: a word from `journal.rs`, then plain text. The
+  last few are also kept in memory for a crash entry, whatever the setting.
+- **Details** (`logging::info!` and the rest) are for developers: level, thread, module, message.
+
+`journal.rs` follows the lobby and the menus once a second, on the settings watcher.
 
 [ADDING-A-PROTECTION.md](ADDING-A-PROTECTION.md) has the steps, and [PEER-AUTH.md](PEER-AUTH.md) covers
 peer authentication.
@@ -67,19 +80,20 @@ The exception hook handles faults in this order:
 | --- | --- |
 | Access violation at a known crash site | Continue at a safe point, and count it |
 | C++ or .NET exception | Leave it to its own handler |
-| Any other access violation, or an exception that cannot continue | Write an entry to `crashes.log`, and freeze the game if it is fatal |
+| Any other access violation, or an exception that cannot continue | Write an entry to `crash.log`, and freeze the game if it is fatal |
 | Anything else | Leave it alone |
 
-The crash path takes none of the patch's locks and opens no files: `crashes.log` is opened at install. The
-exception is written before the details are gathered. An entry holds the exception, module name, offset, a
-likely culprit and the protections that fired.
+The crash path takes none of the patch's locks and does not use the process heap. The folder of `crash.log` is
+opened at install, and the first entry creates the file with one kernel call. The exception is written before
+the details are gathered. An entry holds the exception, module name, offset, a likely culprit, the protections
+that fired and the last events.
 
 ## Threads and locks
 
 | Thread | Does |
 | --- | --- |
 | Activation | Installs everything, once |
-| Settings watcher | Re-reads the settings every second, writes log summaries, re-applies what the game undoes |
+| Settings watcher | Re-reads the settings every second, writes log summaries, re-applies what the game undoes, follows the lobby for the log |
 | Auth worker | All handshake arithmetic |
 | Game threads | Run the detours |
 
@@ -127,7 +141,7 @@ panics.
 or stride elsewhere fails the check; values that are not the game's are listed in
 `xtask/literal-allowlist.txt`. Add an address only after verifying it on the supported build.
 
-**Privacy.** No log line holds a Steam ID, password, key or peer data. Secret types print
+**Privacy.** No log line holds a player name, Steam ID, folder path, password, key or peer data. Secret types print
 `<redacted>`.
 
 **Comments.** Only the licence header, a short explanation where a function needs one, the protection

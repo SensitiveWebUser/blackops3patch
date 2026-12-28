@@ -2,14 +2,14 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read as _};
+use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use contracts::checklist::{FORMAT_VERSION, MODULE, VERDICT_LEAD};
-use contracts::files::{PROXY_DLL, START_FILE, TRACE_LOG, TRACE_LOG_ROTATED, data_file};
+use contracts::files::{PROXY_DLL, TRACE_LOG, TRACE_LOG_ROTATED, data_file};
 use contracts::protect::SUMMARY_MODULE;
-use contracts::start::{MAX_BYTES, Start};
+use contracts::start::{Start, TAG, TAG_WIDTH};
 
 use crate::guard::{not_found_ok, require_game_dir};
 use crate::install::is_our_dsound;
@@ -63,6 +63,8 @@ pub struct BetaActivity {
 pub struct LastSessionReport {
     pub session: LastSession,
     pub beta_activity: Vec<BetaActivity>,
+    /// Whether that start counted at all: it does so only with the debug log on.
+    pub activity_counted: bool,
     #[cfg_attr(feature = "specta", specta(type = Option<u32>))]
     pub log_modified_secs: Option<u64>,
     #[cfg_attr(feature = "specta", specta(type = Option<u32>))]
@@ -133,6 +135,8 @@ pub fn read_at(dir: &Path, now_secs: u64) -> io::Result<LastSessionReport> {
             p.feed(BufReader::new(f), i)?;
         }
     }
+    let started = p.start;
+    let activity_counted = p.counted;
     let (session, source, beta_activity) = if any {
         p.finish()
     } else {
@@ -147,32 +151,24 @@ pub fn read_at(dir: &Path, now_secs: u64) -> io::Result<LastSessionReport> {
     } else {
         None
     };
-    let last_start = read_start(dir, installed_secs)?;
+    let last_start = started
+        .and_then(|(outcome, i)| {
+            let secs = mtime_secs(files.get(i)?)?;
+            Some(LastStart { outcome, secs })
+        })
+        .filter(|s| installed_secs.is_some_and(|i| s.secs >= i));
     let launch_option_confirmed =
         confirms_launch(&session, log_modified_secs, installed_secs, now_secs)
             || last_start.is_some_and(|s| recent(s.secs, now_secs));
     Ok(LastSessionReport {
         session,
         beta_activity,
+        activity_counted,
         log_modified_secs,
         installed_secs,
         launch_option_confirmed,
         last_start,
     })
-}
-
-fn read_start(dir: &Path, installed_secs: Option<u64>) -> io::Result<Option<LastStart>> {
-    let path = data_file(dir, START_FILE);
-    let Some(f) = not_found_ok(crate::safe_write::open_no_follow(&path))? else {
-        return Ok(None);
-    };
-    let mut text = Vec::new();
-    io::Read::take(f, MAX_BYTES as u64).read_to_end(&mut text)?;
-    let outcome = Start::parse(&text).map(StartOutcome::from);
-    Ok(outcome
-        .zip(mtime_secs(&path))
-        .map(|(outcome, secs)| LastStart { outcome, secs })
-        .filter(|s| installed_secs.is_some_and(|i| s.secs >= i)))
 }
 
 fn recent(secs: u64, now: u64) -> bool {
@@ -217,6 +213,15 @@ const LEVEL_WARN: &str = "WARN ";
 const TID_WIDTH: usize = 5;
 const MODULE_WIDTH: usize = 12;
 
+/// The message of a line the patch wrote about its own start.
+fn start_message(line: &str) -> Option<&str> {
+    timestamp(line)?;
+    let (tag, msg) = line
+        .get(24..)?
+        .split_at_checked(TAG_WIDTH.saturating_add(1))?;
+    (tag.trim_end() == TAG).then_some(msg)
+}
+
 /// Level and message of a `protect: ` line from exactly `module`, every column at its fixed place,
 /// so text quoted mid-line can never forge one.
 fn trace_message<'a>(line: &'a str, module: &str) -> Option<(&'a str, &'a str)> {
@@ -260,6 +265,10 @@ struct Parser {
     off_ids: Vec<String>,
     closed: Option<(LastSession, usize)>,
     activity: [Option<Counts>; BetaId::ALL.len()],
+    start: Option<(StartOutcome, usize)>,
+    /// A checklist with its active rows is written only with the debug log on.
+    active_rows: bool,
+    counted: bool,
 }
 
 impl Parser {
@@ -296,6 +305,10 @@ impl Parser {
 
     fn line(&mut self, line: &str, source: usize) {
         let line = line.trim_end_matches(['\n', '\r']);
+        if let Some(msg) = start_message(line) {
+            self.started(Start::parse(msg), source);
+            return;
+        }
         let Some((level, msg)) = trace_message(line, MODULE) else {
             if let Some((LEVEL_INFO, msg)) = trace_message(line, SUMMARY_MODULE) {
                 self.summary(msg);
@@ -312,6 +325,17 @@ impl Parser {
             return;
         }
         self.row(msg.get("protect: ".len()..).unwrap_or_default());
+    }
+
+    /// A new start makes the checklist before it history.
+    fn started(&mut self, how: Option<Start>, source: usize) {
+        if matches!(how, None | Some(Start::Unfinished)) {
+            self.closed = None;
+            self.activity = Default::default();
+            self.active_rows = false;
+            self.counted = false;
+        }
+        self.start = how.map(|s| (s.into(), source));
     }
 
     fn row(&mut self, body: &str) {
@@ -332,6 +356,7 @@ impl Parser {
             });
         } else if rest.ends_with(" active") {
             self.forget(id);
+            self.active_rows = true;
         }
     }
 
@@ -414,6 +439,7 @@ impl Parser {
         self.not_active.clear();
         self.off_ids.clear();
         self.activity = Default::default();
+        self.counted = std::mem::take(&mut self.active_rows);
         self.closed = Some((session, source));
     }
 }
@@ -1096,11 +1122,21 @@ mod tests {
         assert!(!r.launch_option_confirmed);
     }
 
+    fn event(at: &str, tag: &str, msg: &str) -> String {
+        let mut out = LineBuf::<LOG_LINE_MAX>::with_reserve(2);
+        logging::render_event(&mut out, ts(at), tag, format_args!("{msg}"));
+        format!("{}\r\n", out.as_str())
+    }
+
+    fn started(how: Start) -> String {
+        event("2026-11-23 14:00:00.000", TAG, how.text())
+    }
+
     #[test]
-    fn a_start_record_counts_only_for_the_files_installed_now() {
+    fn a_start_counts_only_for_the_files_installed_now() {
         let g = stub_game_dir("start");
-        let file = data_path(&g, START_FILE);
-        fs::write(&file, Start::HookingFailed.render()).unwrap();
+        let file = data_path(&g, TRACE_LOG);
+        fs::write(&file, started(Start::HookingFailed)).unwrap();
         assert_eq!(
             read_at(&g, NOW).unwrap().last_start,
             None,
@@ -1110,7 +1146,7 @@ mod tests {
         install_hijack(&g, payload()).unwrap();
         set_mtime(&g.join(PROXY_DLL), NOW - 3600);
         for s in Start::ALL {
-            fs::write(&file, s.render()).unwrap();
+            fs::write(&file, started(s)).unwrap();
             set_mtime(&file, NOW - 60);
             let r = read_at(&g, NOW).unwrap();
             let want = LastStart {
@@ -1136,10 +1172,65 @@ mod tests {
             r.last_start.is_some() && !r.launch_option_confirmed,
             "too old"
         );
-        for bad in [&b"start v9: active"[..], &[b'x'; 4096]] {
-            fs::write(&file, bad).unwrap();
-            assert_eq!(read_at(&g, NOW).unwrap().last_start, None);
+        for bad in [
+            event("2026-11-23 14:00:00.000", TAG, "protected at last"),
+            event("2026-11-23 14:00:00.000", "NOTE", Start::Active.text()),
+            format!("{TAG} {}\r\n", Start::Active.text()),
+        ] {
+            fs::write(&file, &bad).unwrap();
+            assert_eq!(read_at(&g, NOW).unwrap().last_start, None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_start_with_the_debug_log_off_counted_nothing() {
+        let g = stub_game_dir("start-counted");
+        let at = "2026-11-23 14:00:00.000";
+        let line = |m: &str| render(at, Level::Info, 1, MODULE, m);
+        let file = data_path(&g, TRACE_LOG);
+        let off = format!("{}{}", started(Start::Unfinished), line(VERDICT));
+        fs::write(&file, &off).unwrap();
+        let r = read_at(&g, NOW).unwrap();
+        assert!(matches!(r.session, LastSession::Checked { .. }));
+        assert!(!r.activity_counted);
+        let row = line("protect: NET-034 enforce active");
+        fs::write(&file, format!("{off}{row}{}", line(VERDICT))).unwrap();
+        assert!(
+            read_at(&g, NOW).unwrap().activity_counted,
+            "turned on later"
+        );
+        fs::write(&file, format!("{off}{row}{}{off}", line(VERDICT))).unwrap();
+        assert!(!read_at(&g, NOW).unwrap().activity_counted);
+    }
+
+    #[test]
+    fn a_failed_start_hides_the_checklist_of_the_one_before() {
+        let g = stub_game_dir("start-after");
+        install_hijack(&g, payload()).unwrap();
+        let whole = format!(
+            "{}{}{}",
+            started(Start::Unfinished),
+            log(),
+            started(Start::Active)
+        );
+        let file = data_path(&g, TRACE_LOG);
+        fs::write(&file, &whole).unwrap();
+        let r = read_at(&g, NOW).unwrap();
+        assert!(matches!(r.session, LastSession::Checked { .. }));
+        assert_eq!(r.last_start.unwrap().outcome, StartOutcome::Active);
+
+        let failed = format!(
+            "{whole}{}{}",
+            started(Start::Unfinished),
+            started(Start::UnsupportedBuild)
+        );
+        fs::write(&file, failed).unwrap();
+        let r = read_at(&g, NOW).unwrap();
+        assert_eq!(r.session, LastSession::NoChecklist);
+        assert_eq!(
+            r.last_start.unwrap().outcome,
+            StartOutcome::UnsupportedBuild
+        );
     }
 
     #[test]

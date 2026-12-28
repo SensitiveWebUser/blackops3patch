@@ -2,7 +2,7 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use logging::Level;
 
@@ -10,6 +10,16 @@ use super::InputClass;
 use super::LOG_PERIOD_MS;
 use super::SUMMARY_PERIOD_MS;
 use super::Telemetry;
+
+static ACTED: AtomicU64 = AtomicU64::new(0);
+
+/// How often the patch blocked, fixed or recovered something while the log was on.
+pub fn acted_total() -> u64 {
+    ACTED.load(Relaxed)
+}
+
+/// How long a stable check that only ever passes may go without a line.
+pub const QUIET_PERIOD_MS: u64 = SUMMARY_PERIOD_MS.saturating_mul(10);
 
 pub const REASONS_MAX: usize = 16;
 
@@ -203,6 +213,9 @@ impl Activity {
 
     #[inline]
     pub fn acted(&self, code: u8, t: &impl Telemetry) {
+        if t.may_log() {
+            let _ = ACTED.fetch_add(1, Relaxed);
+        }
         self.flagged(&self.acted, code, self.blocks(code), t);
     }
 
@@ -385,14 +398,21 @@ struct Writer {
     last_emit_ms: AtomicU64,
     last_full_ms: AtomicU64,
     seen: AtomicU8,
+    /// Whether this check may go quiet while it only passes.
+    quiet: fn(&str) -> bool,
+    release: AtomicBool,
+    last_release_ms: AtomicU64,
 }
 
 impl Writer {
-    const fn new() -> Writer {
+    const fn new(quiet: fn(&str) -> bool) -> Writer {
         Writer {
             last_emit_ms: AtomicU64::new(0),
             last_full_ms: AtomicU64::new(0),
             seen: AtomicU8::new(SEEN_NONE),
+            quiet,
+            release: AtomicBool::new(false),
+            last_release_ms: AtomicU64::new(0),
         }
     }
 
@@ -410,14 +430,24 @@ impl Writer {
             }
             self.last_emit_ms.store(now_ms, Relaxed);
             self.last_full_ms.store(now_ms, Relaxed);
+            self.last_release_ms.store(now_ms, Relaxed);
         }
         on
     }
 
     fn write(&self, table: &[&Activity], t: &impl Telemetry, now_ms: u64, full: bool) {
         let mut line = String::new();
+        let due = now_ms.saturating_sub(self.last_release_ms.load(Relaxed)) >= QUIET_PERIOD_MS;
+        let release = self.release.swap(false, Relaxed) || due;
+        if release {
+            self.last_release_ms.store(now_ms, Relaxed);
+        }
         for a in table {
             let shape = a.peek().shape();
+            if !release && shape == SHAPE_PASSED && (self.quiet)(a.id) {
+                continue;
+            }
+            let full = full || release;
             if shape == 0 || (!full && shape == a.shown.load(Relaxed) & !TOGGLED) {
                 continue;
             }
@@ -467,7 +497,19 @@ impl Writer {
     }
 }
 
-static WRITER: Writer = Writer::new();
+/// Betas keep their counts coming: the installer and testers read them.
+fn stable(id: &str) -> bool {
+    !super::registry::REGISTRY
+        .iter()
+        .any(|sw| sw.id() == id && sw.stage() == super::Stage::Beta)
+}
+
+static WRITER: Writer = Writer::new(stable);
+
+/// The next summary includes the checks that only passed, such as at the end of a match.
+pub fn release_quiet() {
+    WRITER.release.store(true, Relaxed);
+}
 
 pub fn emit_all(t: &impl Telemetry, now_ms: u64) {
     WRITER.emit(TABLE, t, now_ms);
@@ -1506,7 +1548,7 @@ mod tests {
     }
 
     fn writer_fixture() -> (Writer, Activity, Recording) {
-        (Writer::new(), record(ActKind::Gate), fake(true))
+        (Writer::new(|_| false), record(ActKind::Gate), fake(true))
     }
 
     #[test]
@@ -1832,6 +1874,38 @@ mod tests {
         assert_eq!(
             out,
             "protect: NET-036 last 5s: checked 1, passed 0, recovered 1"
+        );
+    }
+
+    #[test]
+    fn a_check_that_only_passes_waits_for_the_end_of_a_match() {
+        static QUIET: Activity = Activity::new("TST-900", ActKind::Gate, no_class);
+        static LOUD: Activity = Activity::new("TST-901", ActKind::Gate, no_class);
+        let table: [&Activity; 2] = [&QUIET, &LOUD];
+        let w = Writer::new(|id| id == "TST-900");
+        let t = fake(true);
+        w.emit(&table, &t, 0);
+        QUIET.passed(&t);
+        LOUD.passed(&t);
+        w.emit(&table, &t, SUMMARY_PERIOD_MS);
+        let first = t.entries.take();
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(first[0].1.contains("TST-901"));
+        QUIET.passed(&t);
+        w.release.store(true, Relaxed);
+        w.emit(&table, &t, SUMMARY_PERIOD_MS + LOG_PERIOD_MS);
+        let end = t.entries.take();
+        assert_eq!(end.len(), 1, "{end:?}");
+        assert!(
+            end[0].1.contains("TST-900 last 65s: checked 2, passed 2"),
+            "{end:?}"
+        );
+        QUIET.passed(&t);
+        QUIET.acted(0, &t);
+        w.emit(&table, &t, SUMMARY_PERIOD_MS + 2 * LOG_PERIOD_MS);
+        assert!(
+            t.lines()[0].contains("blocked 1"),
+            "a block is never held back"
         );
     }
 }

@@ -43,6 +43,12 @@ impl FriendsCache {
         guard.as_ref().is_some_and(|s| s.contains(&x))
     }
 
+    /// How many friends the list holds, or `None` before it was first read.
+    pub fn known(&self) -> Option<usize> {
+        let guard = self.set.read().unwrap_or_else(PoisonError::into_inner);
+        guard.as_ref().map(HashSet::len)
+    }
+
     fn unfilled(&self) -> bool {
         let guard = self.set.read().unwrap_or_else(PoisonError::into_inner);
         guard.is_none()

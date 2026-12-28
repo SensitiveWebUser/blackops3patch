@@ -87,9 +87,10 @@ pub use live::{LivePeers, accept_session_live};
 #[cfg(windows)]
 mod live {
     use super::*;
+    use crate::journal::{Refusal, live::refused};
     use crate::net::auth::{ENGINE, datagram, resolve, story};
     use crate::net::live as game;
-    use crate::protections::{LiveTelemetry, Mode, registry, sites};
+    use crate::protections::{CountsWithoutLines, Mode, registry, sites};
 
     #[derive(Default)]
     pub struct LivePeers {
@@ -132,9 +133,19 @@ mod live {
             return true;
         }
         let ready = !crate::net::auth::mode().refuses_remote();
-        let (accept, class) = accept_session(id, ready, &mut LivePeers::default(), |i| {
-            sites::accept_p2p_session(i, &LiveTelemetry)
+        let mut peers = LivePeers::default();
+        let (accept, class) = accept_session(id, ready, &mut peers, |i| {
+            sites::accept_p2p_session(i, &CountsWithoutLines)
         });
+        if class.is_none() {
+            let why = Refusal {
+                auth_ready: ready,
+                player: is_individual_xuid(id),
+                busy: peers.busy(),
+                friends: crate::steam::friends_known(),
+            };
+            refused(id, !accept, why);
+        }
         if let Some(class) = class
             && logging::enabled()
         {

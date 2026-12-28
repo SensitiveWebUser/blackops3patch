@@ -37,12 +37,29 @@ game started.
 
 ### Log
 
-With **Debug log** on (`debuglog=1`), `blackops3patch_trace.log` shows:
+`blackops3patch.log` always records how each game start went. With **Debug log** on (`debuglog=1`) it also
+shows what happens while you play. Lines for players to read start with one of these words:
+
+| Word | Says |
+| --- | --- |
+| `LOG` | The version, when the file is opened |
+| `START` | Whether the game is protected, and why not |
+| `NOTE` | Something you may need to act on |
+| `LOBBY`, `MATCH` | Players joining and leaving, a new host, leaving the menus and coming back |
+| `PEER` | Whether a player has the patch and passed the identity check |
+| `REFUSED` | Who could not connect to you, and why |
+| `BLOCKED`, `FIXED`, `SEEN` | Bad input that was dropped, repaired or only recorded |
+| `WOULD BLOCK`, `WOULD FIX` | The same for a beta that only observes |
+
+The other lines are details:
 
 - at the start, one line per protection: `protect: <ID> <mode> active`, `off`, `NOT ACTIVE: <part>` or, for
   CFG-017 only, `skipped: game or patch folder is not local`;
-- while you play, counts: `protect: <ID> last Ns: checked N, passed N, blocked N`;
-- each block, or `would block` for a beta that observes, at most once every 5 seconds per protection.
+- while you play, counts: `protect: <ID> last Ns: checked N, passed N, blocked N`. A protection that is not
+  a beta and only passed is counted when you return to the menus, or after 10 minutes.
+
+A block is written at most once every 5 seconds per protection, and a refused player at most once a second. At 16 MB the file becomes
+`blackops3patch.old.log` and a new one starts.
 
 ## Network and lobby
 
@@ -144,7 +161,7 @@ it.
 ## Crashes and install
 
 Known crashes that others can trigger are recovered, and the game goes on. Any other crash leaves one
-short entry in `crashes.log`.
+short entry in `crash.log`, which does not exist until then.
 
 | ID | Protects against | Notes |
 | --- | --- | --- |
@@ -235,12 +252,10 @@ their Steam ID to that lobby's host ([Vouching](PEER-AUTH.md#11-vouching)). Its 
 | File | Holds | Safe to share? |
 | --- | --- | --- |
 | `blackops3patch.conf` | Your settings, **including your network password** | Never |
-| `blackops3patch_trace.log` | What the patch did. Contains your player name and can contain folder paths, which may include your user name | After removing those |
-| `crashes.log` | For each crash: the error, the module's file name, a likely culprit and which protections fired | Yes |
-| `blackops3patch-dsound.log` | How the loader started | After removing folder paths |
-| `last-start.txt` | One word: how the last start went | Yes |
+| `blackops3patch.log`, `blackops3patch.old.log` | What the patch did | Yes |
+| `crash.log` | For each crash: the error, the module's file name, a likely culprit, which protections fired, the last events and, after a script error, the game's own error text | Yes, after a look at that text |
 
-No log holds a Steam ID, IP address, password or key. Other players appear as `peer 1`, `peer 2` and
+The patch writes no player name, a Steam ID, IP address, password, key or full folder path in a log. It can name a mod or map. Other players appear as `peer 1`, `peer 2` and
 so on.
 
 ## Known limits

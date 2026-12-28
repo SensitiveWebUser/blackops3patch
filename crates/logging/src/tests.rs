@@ -27,7 +27,7 @@ fn text(l: &Logger<MemorySink, FakeClock>) -> String {
 }
 
 const HEAD: &str = "2026-11-14 13:05:22.123 ";
-const OPENED: &str = "2026-11-14 13:05:22.123 INFO  t4321  logging      logging: opened\r\n";
+const OPENED: &str = "2026-11-14 13:05:22.123 LOG         log opened\r\n";
 
 #[test]
 fn line_format_snapshot() {
@@ -160,7 +160,7 @@ fn the_session_marker_carries_the_banner() {
     ));
     l.emit(Level::Info, "x", format_args!("y"));
     assert!(text(&l).starts_with(
-        "2026-11-14 13:05:22.123 INFO  t4321  logging      logging: opened (blackops3patch 0.0.1, build September2026, wine no)\r\n"
+        "2026-11-14 13:05:22.123 LOG         log opened (blackops3patch 0.0.1, build September2026, wine no)\r\n"
     ));
 }
 
@@ -172,7 +172,7 @@ fn close_releases_the_file_and_the_next_line_reopens_with_a_new_marker() {
     assert_eq!(sink(&l, |s| (s.open, s.closes)), (false, 1));
     l.emit(Level::Info, "a", format_args!("2"));
     assert_eq!(sink(&l, |s| s.opens), 2);
-    assert_eq!(text(&l).matches("logging: opened").count(), 2);
+    assert_eq!(text(&l).matches("log opened").count(), 2);
 }
 
 #[test]
@@ -353,6 +353,15 @@ impl Target for Probe {
             .push((level, module, format!("!{args}")));
         true
     }
+    fn event(&self, tag: &'static str, args: fmt::Arguments<'_>) {
+        self.lines
+            .lock()
+            .unwrap()
+            .push((Level::Info, tag, args.to_string()));
+    }
+    fn now(&self) -> Timestamp {
+        TS
+    }
     fn close(&self) {
         self.closes.fetch_add(1, Ordering::Relaxed);
     }
@@ -459,7 +468,7 @@ fn emergency_uses_the_non_blocking_path_and_counts_a_refusal() {
     emergency(Level::Error, "panic", format_args!("while off"));
     assert!(
         taken(p).is_empty(),
-        "the trace log is opt-in even for panics"
+        "detail lines are opt-in even for panics"
     );
     set_enabled(true);
     emergency(Level::Error, "panic", format_args!("boom {}", 7));
@@ -563,4 +572,48 @@ fn file_logger_end_to_end_rotates_and_bounds_both_files() {
     assert!(cur.len() <= 4096 && prev.len() <= 4096);
     assert!(String::from_utf8(cur).unwrap().ends_with("line 199\r\n"));
     l.close();
+}
+
+#[test]
+fn an_event_line_has_its_tag_where_a_detail_line_has_its_level() {
+    let l = logger(MAX_BYTES);
+    l.event("START", format_args!("protected\r\nforged"));
+    assert_eq!(
+        text(&l),
+        format!("{OPENED}{HEAD}START       protected\\x0d\\x0aforged\r\n")
+    );
+}
+
+#[test]
+fn a_rested_file_continues_without_a_second_opening_line() {
+    let l = logger(MAX_BYTES);
+    l.event("START", format_args!("one"));
+    l.rest();
+    assert!(!sink(&l, |s| s.open));
+    l.event("START", format_args!("two"));
+    assert_eq!(text(&l).matches("log opened").count(), 1);
+}
+
+#[test]
+fn events_are_written_while_logging_is_off_and_details_are_not() {
+    let (_g, p) = global();
+    event("START", format_args!("shown"));
+    detail_event("BLOCKED", format_args!("remembered"));
+    assert_eq!(taken(p), vec![(Level::Info, "START", "shown".to_owned())]);
+    let mut recent = Vec::new();
+    each_recent(|b| recent.push(String::from_utf8_lossy(b).into_owned()));
+    assert!(recent.iter().any(|l| l.ends_with("remembered")));
+    set_enabled(true);
+    detail_event("BLOCKED", format_args!("now written"));
+    assert_eq!(taken(p).len(), 1);
+}
+
+#[test]
+fn turning_logging_off_twice_closes_the_file_once() {
+    let (_g, p) = global();
+    set_enabled(true);
+    let before = p.closes.load(Ordering::Relaxed);
+    set_enabled(false);
+    set_enabled(false);
+    assert_eq!(p.closes.load(Ordering::Relaxed), before + 1);
 }

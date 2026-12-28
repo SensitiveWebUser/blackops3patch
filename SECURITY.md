@@ -11,8 +11,7 @@ Useful to include:
 - what an attacker can do, and from where (same lobby, server, Workshop map or mod, anywhere online);
 - the patch version and the game build ("Copy diagnostics" in the installer has both);
 - how to reproduce it, or the part of the code you think is wrong;
-- `crashes.log`, if the game crashed. The trace log contains your player name, and can contain folder
-  paths, which may include your Windows or Linux user name; remove them if you like.
+- `blackops3patch.log`, and `crash.log` if the game crashed.
 
 Never send `blackops3patch.conf` (it holds your network password), game files or memory dumps.
 

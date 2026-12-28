@@ -4,7 +4,7 @@
 #![allow(clippy::expect_used)]
 
 use core::ffi::c_void;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::{FreeLibrary, TRUE};
@@ -37,12 +37,13 @@ fn built_proxy() -> Option<PathBuf> {
 
 const PROXY_COPY: &str = "BO3P_PROXY_COPY";
 const SHOWN: &str = "warning box shown once";
+const NOT_OURS: &str = "skipped: the system's dsound.dll was loaded";
 const NO_WINDOWS: &str = "skipped: this session cannot create windows";
 
 #[test]
 fn child_without_the_patch_dll() {
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, LoadLibraryW};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DispatchMessageW, FindWindowW, GetWindowThreadProcessId, MSG, PM_REMOVE,
@@ -81,6 +82,14 @@ fn child_without_the_patch_dll() {
     // SAFETY: a NUL-terminated path; running this DLL's `DllMain` is the point.
     let module = unsafe { LoadLibraryW(wide(&dll).as_ptr()) };
     assert!(!module.is_null(), "the proxy did not load");
+    let mut path = [0u16; 1024];
+    // SAFETY: a loaded module and a writable buffer of the length passed.
+    let n = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), 1024) } as usize;
+    let loaded = std::ffi::OsString::from_wide(&path[..n]);
+    if !loaded.eq_ignore_ascii_case(&dll) {
+        eprintln!("{NOT_OURS}");
+        return;
+    }
     assert!(begun.elapsed() < Duration::from_secs(5), "DllMain blocked");
     std::thread::sleep(Duration::from_secs(1));
     assert!(find().is_none(), "shown before the game has a window");
@@ -139,19 +148,16 @@ fn a_missing_patch_dll_is_shown_to_the_player_once() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
     print!("{text}");
-    let log =
-        std::fs::read_to_string(contracts::files::data_dir(&dir).join(contracts::files::PROXY_LOG));
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+    let files = left.len();
     let _ = std::fs::remove_dir_all(&dir);
-    let Ok(log) = log else {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "the proxy never ran: {text}"
-        );
+    if text.contains(NOT_OURS) {
+        assert!(std::env::var_os("CI").is_none(), "{text}");
         eprintln!("skipped: the warning box was NOT tested, the system's dsound.dll was loaded");
         return;
-    };
+    }
     assert!(out.status.success(), "{text}");
-    assert!(log.contains("blackops3patch.dll failed to load"));
+    assert_eq!(files, 1, "the loader wrote a file");
     if !text.contains(SHOWN) {
         assert!(text.contains(NO_WINDOWS), "{text}");
         eprintln!("skipped: the warning box was NOT tested");

@@ -91,6 +91,15 @@ fn kind_of(e: Event) -> Kind {
     }
 }
 
+const PEER_LEAD: &str = "PEER ";
+
+fn write_line(t: &impl Telemetry, line: &str) {
+    match line.strip_prefix(PEER_LEAD) {
+        Some(rest) => t.event(crate::journal::PEER, format_args!("{rest}")),
+        None => t.log(Level::Info, format_args!("{line}")),
+    }
+}
+
 fn render_event(n: Nick, e: Event, out: &mut String) {
     let _ = match e {
         Event::Contact { inbound: true } => write!(out, "auth: {n} contact (they started)"),
@@ -101,12 +110,26 @@ fn render_event(n: Nick, e: Event, out: &mut String) {
         Event::HsStarted { initiator: false } => {
             write!(out, "auth: {n} key exchange started (they started it)")
         }
-        Event::Established => write!(out, "auth: {n} established"),
+        Event::Established => {
+            write!(
+                out,
+                "{PEER_LEAD}{n} connected: has the patch, identity checked"
+            )
+        }
         Event::Rejected(RejectWhy::LocalLimit) => {
             write!(out, "auth: {n} {}", RejectWhy::LocalLimit.word())
         }
-        Event::Rejected(w) => write!(out, "auth: {n} rejected: {}", w.word()),
-        Event::TimedOut => write!(out, "auth: {n} key exchange timed out"),
+        Event::Rejected(w) => {
+            write!(
+                out,
+                "{PEER_LEAD}{n} failed the identity check: {}",
+                w.word()
+            )
+        }
+        Event::TimedOut => write!(
+            out,
+            "{PEER_LEAD}{n} did not answer: no patch, an old version, or no connection"
+        ),
         Event::Rekeyed => write!(out, "auth: {n} rekeyed"),
         Event::Expired => write!(out, "auth: {n} session expired"),
         Event::Evicted => write!(out, "auth: {n} session evicted"),
@@ -114,7 +137,10 @@ fn render_event(n: Nick, e: Event, out: &mut String) {
         Event::ExemptUsed => write!(out, "auth: dedicated server exemption in use"),
         Event::ExemptEnded => write!(out, "auth: dedicated server exemption ended"),
         Event::LocalLockout => {
-            write!(out, "auth: {n} not contacted: too many failed attempts")
+            write!(
+                out,
+                "{PEER_LEAD}{n} not contacted: too many failed attempts"
+            )
         }
         Event::AddressVerified => write!(out, "auth: {n} address verified"),
     };
@@ -638,7 +664,7 @@ impl Story {
         }
         drop(shown);
         for l in &lines {
-            t.log(Level::Info, format_args!("{l}"));
+            write_line(t, l);
         }
         if !close {
             return;

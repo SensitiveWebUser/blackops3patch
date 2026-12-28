@@ -11,10 +11,9 @@ export type DiagnosticsInput = {
   info?: Partial<Pick<AppInfo, 'version' | 'commit' | 'os'>> | null
   state?: Partial<InstallState> | null
   lastSession?: (Pick<LastSessionReport, 'session' | 'launch_option_confirmed'> & Partial<Pick<LastSessionReport, 'last_start'>>) | null
-  dsoundTail?: string | null
 }
 
-export function diagnosticsReport({ info, state, lastSession = null, dsoundTail = '' }: DiagnosticsInput): string {
+export function diagnosticsReport({ info, state, lastSession = null }: DiagnosticsInput): string {
   const s: Partial<InstallState> = state ?? {}
   const build = buildLabel(s.game_build)
   const buildLine = build ? `${build} (${s.game_build?.supported === false ? 'unsupported' : 'supported'})` : 'unknown'
@@ -30,16 +29,8 @@ export function diagnosticsReport({ info, state, lastSession = null, dsoundTail 
       `conf: ${s.conf_exists ? 'present' : 'missing'}`,
       `last start: ${lastSession?.last_start?.outcome ?? 'no record'}`,
       `last session: ${sessionLine(lastSession)}`,
-    ].join('\n') +
-    '\n' +
-    dsoundSection(dsoundTail)
+    ].join('\n') + '\n'
   )
-}
-
-function dsoundSection(tail: string | null | undefined): string {
-  const text = String(tail ?? '').replace(/\r\n?/g, '\n')
-  if (text.trim() === '') return ''
-  return `dsound log (tail):\n${text.endsWith('\n') ? text : text + '\n'}`
 }
 
 function sessionLine(report: DiagnosticsInput['lastSession']): string {

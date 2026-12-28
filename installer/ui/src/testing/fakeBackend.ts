@@ -55,7 +55,7 @@ export function fakeBackend({
   prefs = PREFS,
   overrides = {},
   confirms = [],
-  lastSession = { session: { kind: 'no_log' }, beta_activity: [], launch_option_confirmed: false, last_start: { outcome: 'active', secs: 1 } },
+  lastSession = { session: { kind: 'no_log' }, beta_activity: [], activity_counted: true, launch_option_confirmed: false, last_start: { outcome: 'active', secs: 1 } },
   crashLog = { entries: [], more: false },
   plugins = false,
 }: FakeOptions = {}) {

@@ -33,7 +33,7 @@ impl FakeDisk {
             r"C:\Games\Bo3\blackops3patch\blackops3patch.conf",
             r"C:\Games\Bo3\blackops3patch\blackops3patch.conf.12.tmp",
             r"C:\Games\Bo3\blackops3patch\blackops3patch-mods.conf",
-            r"C:\Games\Bo3\blackops3patch\crashes.log",
+            r"C:\Games\Bo3\blackops3patch\crash.log",
             r"C:\Games\Bo3\blackops3patch\old",
             r"C:\Games\Bo3\blackops3patch\old\x.log",
             r"C:\Other",
@@ -151,7 +151,7 @@ fn every_spelling_of_an_own_file_is_refused_for_writing() {
         r"blackops3patch\old\x.log",
         r"blackops3patch\blackops3patch.conf. .",
         r"blackops3patch\blackops3patch.conf::$DATA",
-        r"\\?\C:\Games\Bo3\blackops3patch\crashes.log",
+        r"\\?\C:\Games\Bo3\blackops3patch\crash.log",
         r"\\.\C:\Games\Bo3\dsound.dll",
         r"\??\C:\Games\Bo3\dsound.dll",
         r"\??\C:\Games\Bo3\blackops3patch\new.txt",
@@ -181,7 +181,7 @@ fn a_link_to_an_own_file_or_folder_is_refused() {
         r"C:\Other\conf",
         r"C:\Games\Bo3\blackops3patch\blackops3patch.conf",
     );
-    d.hard_link(r"C:\Other\log", r"C:\Games\Bo3\blackops3patch\crashes.log");
+    d.hard_link(r"C:\Other\log", r"C:\Games\Bo3\blackops3patch\crash.log");
     for path in [
         r"C:\Other\j\dsound.dll",
         r"C:\Other\j\blackops3patch.dll.new",
@@ -276,7 +276,7 @@ fn only_the_conf_is_refused_for_reading() {
     for path in [
         "dsound.dll",
         "blackops3patch.dll",
-        r"blackops3patch\crashes.log",
+        r"blackops3patch\crash.log",
         r"blackops3patch\blackops3patch-mods.conf",
         r"mods\save.txt",
     ] {

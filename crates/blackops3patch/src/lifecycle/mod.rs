@@ -16,7 +16,7 @@ mod session;
 pub mod writes;
 
 pub use game_data::layout::player::NAME_SITES;
-pub use session::{HookCounts, Session, SessionWithoutName};
+pub use session::{HookCounts, Session};
 pub use writes::{DVAR_WRITES, DvarWrite};
 
 pub struct Lifecycle {
@@ -117,6 +117,8 @@ pub trait Activation {
     /// Before any hook is created, so install can tell which gated hooks to skip.
     fn seed_protection_modes(&self, conf: &contracts::protect::Overrides);
     fn log(&self, level: Level, line: fmt::Arguments<'_>);
+    /// As `log`, but written even while the log is off.
+    fn log_always(&self, level: Level, line: fmt::Arguments<'_>);
     fn log_on(&self) -> bool;
     fn raise_priority(&self);
     fn minhook_init(&self) -> Result<(), MhStatus>;
@@ -212,6 +214,12 @@ pub fn run_patching(lc: &Lifecycle, act: &impl Activation) {
         Start::Degraded
     });
     if !act.log_on() {
+        for (level, line) in checklist
+            .iter()
+            .filter(|(_, l)| !checklist::is_active_row(l))
+        {
+            act.log_always(*level, format_args!("{line}"));
+        }
         checklist.insert(0, (Level::Info, MSG_LATE_CHECKLIST.to_owned()));
     }
     *lc.unwritten() = checklist;
@@ -245,7 +253,9 @@ pub trait Protect {
     fn write_name_to_game(&self);
     fn install_iat_hook(&self) -> bool;
     fn install_steam(&self) -> bool;
-    fn write_crash_log(&self, line: fmt::Arguments<'_>);
+    fn log_always(&self, level: Level, line: fmt::Arguments<'_>);
+    /// A line the player should see whatever the log setting.
+    fn note(&self, line: fmt::Arguments<'_>);
     fn queue_degraded_notice(&self, summary: crate::report::DegradedSummary);
     fn set_idle_update_fn(&self);
     fn incoming_voice_allowed(&self) -> bool;
@@ -325,11 +335,9 @@ pub fn protection_install(
         lc.unwatched.store(true, Ordering::Release);
     }
     let session = p.session();
-    p.log(Level::Info, format_args!("{session}"));
-    p.write_crash_log(format_args!("{}", session.without_name()));
+    p.log_always(Level::Info, format_args!("{session}"));
     let counts = HookCounts::of(hooks);
-    p.log(Level::Info, format_args!("{counts}"));
-    p.write_crash_log(format_args!("{counts}"));
+    p.log_always(Level::Info, format_args!("{counts}"));
     let world = checklist::World {
         hook_live: &|n| hooks.runs(n),
         hook_status: &|n| hooks.status(n).map(|s| s.0),
@@ -349,13 +357,11 @@ pub fn protection_install(
         .as_ref()
         .filter(|d| !d.protective_names().is_empty())
     {
-        p.log(Level::Warn, format_args!("{d}"));
-        p.write_crash_log(format_args!("{d}"));
+        p.note(format_args!("{d}"));
     }
     if let Err(m) = auth {
         let line = crate::report::PeerAuthUnavailableLine(m);
-        p.log(Level::Warn, format_args!("{line}"));
-        p.write_crash_log(format_args!("{line}"));
+        p.note(format_args!("{line}"));
     }
     p.log(Level::Info, format_args!("{}", p.modes_line()));
     lc.installed.store(true, Ordering::Release);

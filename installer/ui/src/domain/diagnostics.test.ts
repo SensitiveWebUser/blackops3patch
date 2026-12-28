@@ -58,6 +58,7 @@ test('report has a last session line with IDs only, never the reason text', () =
       rows_missing: false,
     },
     beta_activity: [],
+    activity_counted: true,
     log_modified_secs: 1,
     installed_secs: 1,
     launch_option_confirmed: false,
@@ -87,13 +88,4 @@ test('report names a foreign dsound.dll, and says whether the conf is there', ()
   expect(diagnosticsReport({ info: INFO, state: STATES.foreign })).toContain('dsound proxy: another dsound.dll is in place\n')
   expect(diagnosticsReport({ info: INFO, state: STATES.full })).toContain('conf: present\n')
   expect(diagnosticsReport({ info: INFO, state: STATES.fullNoConf })).toContain('conf: missing\n')
-})
-
-test('a non-empty dsound log tail is appended under its own heading; an empty one adds nothing', () => {
-  const base = diagnosticsReport({ info: INFO, state: STATES.full })
-  expect(diagnosticsReport({ info: INFO, state: STATES.full, dsoundTail: '' })).toBe(base)
-  const r = diagnosticsReport({ info: INFO, state: STATES.full, dsoundTail: '--- launch: pid 4, tick 9 ---\r\nLoadLibrary failed: 126.\r\n' })
-  expect(r.startsWith(base)).toBe(true)
-  expect(r).toContain('\ndsound log (tail):\n--- launch: pid 4, tick 9 ---\nLoadLibrary failed: 126.\n')
-  expect(r.endsWith('\n')).toBe(true)
 })

@@ -4,7 +4,7 @@
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use contracts::files::{CRASH_LOG, PROXY_LOG, TRACE_LOG, data_file};
+use contracts::files::{CRASH_LOG, TRACE_LOG, data_file};
 
 use crate::error::ErrorCode;
 use crate::guard::require_game_dir;
@@ -19,7 +19,6 @@ pub enum OpenTarget {
     GameFolder,
     TraceLog,
     CrashLog,
-    DsoundLog,
     InstallerLog,
 }
 
@@ -35,7 +34,6 @@ pub fn resolve(target: OpenTarget, dir: Option<&Path>, exe_dir: &Path) -> io::Re
         OpenTarget::GameFolder => game_dir()?.to_path_buf(),
         OpenTarget::TraceLog => data_file(game_dir()?, TRACE_LOG),
         OpenTarget::CrashLog => data_file(game_dir()?, CRASH_LOG),
-        OpenTarget::DsoundLog => data_file(game_dir()?, PROXY_LOG),
     })
 }
 
@@ -92,10 +90,6 @@ mod tests {
         assert_eq!(
             resolve(OpenTarget::CrashLog, Some(&*g), &exe).unwrap(),
             g.join(DATA_DIR).join(CRASH_LOG)
-        );
-        assert_eq!(
-            resolve(OpenTarget::DsoundLog, Some(&*g), &exe).unwrap(),
-            g.join(DATA_DIR).join(PROXY_LOG)
         );
         assert_eq!(
             resolve(OpenTarget::GameFolder, Some(&*g), &exe).unwrap(),

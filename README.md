@@ -116,14 +116,13 @@ Close the game and click **Repair** on the **Advanced** tab. If that does not he
 1. On the **Advanced** tab, turn on **Debug log**.
 2. Play until the problem happens, then close the game.
 3. Click **Copy diagnostics** and paste it into your report.
-4. Attach `blackops3patch_trace.log` and `crashes.log` if they exist (**Open** next to each).
+4. Attach `blackops3patch.log`, and `crash.log` if it exists (**Open** next to each).
 5. Turn **Debug log** off again, as it can slow the game.
 
 ![The Debugging section](docs/images/advanced-debugging.png)
 
-The trace log contains your player name and can contain folder paths, which may include your Windows
-or Linux user name. Remove them first if you want them private. Neither log contains your Steam ID,
-password or IP address. Never send `blackops3patch.conf`: it holds your password.
+The patch does not log your player name, Steam ID, password, IP address or full folder paths. The logs can
+name the mods and maps you play. Never send `blackops3patch.conf`: it holds your password.
 
 Found a security problem? Please report it privately: see [SECURITY.md](SECURITY.md).
 

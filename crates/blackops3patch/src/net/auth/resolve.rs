@@ -72,6 +72,10 @@ impl<M: Memory> GameTables<'_, M> {
         self.mem.u64(at).unwrap_or(0)
     }
 
+    pub fn hosts(&self) -> [u64; 2] {
+        self.sessions.map(|s| self.host(s))
+    }
+
     /// The host of each session when it is not one of `locals`; 0 for none.
     pub fn remote_hosts(&self, locals: &[u64]) -> [u64; 2] {
         self.sessions
@@ -149,6 +153,14 @@ impl TableSnapshot {
             *slot = Some(*r);
         }
         s
+    }
+
+    pub fn players(&self) -> impl Iterator<Item = u64> + '_ {
+        self.rows
+            .iter()
+            .flatten()
+            .map(|(x, _)| *x)
+            .filter(|x| *x != 0 && !is_game_server_id(*x))
     }
 
     pub fn player_at(&self, adr: &AdrKey) -> bool {

@@ -255,6 +255,29 @@ fn child() {
             wait.recv().unwrap();
             crate::mem::raise_access_violation("throw test")
         }
+        "heap-lock-held" => {
+            use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapLock};
+            static HELD: core::sync::atomic::AtomicBool =
+                core::sync::atomic::AtomicBool::new(false);
+            let log = crate::paths::data_dir().join(contracts::files::CRASH_LOG);
+            assert!(!log.exists(), "the file is there before any crash");
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(4));
+                // SAFETY: ends this process, without the heap's lock.
+                unsafe { TerminateProcess(GetCurrentProcess(), STILL_RUNNING as u32) };
+            });
+            std::thread::spawn(|| {
+                // SAFETY: this process's own heap; the lock is held until the process ends.
+                assert_ne!(unsafe { HeapLock(GetProcessHeap()) }, 0);
+                HELD.store(true, Ordering::Release);
+                std::thread::sleep(LIMIT);
+            });
+            while !HELD.load(Ordering::Acquire) {
+                core::hint::spin_loop();
+            }
+            // SAFETY: a null read, the fault under test; it never resumes.
+            unsafe { core::arch::asm!("mov {r}, [{r}]", r = inout(reg) 0u64 => _) };
+        }
         "recovered-faults" => recover_planted_faults(),
         "uncaught-cxx" => on_bare_thread(cxx_thread),
         "uncaught-dotnet" => on_bare_thread(dotnet_thread),
@@ -462,4 +485,12 @@ fn a_fault_while_another_thread_holds_the_loader_lock_is_logged_and_freezes() {
     assert_one_entry(case, &log, super::super::crash::EXCEPTION_ACCESS_VIOLATION);
     assert!(log.contains("\nModule: child.exe+0x"), "{log}");
     assert!(log.contains("\nLikely culprit: "), "{log}");
+}
+
+#[test]
+fn a_fault_while_another_thread_holds_the_heap_creates_the_log_and_freezes() {
+    let case = "heap-lock-held";
+    let (exit, log) = finish(case);
+    assert_eq!(exit, None, "{case}: {log}");
+    assert_one_entry(case, &log, super::super::crash::EXCEPTION_ACCESS_VIOLATION);
 }

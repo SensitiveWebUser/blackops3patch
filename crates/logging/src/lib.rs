@@ -8,9 +8,11 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
 mod head;
 mod line;
+mod recent;
 mod sink;
 
 pub use line::LineBuf;
+pub use recent::{RECENT_BYTES, Recent};
 pub use sink::FileSink;
 
 #[cfg(test)]
@@ -25,6 +27,8 @@ pub use os::SystemClock;
 
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const LINE_MAX: usize = 512;
+pub const TAG_WIDTH: usize = 11;
+pub const TAG_LOG: &str = "LOG";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Level {
@@ -36,6 +40,7 @@ pub enum Level {
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static TARGET: OnceLock<&'static dyn Target> = OnceLock::new();
+static RECENT: Recent = Recent::new();
 
 #[inline]
 pub fn enabled() -> bool {
@@ -43,10 +48,36 @@ pub fn enabled() -> bool {
 }
 
 pub fn set_enabled(on: bool) {
-    ENABLED.store(on, Ordering::Relaxed);
-    if !on && let Some(t) = TARGET.get() {
+    let was = ENABLED.swap(on, Ordering::Relaxed);
+    if was
+        && !on
+        && let Some(t) = TARGET.get()
+    {
         t.close();
     }
+}
+
+/// Lets go of the file while logging is off, so nothing is held open or checked during play.
+pub fn rest() {
+    if !enabled()
+        && let Some(t) = TARGET.get()
+    {
+        t.rest();
+    }
+}
+
+/// An event for the player to read. Written even while logging is off.
+pub fn event(tag: &'static str, args: fmt::Arguments<'_>) {
+    __private::event(tag, args, true);
+}
+
+/// An event that reaches the file only while logging is on. A crash entry always shows it.
+pub fn detail_event(tag: &'static str, args: fmt::Arguments<'_>) {
+    __private::event(tag, args, enabled());
+}
+
+pub fn each_recent(f: impl FnMut(&[u8])) {
+    RECENT.each(f);
 }
 
 pub fn reopen_if_missing() {
@@ -63,7 +94,10 @@ pub trait Target: Sync {
     fn emit(&self, level: Level, module: &'static str, args: fmt::Arguments<'_>);
     /// Never blocks or allocates: returns false (line dropped) when it cannot write now.
     fn try_emit(&self, level: Level, module: &'static str, args: fmt::Arguments<'_>) -> bool;
+    fn event(&self, tag: &'static str, args: fmt::Arguments<'_>);
+    fn now(&self) -> Timestamp;
     fn close(&self);
+    fn rest(&self) {}
     fn reopen_if_missing(&self);
     fn note_dropped(&self) {}
 }
@@ -119,6 +153,21 @@ pub fn render_line<const N: usize>(
     let _ = out.push_reserved("\r\n");
 }
 
+/// Column 24 holds the tag where a detail line has its level, thread and module, so neither kind
+/// can be read as the other.
+pub fn render_event<const N: usize>(
+    out: &mut LineBuf<N>,
+    ts: Timestamp,
+    tag: &str,
+    args: fmt::Arguments<'_>,
+) {
+    use fmt::Write as _;
+    let _ = out.write_str(head::stamp(&head::date_time(ts)));
+    let _ = head::write_padded(out, tag, TAG_WIDTH);
+    let _ = out.write_str(" ");
+    let _ = fmt::Write::write_fmt(&mut head::Escape(&mut *out), args);
+}
+
 const SELF_MODULE: &str = "logging";
 
 struct Parenthesised<'a>(&'a str);
@@ -138,6 +187,7 @@ struct State<S> {
     sink: S,
     len: Option<u64>,
     banner: LineBuf<BANNER_MAX>,
+    marked: bool,
 }
 
 pub struct Logger<S: Sink, C: Clock> {
@@ -160,6 +210,7 @@ impl<S: Sink, C: Clock> Logger<S, C> {
                 sink,
                 len: None,
                 banner: LineBuf::new(),
+                marked: false,
             }),
             clock,
             max_bytes,
@@ -193,20 +244,31 @@ impl<S: Sink, C: Clock> Logger<S, C> {
 
     fn rotate(&self, st: &mut State<S>) -> std::io::Result<()> {
         st.len = None;
+        st.marked = false;
         st.sink.rotate()
     }
 
-    fn open(&self, st: &mut State<S>, ts: Timestamp, tid: u32) -> std::io::Result<u64> {
+    fn render_event(&self, ts: Timestamp, tag: &str, args: fmt::Arguments<'_>) -> Line {
+        let mut line = Line::with_reserve(2);
+        render_event(&mut line, ts, tag, args);
+        let _ = line.push_reserved("\r\n");
+        line
+    }
+
+    /// The first line of a file, or of a game start, names the version.
+    fn open(&self, st: &mut State<S>, ts: Timestamp) -> std::io::Result<u64> {
         if let Some(len) = st.len {
             return Ok(len);
         }
         let mut len = st.sink.ensure_open()?;
-        let marker = self.render(
+        if st.marked && len > 0 {
+            st.len = Some(len);
+            return Ok(len);
+        }
+        let marker = self.render_event(
             ts,
-            tid,
-            Level::Info,
-            SELF_MODULE,
-            format_args!("logging: opened{}", Parenthesised(st.banner.as_str())),
+            TAG_LOG,
+            format_args!("log opened{}", Parenthesised(st.banner.as_str())),
         );
         if self.needs_rotation(len, marker.len()) {
             self.rotate(st)?;
@@ -214,22 +276,17 @@ impl<S: Sink, C: Clock> Logger<S, C> {
         }
         st.len = Some(len);
         st.sink.append(marker.as_bytes())?;
+        st.marked = true;
         let len = len.saturating_add(marker.len() as u64);
         st.len = Some(len);
         Ok(len)
     }
 
-    fn write(
-        &self,
-        st: &mut State<S>,
-        line: &[u8],
-        ts: Timestamp,
-        tid: u32,
-    ) -> std::io::Result<()> {
-        let mut len = self.open(st, ts, tid)?;
+    fn write(&self, st: &mut State<S>, line: &[u8], ts: Timestamp) -> std::io::Result<()> {
+        let mut len = self.open(st, ts)?;
         if self.needs_rotation(len, line.len()) {
             self.rotate(st)?;
-            len = self.open(st, ts, tid)?;
+            len = self.open(st, ts)?;
         }
         st.sink.append(line)?;
         st.len = Some(len.saturating_add(line.len() as u64));
@@ -255,11 +312,11 @@ impl<S: Sink + Send, C: Clock> Target for Logger<S, C> {
                 SELF_MODULE,
                 format_args!("logging: {pending} line(s) dropped"),
             );
-            if self.write(&mut st, note.as_bytes(), ts, tid).is_err() {
+            if self.write(&mut st, note.as_bytes(), ts).is_err() {
                 self.pending_dropped.fetch_add(pending, Ordering::Relaxed);
             }
         }
-        if self.write(&mut st, line.as_bytes(), ts, tid).is_err() {
+        if self.write(&mut st, line.as_bytes(), ts).is_err() {
             self.note_dropped();
         }
     }
@@ -287,7 +344,27 @@ impl<S: Sink + Send, C: Clock> Target for Logger<S, C> {
         true
     }
 
+    fn event(&self, tag: &'static str, args: fmt::Arguments<'_>) {
+        let ts = self.clock.now();
+        let line = self.render_event(ts, tag, args);
+        let mut st = lock(&self.state);
+        if self.write(&mut st, line.as_bytes(), ts).is_err() {
+            self.note_dropped();
+        }
+    }
+
+    fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
     fn close(&self) {
+        let mut st = lock(&self.state);
+        st.sink.close();
+        st.len = None;
+        st.marked = false;
+    }
+
+    fn rest(&self) {
         let mut st = lock(&self.state);
         st.sink.close();
         st.len = None;
@@ -298,6 +375,7 @@ impl<S: Sink + Send, C: Clock> Target for Logger<S, C> {
         if st.sink.missing() {
             st.sink.close();
             st.len = None;
+            st.marked = false;
         }
     }
 
@@ -348,16 +426,30 @@ pub mod __private {
         IN_LOG.try_with(Cell::get).unwrap_or(false)
     }
 
+    pub fn event(tag: &'static str, args: fmt::Arguments<'_>, to_file: bool) {
+        let Some(target) = TARGET.get() else {
+            return;
+        };
+        RECENT.push(target.now(), tag, args);
+        if to_file {
+            guarded(|| target.event(tag, args));
+        }
+    }
+
     pub fn log(level: Level, module_path: &'static str, args: fmt::Arguments<'_>) {
         let Some(target) = TARGET.get() else {
             return;
         };
+        guarded(|| target.emit(level, short_module(module_path), args));
+    }
+
+    fn guarded(write: impl FnOnce()) {
         let entered = IN_LOG.try_with(|f| !f.replace(true)).unwrap_or(false);
         if !entered {
             count_drop();
             return;
         }
-        target.emit(level, short_module(module_path), args);
+        write();
         let _ = IN_LOG.try_with(|f| f.set(false));
     }
 }
@@ -368,6 +460,14 @@ macro_rules! log {
         if $crate::enabled() {
             $crate::__private::log($level, ::core::module_path!(), ::core::format_args!($($arg)+));
         }
+    };
+}
+
+/// A detail line that is written even while logging is off.
+#[macro_export]
+macro_rules! always {
+    ($level:expr, $($arg:tt)+) => {
+        $crate::__private::log($level, ::core::module_path!(), ::core::format_args!($($arg)+))
     };
 }
 

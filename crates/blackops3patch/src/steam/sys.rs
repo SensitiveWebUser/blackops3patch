@@ -232,6 +232,19 @@ impl iat::IatMemory for LiveIat {
     }
 }
 
+pub fn friends_known() -> Option<usize> {
+    STEAM.friends.known()
+}
+
+/// Reads the list as it is and never asks Steam, so any thread may call it.
+pub fn is_listed_friend(xuid: u64) -> bool {
+    STEAM.friends.contains(xuid)
+}
+
+pub fn in_menus() -> bool {
+    friends::FriendsEnv::ui_level_running(&LiveFriendsEnv)
+}
+
 pub fn is_friend(xuid: u64) -> bool {
     STEAM.friends.is_friend(xuid, &LiveFriendsEnv)
 }

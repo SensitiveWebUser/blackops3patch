@@ -124,6 +124,8 @@ export type LastSession = { kind: "no_log" } | { kind: "no_checklist" } | { kind
 export type LastSessionReport = {
 	session: LastSession,
 	beta_activity: BetaActivity[],
+	/**  Whether that start counted at all: it does so only with the debug log on. */
+	activity_counted: boolean,
 	log_modified_secs: number | null,
 	installed_secs: number | null,
 	launch_option_confirmed: boolean,
@@ -157,7 +159,7 @@ export type NotActive = {
 	reason: string,
 };
 
-export type OpenTarget = "GameFolder" | "TraceLog" | "CrashLog" | "DsoundLog" | "InstallerLog";
+export type OpenTarget = "GameFolder" | "TraceLog" | "CrashLog" | "InstallerLog";
 
 export type PatchConfig = {
 	playername?: string,

@@ -775,8 +775,24 @@ pub mod live {
         snap.unwrap_or_else(|| tables(&table_memory()).has_identity(xuid))
     }
 
+    /// The host of each lobby, us included; 0 for none.
+    pub fn hosts() -> [u64; 2] {
+        tables(&table_memory()).hosts()
+    }
+
     pub fn remote_hosts(locals: &[u64]) -> crate::net::vouch::Hosts {
         tables(&table_memory()).remote_hosts(locals)
+    }
+
+    /// Everyone else in our lobbies, sorted.
+    pub fn players(locals: &[u64]) -> Vec<u64> {
+        let mut all: Vec<u64> = snapshot()
+            .players()
+            .filter(|x| !locals.contains(x))
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
     }
 
     pub fn is_guest(locals: &[u64], xuid: u64) -> bool {

@@ -243,7 +243,19 @@ fn install_hijack_with(
         }
         return Err(e);
     }
+    remove_retired(dir);
     Ok(report)
+}
+
+/// Logs under names this version no longer writes. A leftover does no harm.
+fn remove_retired(dir: &Path) {
+    let data = data_dir(dir);
+    if is_link(&data) {
+        return;
+    }
+    for name in contracts::files::RETIRED_FILES {
+        let _ = remove_if_present(&data.join(name));
+    }
 }
 
 /// Moves `dsound` to the backup name. An earlier backup is overwritten only by the same bytes or
@@ -390,7 +402,7 @@ mod tests {
     use crate::test_support::{TempDir, payload, stub_game_dir, tmpdir};
     use contracts::exports::PATCH_EXPORTS;
     use contracts::files::{
-        CRASH_LOG, DATA_DIR, DEVDUMP_FILE, MODS_ANSWERS_FILE, PROXY_LOG, START_FILE, TRACE_LOG,
+        CRASH_LOG, DATA_DIR, DEVDUMP_FILE, MODS_ANSWERS_FILE, RETIRED_FILES, TRACE_LOG,
         TRACE_LOG_ROTATED,
     };
 
@@ -935,14 +947,31 @@ mod tests {
     }
 
     #[test]
+    fn an_install_removes_the_logs_of_older_versions_and_nothing_else() {
+        let d = tmp("retired");
+        fs::create_dir(data_dir(&d)).unwrap();
+        for f in RETIRED_FILES
+            .iter()
+            .chain(&[CONF_FILE, TRACE_LOG, CRASH_LOG, "mine.txt"])
+        {
+            fs::write(data_file(&d, f), b"x").unwrap();
+        }
+        install_hijack(&d, payload()).unwrap();
+        let mut left = names(&data_dir(&d));
+        left.sort();
+        let mut want = [CONF_FILE, TRACE_LOG, CRASH_LOG, "mine.txt"].map(String::from);
+        want.sort();
+        assert_eq!(left, want);
+    }
+
+    #[test]
     fn uninstall_removes_everything_it_claims_to_including_scratch_files() {
         let d = tmp("un");
         install_hijack(&d, payload()).unwrap();
         for f in [
             CONF_FILE,
             MODS_ANSWERS_FILE,
-            PROXY_LOG,
-            START_FILE,
+            RETIRED_FILES[0],
             TRACE_LOG,
             TRACE_LOG_ROTATED,
             CRASH_LOG,

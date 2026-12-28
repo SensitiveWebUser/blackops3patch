@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use crate::MAX_PATH;
 use crate::activation::{self, ActivationOs};
 use crate::attach::{self, AttachOs};
 use crate::real::{RealOs, Resolver};
-use crate::{MAX_PATH, proxy_log};
 use contracts::files::PATCH_DLL;
 use core::ffi::{CStr, c_void};
-use std::borrow::Cow;
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
-use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Once, OnceLock};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, HINSTANCE, HMODULE, HWND, LPARAM, TRUE,
 };
@@ -22,9 +18,9 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleExW, GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR,
     LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
 };
-use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetTickCount};
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
-use windows_sys::Win32::System::Threading::{CreateThread, GetCurrentProcessId, Sleep};
+use windows_sys::Win32::System::Threading::{CreateThread, Sleep};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, IsWindowVisible, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
 };
@@ -46,23 +42,11 @@ fn module_path() -> Vec<u16> {
         .map_or_else(Vec::new, <[u16]>::to_vec)
 }
 
-fn log_path() -> Option<Cow<'static, Path>> {
-    static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
-    if let Some(cached) = LOG_PATH.get() {
-        return Some(Cow::Borrowed(cached));
-    }
-    let built =
-        crate::log_file_path(&module_path()).map(|w| PathBuf::from(OsString::from_wide(&w)))?;
-    if self_module().is_null() {
-        return Some(Cow::Owned(built));
-    }
-    Some(Cow::Borrowed(LOG_PATH.get_or_init(|| built)))
-}
-
+/// For a debugger only: the loader writes no file.
 fn log(line: &str) {
-    if let Some(path) = log_path() {
-        proxy_log::append(&path, line);
-    }
+    let bytes = with_nul(format!("blackops3patch: {line}").as_bytes());
+    // SAFETY: `bytes` is NUL-terminated and outlives the call.
+    unsafe { OutputDebugStringA(bytes.as_ptr()) };
 }
 
 fn with_nul<T: Copy + Default>(s: &[T]) -> Vec<T> {
@@ -114,29 +98,8 @@ fn get_proc(module: HMODULE, name: &CStr) -> Option<usize> {
 struct Attach;
 
 impl AttachOs for Attach {
-    fn create_data_dir(&mut self) {
-        if let Some(w) = crate::data_dir_path(&module_path()) {
-            let _ = std::fs::create_dir(PathBuf::from(OsString::from_wide(&w)));
-        }
-    }
-    fn log_size(&mut self) -> Option<u64> {
-        log_path().and_then(|p| proxy_log::size(&p))
-    }
-    fn truncate_log(&mut self) {
-        if let Some(p) = log_path() {
-            proxy_log::truncate(&p);
-        }
-    }
     fn log(&mut self, line: &str) {
         log(line);
-    }
-    fn process_id(&mut self) -> u32 {
-        // SAFETY: no preconditions.
-        unsafe { GetCurrentProcessId() }
-    }
-    fn tick_count(&mut self) -> u32 {
-        // SAFETY: no preconditions.
-        unsafe { GetTickCount() }
     }
     fn pin_self(&mut self) -> bool {
         let mut pinned: HMODULE = core::ptr::null_mut();
@@ -159,27 +122,22 @@ impl AttachOs for Attach {
     fn load_library_app_dir(&mut self, name: &[u16]) -> Result<(), u32> {
         load_library_app_dir(name).map(|_| ())
     }
-    fn output_debug_string(&mut self, text: &str) {
-        let bytes = with_nul(text.as_bytes());
-        // SAFETY: `bytes` is NUL-terminated and outlives the call.
-        unsafe { OutputDebugStringA(bytes.as_ptr()) };
-    }
     fn spawn_activation(&mut self) -> Result<(), u32> {
-        spawn(activation_thread)
+        spawn(activation_thread, 0)
     }
-    fn spawn_warning(&mut self) -> Result<(), u32> {
-        spawn(warning_thread)
+    fn spawn_warning(&mut self, code: u32) -> Result<(), u32> {
+        spawn(warning_thread, code)
     }
 }
 
-fn spawn(entry: unsafe extern "system" fn(*mut c_void) -> u32) -> Result<(), u32> {
-    // SAFETY: `entry` matches LPTHREAD_START_ROUTINE; null attrs/thread id allowed.
+fn spawn(entry: unsafe extern "system" fn(*mut c_void) -> u32, code: u32) -> Result<(), u32> {
+    // SAFETY: `entry` matches LPTHREAD_START_ROUTINE and reads its argument as a number.
     let thread = unsafe {
         CreateThread(
             core::ptr::null(),
             0,
             Some(entry),
-            core::ptr::null(),
+            code as usize as *const c_void,
             0,
             core::ptr::null_mut(),
         )
@@ -224,9 +182,9 @@ impl ActivationOs for Activation {
         let f = unsafe { core::mem::transmute::<usize, extern "C" fn()>(proc) };
         f();
     }
-    fn show_not_protected(&mut self) {
+    fn show_not_protected(&mut self, code: Option<u32>) {
         crate::front::message_box(
-            activation::NOT_PROTECTED_TEXT,
+            &activation::not_protected_text(code),
             activation::NOT_PROTECTED_CAPTION,
             MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND,
         );
@@ -240,10 +198,11 @@ unsafe extern "system" fn activation_thread(_: *mut c_void) -> u32 {
     0
 }
 
-unsafe extern "system" fn warning_thread(_: *mut c_void) -> u32 {
-    activation::warn_not_protected(&mut Activation {
+unsafe extern "system" fn warning_thread(code: *mut c_void) -> u32 {
+    let mut os = Activation {
         patch: core::ptr::null_mut(),
-    });
+    };
+    activation::warn_not_protected(&mut os, Some(code as usize as u32));
     0
 }
 

@@ -415,7 +415,7 @@ tests = [
 ]
 attack = "crates/blackops3patch/src/attacks/startup.rs#exc_021_020_a_hostile_crash_entry_stays_small_and_on_its_own_lines"
 activity = "none"
-activity_reason = "crashes.log is its record; after nearly every entry the process freezes or ends, so no later summary is written"
+activity_reason = "crash.log is its record; after nearly every entry the process freezes or ends, so no later summary is written"
 
 [[protection]]
 id = "EXC-022"

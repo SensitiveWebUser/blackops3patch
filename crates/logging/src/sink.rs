@@ -44,7 +44,7 @@ impl crate::Sink for FileSink {
     fn append(&mut self, line: &[u8]) -> io::Result<()> {
         match &mut self.file {
             Some(f) => f.write_all(line),
-            None => Err(io::Error::other("trace log not open")),
+            None => Err(io::Error::other("log not open")),
         }
     }
 
