@@ -5143,6 +5143,7 @@ dependencies = [
  "blackops3patch-game-data",
  "blackops3patch-netauth",
  "blackops3patch-pe",
+ "flate2",
  "serde",
  "toml",
 ]
