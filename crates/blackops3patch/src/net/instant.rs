@@ -243,6 +243,7 @@ mod sys {
         ) else {
             return 0;
         };
+        let _sender = crate::net::auth::sender::SenderScope::new(sender_xuid.cast_unsigned());
         let (Ok(len), Some(game)) = (u32::try_from(payload.len()), LiveGame::resolve()) else {
             return 0;
         };

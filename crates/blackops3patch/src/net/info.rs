@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use super::msg::LobbyMsgBuf;
+use crate::net::admission::{self, PeerClass, Peers};
 use crate::net::auth::resolve::LobbyHosts;
 use crate::protections::{Telemetry, activity};
 use game_data::netproto::msg_type::{INFO_REQUEST, INFO_RESPONSE};
@@ -17,14 +18,13 @@ pub const fn is_individual_xuid(x: u64) -> bool {
     x & XUID_TYPE_MASK == XUID_INDIVIDUAL
 }
 
-pub trait InfoGame {
+pub trait InfoGame: Peers {
     fn prep_read_data(&mut self, lm: &mut LobbyMsgBuf, body: &mut [u8]) -> bool;
     fn info_response_safe(&mut self, lm: &mut LobbyMsgBuf) -> (i32, LobbyHosts);
     fn note_info_response(&mut self, xuid: u64, hosts: LobbyHosts);
-    fn local_xuid(&self) -> Option<u64>;
     fn friends_only(&self) -> bool;
-    fn is_friend(&mut self, xuid: u64) -> bool;
-    fn is_bound_server(&mut self, xuid: u64) -> bool;
+    /// `xuid` asked for lobby details and gets an answer.
+    fn note_answered(&mut self, xuid: u64);
 }
 
 // NET-016: Lobby messages the game's own reader refuses.
@@ -58,35 +58,31 @@ pub fn gate_info_messages(
             g.note_info_response(xuid.cast_unsigned(), hosts);
             false
         }
-        INFO_REQUEST => unanswered_request(xuid, g, counting, t),
+        INFO_REQUEST => {
+            let unanswered = unanswered_request(xuid.cast_unsigned(), g, counting, t);
+            if !unanswered {
+                g.note_answered(xuid.cast_unsigned());
+            }
+            unanswered
+        }
         _ => false,
     }
 }
 
 fn unanswered_request(
-    xuid: i64,
+    sender: u64,
     g: &mut impl InfoGame,
     counting: bool,
     t: &impl Telemetry,
 ) -> bool {
-    if xuid == 0 || g.local_xuid() == Some(xuid.cast_unsigned()) || !g.friends_only() {
+    if sender == 0 || !g.friends_only() {
         return false;
     }
-    let sender = xuid.cast_unsigned();
-    let unanswered = if is_individual_xuid(sender) {
-        !g.is_friend(sender)
-    } else if crate::net::auth::dedicated::is_game_server_id(sender) {
-        !g.is_bound_server(sender)
-    } else {
-        if counting {
-            activity::NET_017.passed(t);
-        }
-        return false;
-    };
-    if counting {
-        activity::NET_017.count(activity::verdict(!unanswered, 0), t);
+    let class = admission::admitted(sender, admission::INFO_REQUEST, g);
+    if counting && class != Some(PeerClass::Local) {
+        activity::NET_017.count(activity::verdict(class.is_some(), 0), t);
     }
-    unanswered
+    class.is_none()
 }
 
 #[cfg(windows)]
@@ -96,13 +92,21 @@ pub use sys::gate_info_live;
 mod sys {
     use super::*;
     use crate::hooks::game_fn;
+    use crate::net::admission::LivePeers;
     use crate::net::info_response::LivePackager;
     use game_data::addr;
     use game_data::layout::info_response as resp;
 
     type PrepReadDataFn = unsafe extern "system" fn(*mut core::ffi::c_void, *mut u8, i32) -> u8;
 
-    struct Live;
+    #[derive(Default)]
+    struct Live(LivePeers);
+
+    impl Peers for Live {
+        fn holds(&mut self, class: PeerClass, id: u64) -> bool {
+            self.0.holds(class, id)
+        }
+    }
 
     impl InfoGame for Live {
         fn prep_read_data(&mut self, lm: &mut LobbyMsgBuf, body: &mut [u8]) -> bool {
@@ -127,17 +131,11 @@ mod sys {
         fn note_info_response(&mut self, xuid: u64, hosts: LobbyHosts) {
             crate::net::auth::resolve::note_info_response_live(xuid, hosts);
         }
-        fn local_xuid(&self) -> Option<u64> {
-            crate::net::live::local_xuid()
-        }
         fn friends_only(&self) -> bool {
             crate::net::live::friends_only()
         }
-        fn is_friend(&mut self, xuid: u64) -> bool {
-            crate::net::live::is_friend(xuid)
-        }
-        fn is_bound_server(&mut self, xuid: u64) -> bool {
-            crate::net::live::is_bound_server(xuid)
+        fn note_answered(&mut self, xuid: u64) {
+            crate::net::vouch::announce_live(xuid);
         }
     }
 
@@ -145,7 +143,12 @@ mod sys {
     struct Out<const N: usize>([u8; N]);
 
     pub fn gate_info_live(xuid: i64, body: &mut [u8]) -> bool {
-        gate_info_messages(xuid, body, &mut Live, &crate::protections::LiveTelemetry)
+        gate_info_messages(
+            xuid,
+            body,
+            &mut Live::default(),
+            &crate::protections::LiveTelemetry,
+        )
     }
 }
 
@@ -166,6 +169,7 @@ mod tests {
         fo: bool,
         friend: bool,
         bound: bool,
+        answered: Vec<u64>,
         events: Vec<String>,
     }
 
@@ -182,19 +186,28 @@ mod tests {
         fn note_info_response(&mut self, xuid: u64, hosts: LobbyHosts) {
             self.events.push(format!("note({xuid:#x}, {hosts:x?})"));
         }
-        fn local_xuid(&self) -> Option<u64> {
-            self.local
-        }
         fn friends_only(&self) -> bool {
             self.fo
         }
-        fn is_friend(&mut self, x: u64) -> bool {
-            self.events.push(format!("friend({x:#x})"));
-            self.friend
+        fn note_answered(&mut self, x: u64) {
+            self.answered.push(x);
         }
-        fn is_bound_server(&mut self, x: u64) -> bool {
-            self.events.push(format!("bound({x:#x})"));
-            self.bound
+    }
+
+    impl Peers for Fake {
+        fn holds(&mut self, class: PeerClass, x: u64) -> bool {
+            match class {
+                PeerClass::Local => self.local == Some(x),
+                PeerClass::Friend => {
+                    self.events.push(format!("friend({x:#x})"));
+                    self.friend
+                }
+                PeerClass::BoundServer => {
+                    self.events.push(format!("bound({x:#x})"));
+                    self.bound
+                }
+                other => panic!("{other:?} does not open the lobby details"),
+            }
         }
     }
 
@@ -301,6 +314,23 @@ mod tests {
         assert!(r, "non-friend unanswered");
         assert_eq!(ev, vec!["prep(64)", "friend(0x110000100000001)"]);
         assert!(!run(STRANGER, None, true, true).0, "friend answered");
+    }
+
+    #[test]
+    fn only_an_answered_request_is_noted() {
+        let answered = |fo, friend, t| {
+            let mut g = Fake {
+                msg_type: t,
+                ..request(fo, friend)
+            };
+            let _ = gate(STRANGER, &mut g);
+            g.answered
+        };
+        assert_eq!(answered(true, true, INFO_REQUEST), [STRANGER as u64]);
+        assert_eq!(answered(false, false, INFO_REQUEST), [STRANGER as u64]);
+        assert!(answered(true, false, INFO_REQUEST).is_empty());
+        assert!(answered(true, true, INFO_RESPONSE).is_empty());
+        assert!(answered(true, true, 0x10).is_empty());
     }
 
     #[test]

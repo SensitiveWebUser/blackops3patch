@@ -101,7 +101,6 @@ export default {
   'labs.writeFailed': 'Could not change {name}: {reason}',
   'labs.readFailed': 'Could not read the beta protections: {reason}',
   'labs.name.NET-042': 'Rare lobby message types',
-  'labs.name.STEAM-019': 'Odd UI-notify counts',
   'labs.name.STEAM-027': 'Ask before native libraries',
   'labs.name.NET-047': 'Server-set game settings',
   'labs.name.CFG-017': 'No DLLs from network locations',
@@ -117,8 +116,8 @@ export default {
   'labs.name.STEAM-036': 'Programs started by mod scripts',
   'labs.name.STEAM-037': 'Map data that does not fit',
   'labs.name.STEAM-040': 'Map pointers that lead nowhere',
+  'labs.name.NET-057': 'Connections from strangers',
   'labs.tip.NET-042': 'Enforcing may break matchmaking with some players, and mutes voice.',
-  'labs.tip.STEAM-019': 'Blocks host UI commands with an unexpected argument count.',
   'labs.tip.STEAM-027': 'Shows a Yes/No box in game before a mod loads a DLL; answers appear on the Advanced tab.',
   'labs.tip.NET-047': 'Blocks a server from changing protected settings (read-only, cheat or latched) or saved settings on your game. May refuse settings a normal server sends.',
   'labs.tip.CFG-017':
@@ -144,6 +143,8 @@ export default {
     "Stops a mod script from starting a program on your PC through Lua's io.popen. The script is told the start failed. Takes effect at the next game start if it was off.",
   'labs.tip.STEAM-037': 'Records when a map or mod file loads more data than the memory it asked for, which can crash the game or worse. It only records: Enforce blocks nothing.',
   'labs.tip.STEAM-040': 'Records when a map or mod file points outside the memory it loaded, which can crash the game or worse. It only records: Enforce blocks nothing.',
+  'labs.tip.NET-057':
+    'In friends-only or privacy mode, refuses a connection from anyone but your friends, players in your lobby, a host you are joining, and players they bring. On by default; choose Observe if a friend cannot join.',
   'crash.title': 'BlackOps3Patch hit an unexpected error',
   'crash.body': 'Nothing on disk was changed. Copy the details into a bug report, then try again.',
   'crash.details': 'Error details',

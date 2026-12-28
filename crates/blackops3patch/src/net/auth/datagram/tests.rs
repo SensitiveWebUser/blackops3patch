@@ -447,13 +447,24 @@ fn fragment_src_id_must_be_session_peer() {
     link(&a, &b, 9, T0);
     tables(&a, &b);
     b.g.set(&[(A, Some(key(A)))]);
+    use crate::net::auth::sender;
     a.send_to(&ip(B), &e0(B, A, &payload(40, 1)), T0);
     assert!(b.recv(A, &a.wire(), T0).is_ok());
+    assert_eq!(sender::current(), A);
+    a.send_to(&ip(B), &payload(40, 1), T0);
+    assert!(b.recv(A, &a.wire(), T0).is_ok());
+    assert_eq!(
+        sender::current(),
+        0,
+        "only a lobby fragment names its sender"
+    );
+    sender::set(A);
     a.send_to(&ip(B), &e0(B, M, &payload(40, 1)), T0);
     assert_eq!(
         b.recv(A, &a.wire(), T0),
         Err(Some(PeerAuthClass::DatagramIdentity))
     );
+    assert_eq!(sender::current(), 0, "a refused one ends the last sender");
     a.send_to(&ip(B), &[E0_MARKER, 1, 2, 3], T0);
     assert_eq!(
         b.recv(A, &a.wire(), T0),

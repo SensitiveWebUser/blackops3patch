@@ -44,8 +44,8 @@ test('a table under the panel title: protection, mode and last session columns',
   const panel = within(host).getByRole('heading', { name: en['labs.title'] }).closest('section')!
   expect(text(panel.querySelector('.panel-head'))).toContain(en['labs.intro'])
   expect([...panel.querySelectorAll('th')].map(text)).toEqual([en['labs.colProtection'], en['labs.colMode'], en['labs.colLast']])
-  const cell = rowOf(host)('STEAM-019').querySelector<HTMLElement>('td')!
-  expect(text(cell.querySelector('.labs-id'))).toBe('STEAM-019')
+  const cell = rowOf(host)('STEAM-034').querySelector<HTMLElement>('td')!
+  expect(text(cell.querySelector('.labs-id'))).toBe('STEAM-034')
   expect(cell.querySelector<HTMLElement>('.labs-name')!.compareDocumentPosition(cell.querySelector('.labs-id')!) & 4).toBe(4)
   expect(cell.querySelector<HTMLElement>('.labs-id')!.style.fontFamily).toBe('var(--mantine-font-family-monospace)')
 })
@@ -73,13 +73,13 @@ test("the last session shows the nonzero counts, else the mode's verb with 0, el
     located: '/game',
     lastSession: CHECKED([
       { id: 'NET-042', blocked: 0, would: 2, recorded: 0 },
-      { id: 'STEAM-019', blocked: 3, would: 1, recorded: 0 },
+      { id: 'STEAM-034', blocked: 3, would: 1, recorded: 0 },
     ]),
-    overrides: { beta_states: () => BETAS({ 'NET-042': 'observe', 'STEAM-019': 'enforce', 'STEAM-027': 'off' }) },
+    overrides: { beta_states: () => BETAS({ 'NET-042': 'observe', 'STEAM-034': 'enforce', 'STEAM-027': 'off' }) },
   })
   await openLabs(host)
   expect(lastOf(host, 'NET-042')).toBe('would block 2')
-  expect(lastOf(host, 'STEAM-019')).toBe('blocked 3, would block 1')
+  expect(lastOf(host, 'STEAM-034')).toBe('blocked 3, would block 1')
   expect(lastOf(host, 'STEAM-027')).toBe('— ' + en['labs.lastNone'])
 })
 
@@ -88,11 +88,11 @@ test('a beta that wrote no line reads 0 under its current mode', async () => {
     state: STATES.full,
     located: '/game',
     lastSession: CHECKED([]),
-    overrides: { beta_states: () => BETAS({ 'NET-042': 'observe', 'STEAM-019': 'enforce', 'STEAM-027': 'observe' }) },
+    overrides: { beta_states: () => BETAS({ 'NET-042': 'observe', 'STEAM-034': 'enforce', 'STEAM-027': 'observe' }) },
   })
   await openLabs(host)
   expect(lastOf(host, 'NET-042')).toBe('would block 0')
-  expect(lastOf(host, 'STEAM-019')).toBe('blocked 0')
+  expect(lastOf(host, 'STEAM-034')).toBe('blocked 0')
 })
 
 test('a recorder shows what it recorded, and an uncounted beta a dash', async () => {
@@ -120,7 +120,7 @@ test('the map data recorder is listed and its tip says it blocks nothing', async
 test('with no checked session every last session is a dash', async () => {
   const { host } = await mountApp({ state: STATES.full, located: '/game' })
   await openLabs(host)
-  for (const id of ['NET-042', 'STEAM-019', 'STEAM-027']) {
+  for (const id of ['NET-042', 'STEAM-034', 'STEAM-027']) {
     expect(lastOf(host, id)).toBe('— ' + en['labs.lastNone'])
     expect(rowOf(host)(id).querySelector<HTMLElement>('td:last-child [aria-hidden="true"]')!.textContent).toBe('—')
   }
@@ -133,7 +133,7 @@ test('an off line shows read-only, with no choice offered', async () => {
     overrides: {
       beta_states: () => [
         { id: 'NET-042', mode: 'observe', from: 'default', locked: false, counts: 'blocks' },
-        { id: 'STEAM-019', mode: 'observe', from: 'default', locked: false, counts: 'blocks' },
+        { id: 'STEAM-034', mode: 'observe', from: 'default', locked: false, counts: 'blocks' },
         { id: 'STEAM-027', mode: 'off', from: 'id', locked: true, counts: 'blocks' },
       ],
     },
@@ -151,7 +151,7 @@ test('each row is named in words and has an InfoTip', async () => {
   const row = rowOf(host)
   expect(row('NET-042').textContent).toContain(en['labs.name.NET-042'])
   within(row('NET-042')).getByRole('button', { name: /more about/i })
-  for (const id of ['STEAM-019', 'STEAM-027']) expect(row(id).textContent).toContain(en[('labs.name.' + id) as keyof typeof en] as string)
+  for (const id of ['STEAM-034', 'STEAM-027']) expect(row(id).textContent).toContain(en[('labs.name.' + id) as keyof typeof en] as string)
 })
 
 test('a failed write is one sentence and the radios show the file, not the click', async () => {
@@ -166,13 +166,13 @@ test('a failed write is one sentence and the radios show the file, not the click
   })
   await openLabs(host)
   const row = rowOf(host)
-  await user.click(within(row('STEAM-019')).getByRole('radio', { name: en['labs.enforce'] }))
+  await user.click(within(row('STEAM-034')).getByRole('radio', { name: en['labs.enforce'] }))
   await settle()
   expect(fake.callsOf('set_beta_choice')).toHaveLength(1)
   expect(errorLinesOf(host, en['error.ACCESS_DENIED'])).toHaveLength(1)
-  expect(errorLinesOf(host, en['labs.name.STEAM-019'])).toHaveLength(1)
-  expect((within(row('STEAM-019')).getByRole('radio', { name: en['labs.observe'] }) as HTMLInputElement).checked).toBe(true)
-  expect((within(row('STEAM-019')).getByRole('radio', { name: en['labs.enforce'] }) as HTMLInputElement).checked).toBe(false)
+  expect(errorLinesOf(host, en['labs.name.STEAM-034'])).toHaveLength(1)
+  expect((within(row('STEAM-034')).getByRole('radio', { name: en['labs.observe'] }) as HTMLInputElement).checked).toBe(true)
+  expect((within(row('STEAM-034')).getByRole('radio', { name: en['labs.enforce'] }) as HTMLInputElement).checked).toBe(false)
 })
 
 const modeShown = (row: HTMLElement) => ({
@@ -209,10 +209,10 @@ test('after a failed write the checked radio and the drawn segment agree', async
   })
   await openLabs(host)
   const row = rowOf(host)
-  const before = modeShown(row('STEAM-019'))
-  await user.click(within(row('STEAM-019')).getByRole('radio', { name: en['labs.enforce'] }))
+  const before = modeShown(row('STEAM-034'))
+  await user.click(within(row('STEAM-034')).getByRole('radio', { name: en['labs.enforce'] }))
   await settle()
-  expect(modeShown(row('STEAM-019'))).toEqual(before)
+  expect(modeShown(row('STEAM-034'))).toEqual(before)
   expect(before.checked).toEqual(['observe'])
 })
 
@@ -232,12 +232,12 @@ test('a choice made while one is being written is ignored, and the next one afte
   const row = rowOf(host)
   const enforce = (id: string) => user.click(within(row(id)).getByRole('radio', { name: en['labs.enforce'] }))
   await enforce('NET-042')
-  await enforce('STEAM-019')
+  await enforce('STEAM-034')
   expect(fake.callsOf('set_beta_choice').map((c) => c.id)).toEqual(['NET-042'])
   await act(async () => release(true))
   await settle()
-  await enforce('STEAM-019')
-  expect(fake.callsOf('set_beta_choice').map((c) => c.id)).toEqual(['NET-042', 'STEAM-019'])
+  await enforce('STEAM-034')
+  expect(fake.callsOf('set_beta_choice').map((c) => c.id)).toEqual(['NET-042', 'STEAM-034'])
 })
 
 test('a failed write does not block the next one', async () => {
@@ -252,11 +252,11 @@ test('a failed write does not block the next one', async () => {
   })
   await openLabs(host)
   const row = rowOf(host)
-  for (const id of ['STEAM-019', 'NET-042']) {
+  for (const id of ['STEAM-034', 'NET-042']) {
     await user.click(within(row(id)).getByRole('radio', { name: en['labs.enforce'] }))
     await settle()
   }
-  expect(fake.callsOf('set_beta_choice').map((c) => c.id)).toEqual(['STEAM-019', 'NET-042'])
+  expect(fake.callsOf('set_beta_choice').map((c) => c.id)).toEqual(['STEAM-034', 'NET-042'])
 })
 
 const confWrites = (fake: ReturnType<typeof fakeBackend>) => fake.calls.map((c: { cmd: string }) => c.cmd).filter((c: string) => c === 'save_config' || c === 'set_beta_choice')
@@ -281,7 +281,7 @@ test('a Labs write with nothing pending saves nothing first', async () => {
   const { host, backend: fake } = await mountApp({ state: STATES.full, located: '/game' })
   await openLabs(host)
   const row = rowOf(host)
-  await user.click(within(row('STEAM-019')).getByRole('radio', { name: en['labs.enforce'] }))
+  await user.click(within(row('STEAM-034')).getByRole('radio', { name: en['labs.enforce'] }))
   await settle()
   await advance(2000)
   expect(confWrites(fake)).toEqual(['set_beta_choice'])

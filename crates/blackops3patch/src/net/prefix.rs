@@ -46,6 +46,7 @@ pub use sys::{hk_prep_read_msg, hk_prep_write_msg};
 mod sys {
     use super::*;
     use crate::protections::LiveTelemetry;
+    use game_data::netproto::msg_type::JOIN_PARTY;
 
     pub unsafe extern "system" fn hk_prep_write_msg(
         lobby_msg: *mut c_void,
@@ -79,13 +80,17 @@ mod sys {
                     let packager = core::cell::RefCell::new(
                         crate::net::info_response::LivePackager::over(copy, out),
                     );
-                    crate::protections::sites::prep_read_msg(
+                    let decision = crate::protections::sites::prep_read_msg(
                         &crate::protections::sites::LobbyMsgInput {
                             msg_type,
                             packager: &packager,
                         },
                         &LiveTelemetry,
-                    )
+                    );
+                    if msg_type == JOIN_PARTY && decision == Decision::Continue {
+                        crate::net::vouch::on_party_live(&*packager.borrow());
+                    }
+                    decision
                 })
             },
         ))

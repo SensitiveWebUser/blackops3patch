@@ -703,6 +703,11 @@ impl SessionTable {
         Some((Self::slot_ref(i, s)?, s))
     }
 
+    pub fn has_member(&self, peer: u64) -> bool {
+        let member = |s: &Session| s.peer == peer && s.kind == Kind::Member;
+        self.slots.iter().flatten().any(member)
+    }
+
     pub fn has_peer(&self, peer: u64) -> bool {
         self.slots.iter().flatten().any(|s| s.peer == peer)
     }

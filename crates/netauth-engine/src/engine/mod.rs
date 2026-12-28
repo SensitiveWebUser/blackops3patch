@@ -323,13 +323,30 @@ impl Engine {
 
     /// As [`Self::knows_peer`], yielding a few times to a table's holder before giving up.
     pub fn knows_peer_patient(&self, xuid: u64) -> bool {
+        Self::patient(|| self.peer_known(xuid)).unwrap_or(true)
+    }
+
+    /// Whether a member session with `peer` is open; `None` if the table stayed busy.
+    pub fn member_session(&self, peer: u64) -> Option<bool> {
+        Self::patient(|| {
+            let t = self.sessions.try_lock_bounded(LOCK_TRY_MAX)?;
+            Some(t.has_member(peer))
+        })
+    }
+
+    /// Whether this side has a handshake with `peer` in progress; `None` if the driver stayed busy.
+    pub fn initiating(&self, peer: u64) -> Option<bool> {
+        Self::patient(|| Some(self.driver.try_lock_bounded(LOCK_TRY_MAX)?.initiating(peer)))
+    }
+
+    fn patient<T>(mut ask: impl FnMut() -> Option<T>) -> Option<T> {
         for _ in 0..Self::KNOWS_PEER_ROUNDS {
-            if let Some(known) = self.peer_known(xuid) {
-                return known;
+            if let Some(answer) = ask() {
+                return Some(answer);
             }
             std::thread::yield_now();
         }
-        true
+        None
     }
 
     /// Its sessions (open query one included) become a member's, at the next flush if the

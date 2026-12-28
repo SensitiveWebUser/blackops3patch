@@ -185,9 +185,7 @@ pub fn all() -> Vec<Entry> {
         row!(
             crate::game::lui_notify,
             PARSE_LUI_NOTIFY,
-            hk_cg_parse_lui_notify,
-            &crate::protections::registry::STEAM_019,
-            &crate::protections::registry::STEAM_034
+            hk_cg_parse_lui_notify
         ),
         row!(crate::game::cinematic, CLIENT_COMMAND, hk_client_command),
         row!(
@@ -345,8 +343,8 @@ mod tests {
     use super::*;
     use crate::protections::Switch;
     use crate::protections::registry::{
-        NET_047, NET_048, NET_050, NET_051, NET_052, NET_054, NET_055, NET_056, STEAM_019,
-        STEAM_034, STEAM_036, STEAM_037, STEAM_040,
+        NET_047, NET_048, NET_050, NET_051, NET_052, NET_054, NET_055, NET_056, STEAM_036,
+        STEAM_037, STEAM_040,
     };
     use game_data::Rva;
     use game_data::addr as a;
@@ -597,12 +595,7 @@ mod tests {
                 P,
                 &[],
             ),
-            (
-                "hkCG_ParseLUINotify",
-                a::CG_PARSE_LUI_NOTIFY,
-                P,
-                &[&STEAM_019, &STEAM_034],
-            ),
+            ("hkCG_ParseLUINotify", a::CG_PARSE_LUI_NOTIFY, P, &[]),
             ("hkClientCommand", a::G_CLIENT_COMMAND, P, &[]),
             (
                 "hkCinematic_StartPlayback",

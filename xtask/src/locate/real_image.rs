@@ -15,9 +15,10 @@ use game_data::anchors::{
     FRIEND_NAME_GETTER, GSC_EXPORT_LOOKUP, HOST_HEARTBEAT_READER, INFO_RESPONSE_LOBBY_READER,
     INFO_RESPONSE_READER, JOIN_PARTY_READER, LOBBY_MSG_TRANSPORT_SEND_TO_ADR,
     LOBBY_SESSION_GET_CLIENT_NET_ADR_BY_INDEX, LOBBY_STATE_GAME_READER, LOBBY_STATE_READER,
-    LUI_NOTIFY_SENDER, MEMBER_BY_XUID, MEMBER_VIEW, PLAYER_DATA_BYTE_GETTER, PLAYER_SLOT_OF_XUID,
-    RELIABLE_DATA_READER, SESSION_HOST_ADR, TEXT_GLYPH_PARSER, TEXT_WRAP_PARSER, TLS_ARGS_READER,
-    UI_MODEL_POOL_INIT, USER_DATA_INIT,
+    LUI_NOTIFY_SENDER, MEMBER_BY_XUID, MEMBER_VIEW, P2P_SESSION_REQUEST, PLAYER_DATA_BYTE_GETTER,
+    PLAYER_SLOT_OF_XUID, RELIABLE_DATA_READER, SESSION_HOST_ADR, TEXT_GLYPH_PARSER,
+    TEXT_WRAP_PARSER, TICKET_REQUEST_SENDER, TICKET_SENDER, TLS_ARGS_READER, UI_MODEL_POOL_INIT,
+    USER_DATA_INIT,
 };
 use game_data::layout::{self, Field, FieldKind, LobbyMsg, MsgT};
 use game_data::patches::MEMORY_PATCHES;
@@ -1068,7 +1069,8 @@ fn log2(v: usize) -> u64 {
 fn lobby_message_layouts_agree_with_their_readers() {
     use Shows::{Access, Imm, LeaScaled, LeaTimes, VCall, Via};
     use layout::{host_heartbeat as hb, join_party as jp, lobby_state as ls};
-    use layout::{info_response as resp, lobby_msg_fields as frames};
+    use layout::{info_response as resp, lobby_msg_fields as frames, p2p_ticket as ticket};
+    const TICKET_AT: usize = 0x30;
     image_or_skip!(l, img);
     assert_eq!(resp::LOBBY_STRIDE, 5 << 5);
     img.require_supported().expect("not the supported build");
@@ -1254,6 +1256,63 @@ fn lobby_message_layouts_agree_with_their_readers() {
             "ReadP2PPacket's slot",
         ),
         row(
+            P2P_SESSION_REQUEST,
+            d("QWORD", game_data::steam::NETWORKING_ACCEPT_P2P_SESSION * 8),
+            "AcceptP2PSessionWithUser's slot",
+        ),
+        row(
+            TICKET_SENDER,
+            imm("mov", ticket::KIND_TICKET as usize),
+            "the ticket record's kind",
+        ),
+        row(
+            TICKET_SENDER,
+            imm("mov", ticket::TICKET_CAP as usize),
+            "the ticket's capacity",
+        ),
+        row(
+            TICKET_SENDER,
+            Via {
+                op: "DWORD",
+                base: "rsp",
+                disp: TICKET_AT + ticket::LENGTH,
+            },
+            "the ticket's length",
+        ),
+        row(
+            TICKET_SENDER,
+            Via {
+                op: "lea",
+                base: "rsp",
+                disp: TICKET_AT + ticket::TICKET,
+            },
+            "the ticket",
+        ),
+        row(
+            TICKET_SENDER,
+            Via {
+                op: "QWORD",
+                base: "rsp",
+                disp: TICKET_AT + ticket::SENDER,
+            },
+            "the sender after the ticket",
+        ),
+        row(
+            TICKET_SENDER,
+            imm("mov", ticket::RECORD_SIZE),
+            "the ticket record's size",
+        ),
+        row(
+            TICKET_REQUEST_SENDER,
+            imm("mov", ticket::KIND_REQUEST as usize),
+            "the ticket request's kind",
+        ),
+        row(
+            TICKET_REQUEST_SENDER,
+            imm("mov", ticket::REQUEST_SIZE),
+            "the ticket request's size",
+        ),
+        row(
             f!(LIVE_PRESENCE_SERIALIZE),
             imm("sar", layout::presence::COUNT_SHIFT as usize),
             "the party count's shift",
@@ -1370,6 +1429,11 @@ fn lobby_message_layouts_agree_with_their_readers() {
             f!(STEAM_GS_P2P_PUMP),
             VCall((game_data::steam::NETWORKING_READ_P2P_PACKET + 1) * 8),
             "the next slot",
+        ),
+        row(
+            TICKET_SENDER,
+            imm("mov", ticket::RECORD_SIZE + 1),
+            "off by one",
         ),
         row(
             f!(STEAM_P2P_DISPATCH),

@@ -31,11 +31,9 @@ mod sys {
 
     fn within_rate(argc: i32, count: i32, len: usize) -> bool {
         let now = crate::net::live::now_ms();
-        let shape_enforced =
-            crate::protections::registry::STEAM_019.mode() == crate::protections::Mode::Enforce;
-        BUCKET.try_lock().map_or(true, |mut b| {
-            admit(&mut b, now, argc, count, len, shape_enforced)
-        })
+        BUCKET
+            .try_lock()
+            .map_or(true, |mut b| admit(&mut b, now, argc, count, len))
     }
 
     fn shape() -> (i32, i32, usize) {

@@ -5,6 +5,7 @@ pub mod agreement_response;
 pub mod client_disconnect;
 pub mod client_reliable_ack;
 pub mod configstring_index;
+pub mod connection_gate;
 pub mod content_relay;
 pub mod element_overflow;
 pub mod heartbeat_nominees;

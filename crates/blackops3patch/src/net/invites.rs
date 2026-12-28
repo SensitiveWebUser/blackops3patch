@@ -41,11 +41,12 @@ pub use sys::{hk_accept_invite, hk_join_message_action, hk_send_join_info};
 #[cfg(windows)]
 mod sys {
     use super::*;
+    use crate::net::admission::{INVITE, LivePeers, admitted};
     use crate::net::live;
 
     fn allowed(xuid: i64, what: &str) -> bool {
         let ok = invite_allowed(live::friends_only(), || {
-            live::is_friend(xuid.cast_unsigned())
+            admitted(xuid.cast_unsigned(), INVITE, &mut LivePeers::default()).is_some()
         });
         report_invite(what, ok, &crate::protections::LiveTelemetry);
         ok

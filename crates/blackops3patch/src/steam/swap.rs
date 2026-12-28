@@ -15,6 +15,7 @@ pub enum Replacement {
     LobbyChatEntry,
     CreateLobby,
     ReadP2PPacket,
+    AcceptP2PSession,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,6 +39,7 @@ impl Replacement {
         Self::LobbyChatEntry,
         Self::CreateLobby,
         Self::ReadP2PPacket,
+        Self::AcceptP2PSession,
     ];
 
     pub const fn method(self) -> &'static str {
@@ -51,6 +53,7 @@ impl Replacement {
             Self::LobbyChatEntry => "GetLobbyChatEntry",
             Self::CreateLobby => "CreateLobby",
             Self::ReadP2PPacket => "ReadP2PPacket",
+            Self::AcceptP2PSession => "AcceptP2PSessionWithUser",
         }
     }
 
@@ -70,7 +73,7 @@ impl Replacement {
             | Self::VacBanned
             | Self::DlcDownloadProgress => Interface::Apps,
             Self::LobbyChatEntry | Self::CreateLobby => Interface::Matchmaking,
-            Self::ReadP2PPacket => Interface::Networking,
+            Self::ReadP2PPacket | Self::AcceptP2PSession => Interface::Networking,
         }
     }
 
@@ -143,7 +146,7 @@ pub enum InstallError {
 }
 
 // STEAM-001: Steam filters that are missing or misplaced.
-/// Records all nine originals, publishes them, then swaps. A second install reuses the table.
+/// Records every original, publishes them, then swaps. A second install reuses the table.
 pub fn install_swaps(
     slots: &[Slot],
     replacements: &[usize; SLOT_COUNT],
@@ -339,7 +342,7 @@ mod tests {
         let cell = OnceLock::new();
         install_swaps(&table(), &hooks(0xAAAA_0000), &cell, &GAME, &steam).unwrap();
         let writes = steam.writes.borrow();
-        assert_eq!(writes.len(), 9);
+        assert_eq!(writes.len(), SLOT_COUNT);
         for (w, r) in writes.iter().zip(Replacement::ORDER) {
             assert_eq!(Some(w.1), r.slot_index());
         }

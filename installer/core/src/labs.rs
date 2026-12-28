@@ -29,7 +29,6 @@ macro_rules! beta_ids {
 
 beta_ids! {
     Net042 = "NET-042",
-    Steam019 = "STEAM-019",
     Steam027 = "STEAM-027",
     Net047 = "NET-047",
     Cfg017 = "CFG-017",
@@ -45,11 +44,20 @@ beta_ids! {
     Steam036 = "STEAM-036",
     Steam037 = "STEAM-037",
     Steam040 = "STEAM-040",
+    Net057 = "NET-057",
 }
 
 impl BetaId {
     fn id(self) -> Option<Id> {
         Id::parse(self.as_str().as_bytes())
+    }
+
+    fn default_mode(self) -> Mode {
+        if protect::ENFORCED_BETAS.contains(&self.as_str()) {
+            Mode::Enforce
+        } else {
+            Mode::Observe
+        }
     }
 
     fn counts(self) -> BetaCounts {
@@ -106,7 +114,7 @@ fn effective(o: &Overrides, id: BetaId) -> (Mode, &'static str) {
     match (own, o.beta) {
         (Some(m), _) => (m, "id"),
         (None, Some(m)) => (m, "beta"),
-        (None, None) => (Mode::Observe, "default"),
+        (None, None) => (id.default_mode(), "default"),
     }
 }
 
@@ -193,7 +201,11 @@ mod tests {
             .find(|(i, _)| *i == want)
             .map(|(_, m)| *m)
             .or(o.beta)
-            .unwrap_or(Mode::Observe)
+            .unwrap_or(if id == BetaId::Net057 {
+                Mode::Enforce
+            } else {
+                Mode::Observe
+            })
     }
 
     #[test]
@@ -241,8 +253,8 @@ mod tests {
             b"playername=A\r\nprotection.NET-034=enforce\r\n# mine\r\nprotection.beta=observe\r\nprotection.NET-042=enforce\r\n"
         );
         assert_eq!(
-            with_beta_choice(b"a=1", BetaId::Steam019, BetaChoice::Observe).unwrap(),
-            b"a=1\nprotection.STEAM-019=observe\n"
+            with_beta_choice(b"a=1", BetaId::Steam034, BetaChoice::Observe).unwrap(),
+            b"a=1\nprotection.STEAM-034=observe\n"
         );
         assert_eq!(
             with_beta_choice(b"", BetaId::Steam027, BetaChoice::Enforce).unwrap(),
@@ -269,13 +281,28 @@ mod tests {
                 .iter()
                 .all(|s| s.locked && s.from == "beta")
         );
-        assert_eq!(
-            beta_states(b"")
-                .iter()
-                .map(|s| (s.mode, s.from))
-                .collect::<Vec<_>>(),
-            vec![("observe", "default"); BetaId::ALL.len()]
-        );
+        for s in beta_states(b"") {
+            let mode = if s.id == BetaId::Net057 {
+                "enforce"
+            } else {
+                "observe"
+            };
+            assert_eq!((s.mode, s.from), (mode, "default"), "{:?}", s.id);
+        }
+    }
+
+    #[test]
+    fn a_beta_that_enforces_by_default_can_be_set_to_observe() {
+        let shown = |f: &[u8]| {
+            let s = beta_states(f).pop().unwrap();
+            assert_eq!(s.id, BetaId::Net057);
+            (s.mode, s.from)
+        };
+        assert_eq!(shown(b""), ("enforce", "default"));
+        assert_eq!(shown(b"protection.beta=observe\n"), ("observe", "beta"));
+        let f = with_beta_choice(b"", BetaId::Net057, BetaChoice::Observe).unwrap();
+        assert_eq!(f, b"protection.NET-057=observe\n");
+        assert_eq!(shown(&f), ("observe", "id"));
     }
 
     #[test]
@@ -306,12 +333,16 @@ mod tests {
             fs::read(data_path(&d, CONF_FILE)).unwrap(),
             b"protection.NET-042=off\n"
         );
-        assert!(set_beta_choice(&d, BetaId::Steam019, BetaChoice::Enforce).unwrap());
+        assert!(set_beta_choice(&d, BetaId::Steam034, BetaChoice::Enforce).unwrap());
         let mut c = PatchConfig::load(&d).unwrap();
         c.playername = "Q".into();
         c.save(&d).unwrap();
         let s = beta_states(&fs::read(data_path(&d, CONF_FILE)).unwrap());
-        assert_eq!((s[0].mode, s[1].mode), ("off", "enforce"));
+        let mode = |id| s.iter().find(|b| b.id == id).unwrap().mode;
+        assert_eq!(
+            (mode(BetaId::Net042), mode(BetaId::Steam034)),
+            ("off", "enforce")
+        );
         assert_eq!(read_beta_states(&d).unwrap(), s);
     }
 
@@ -322,7 +353,7 @@ mod tests {
             b"protection.net-042=off\nprotection.NET-042=enforce\n",
             b"PROTECTION.NET-042=off\n",
             b"protection.NET-042=bogus\n",
-            b"protection.beta=off\nprotection.STEAM-019=enforce\n",
+            b"protection.beta=off\nprotection.STEAM-034=enforce\n",
             b"protection.NET-042=enforce\n\x1Aprotection.NET-042=off\n",
             b" protection.NET-042 =off\r\r\n",
         ] {
@@ -388,7 +419,7 @@ mod tests {
             b"protection.beta=enforce\r\n",
             b"protection.NET-042=enforce\nprotection.NET-042=bogus\n",
             b"x\n\x1Atail",
-            b"\xEF\xBB\xBFprotection.NET-042=observe\r\r\n protection.STEAM-019 =enforce\r",
+            b"\xEF\xBB\xBFprotection.NET-042=observe\r\r\n protection.STEAM-034 =enforce\r",
         ] {
             for id in BetaId::ALL {
                 for choice in [BetaChoice::Observe, BetaChoice::Enforce] {
@@ -429,7 +460,7 @@ mod tests {
         );
         c.playername = "Y".into();
         c.save(&d).unwrap();
-        set_beta_choice(&d, BetaId::Steam019, BetaChoice::Enforce).unwrap();
+        set_beta_choice(&d, BetaId::Steam034, BetaChoice::Enforce).unwrap();
         assert_eq!(
             PatchConfig::load(&d).unwrap().playername,
             "Y",

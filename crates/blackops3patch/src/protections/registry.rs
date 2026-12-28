@@ -27,7 +27,7 @@ switches! {
     NET_042 = "NET-042", Stage::Beta, Mode::Observe, Lock::Free, activity;
     NET_043 = "NET-043", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
     STEAM_018 = "STEAM-018", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
-    STEAM_019 = "STEAM-019", Stage::Beta, Mode::Observe, Lock::Free, activity;
+    STEAM_019 = "STEAM-019", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
     STEAM_020 = "STEAM-020", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
     STEAM_021 = "STEAM-021", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
     NET_044 = "NET-044", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
@@ -59,6 +59,8 @@ switches! {
     STEAM_039 = "STEAM-039", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
     STEAM_040 = "STEAM-040", Stage::Beta, Mode::Observe, Lock::Free, activity;
     STEAM_041 = "STEAM-041", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
+    NET_057 = "NET-057", Stage::Beta, Mode::Enforce, Lock::Free, activity;
+    STEAM_042 = "STEAM-042", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
 }
 
 #[cfg(test)]
@@ -75,7 +77,15 @@ mod tests {
             free.iter().map(|s| s.id()).collect::<Vec<_>>(),
             contracts::protect::FREE_BETAS
         );
-        assert!(free.iter().all(|s| s.default_mode() == Mode::Observe));
+        for s in free {
+            let enforced = contracts::protect::ENFORCED_BETAS.contains(&s.id());
+            let want = if enforced {
+                Mode::Enforce
+            } else {
+                Mode::Observe
+            };
+            assert_eq!(s.default_mode(), want, "{}", s.id());
+        }
     }
 
     #[test]

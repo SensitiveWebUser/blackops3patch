@@ -10,6 +10,7 @@ pub mod fragment;
 pub mod im;
 pub mod notice;
 pub mod resolve;
+pub mod sender;
 pub mod story;
 
 #[cfg(test)]

@@ -679,9 +679,9 @@ mod tests {
     fn activity_sums_each_betas_summary_lines_after_the_verdict() {
         let log = [
             info(VERDICT),
-            sum("protect: STEAM-019 last 5s: checked 4, passed 1, blocked 3 (lui-notify-rate x3)"),
+            sum("protect: STEAM-034 last 5s: checked 4, passed 1, blocked 3 (lui-notify-rate x3)"),
             sum("protect: NET-042 last 5s: checked 9, passed 8, would block 1 (blocked x7)"),
-            sum("protect: STEAM-019 last 2s: checked 3, passed 0, blocked 1, blocked 2 (blocked 9 x1) (counting since logging was turned on)"),
+            sum("protect: STEAM-034 last 2s: checked 3, passed 0, blocked 1, blocked 2 (blocked 9 x1) (counting since logging was turned on)"),
             sum("protect: NET-042 last 5s: checked 2, passed 1, would block 1"),
             sum("protect: STEAM-027 last 5s: checked 1, passed 1"),
             sum("protect: NET-034 last 5s: checked 5, passed 0, blocked 5"),
@@ -691,8 +691,8 @@ mod tests {
             act(&log),
             vec![
                 beta(BetaId::Net042, 0, 2),
-                beta(BetaId::Steam019, 6, 0),
                 beta(BetaId::Steam027, 0, 0),
+                beta(BetaId::Steam034, 6, 0),
             ]
         );
     }
@@ -751,11 +751,11 @@ mod tests {
     #[test]
     fn activity_sums_saturate() {
         let big = sum(&format!(
-            "protect: STEAM-019 last 5s: checked 1, passed 0, blocked {}, would block 99999999999999999999999",
+            "protect: STEAM-034 last 5s: checked 1, passed 0, blocked {}, would block 99999999999999999999999",
             u64::MAX
         ));
         let log = format!("{}{big}{big}", info(VERDICT));
-        assert_eq!(act(&log), vec![beta(BetaId::Steam019, u64::MAX, u64::MAX)]);
+        assert_eq!(act(&log), vec![beta(BetaId::Steam034, u64::MAX, u64::MAX)]);
     }
 
     #[test]
@@ -1154,7 +1154,7 @@ mod tests {
             .collect();
         let json = serde_json::to_string(&all).unwrap();
         assert!(json.starts_with(
-            r#"[{"id":"NET-042","blocked":1099511627776,"would":1,"recorded":2},{"id":"STEAM-019","#
+            r#"[{"id":"NET-042","blocked":1099511627776,"would":1,"recorded":2},{"id":"STEAM-027","#
         ));
         let back: Vec<BetaActivity> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, all);

@@ -373,6 +373,17 @@ pub mod p2p_im {
     pub const TYPE_OFFSET: usize = HEADER + 1;
 }
 
+pub mod p2p_ticket {
+    pub const KIND_TICKET: u32 = 0x15;
+    pub const KIND_REQUEST: u32 = 0x16;
+    pub const LENGTH: usize = 4;
+    pub const TICKET: usize = 8;
+    pub const TICKET_CAP: u32 = 0x400;
+    pub const SENDER: usize = 0x408;
+    pub const RECORD_SIZE: usize = 0x410;
+    pub const REQUEST_SIZE: usize = 0x10;
+}
+
 pub mod cmd_args {
     pub const TLS_ARGS: usize = 0x18;
     pub const ARGC: usize = 0x64;

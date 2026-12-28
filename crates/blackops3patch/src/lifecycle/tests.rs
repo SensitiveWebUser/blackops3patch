@@ -1360,10 +1360,10 @@ fn checklist_lists_off_and_observe_modes() {
     let f = Fake::new();
     f.modes
         .borrow_mut()
-        .extend([("STEAM-019", Mode::Off), ("NET-042", Mode::Observe)]);
+        .extend([("STEAM-034", Mode::Off), ("NET-042", Mode::Observe)]);
     install(&lc, true, &every_hook_live(), &f);
     let lines = f.checklist();
-    assert!(lines.contains(&String::from("protect: STEAM-019 off")));
+    assert!(lines.contains(&String::from("protect: STEAM-034 off")));
     assert!(lines.contains(&String::from("protect: NET-042 observe active")));
     assert_eq!(
         verdict(&f),

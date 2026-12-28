@@ -316,7 +316,7 @@ activity = "summary"
 
 [[protection]]
 id = "STEAM-019"
-title = "Observe the host's LUI-notify command for an argument count the game never sends"
+title = "The host's LUI-notify command dropped when its argument count is one the game never sends"
 guards = "Host menu events with an impossible argument count"
 rust = [
   "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#inspect",
@@ -334,15 +334,14 @@ tests = [
   "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#steam_019_class_names_are_fixed",
   "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#steam_019_switch_matches_id",
   "crates/blackops3patch/src/protections/steam/lui_model_spam.rs#steam_019_inspect_never_panics",
-  "crates/blackops3patch/src/protections/sites.rs#lui_notify_observes_without_blocking",
+  "crates/blackops3patch/src/protections/sites.rs#lui_notify_blocks_a_bad_shape_and_only_watches_the_rate",
   "crates/blackops3patch/src/protections/sites.rs#lui_notify_chains_the_shape_before_the_rate",
-  "crates/blackops3patch/src/hooks/mod.rs#a_shared_gate_skips_only_when_every_switch_is_off",
   "crates/game-data/src/addr.rs#pinned_rvas",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
 ]
-stage = "beta"
-default_mode = "observe"
-lock = "free"
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
 activity = "summary"
 
 [[protection]]
@@ -766,20 +765,17 @@ tests = [
   "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_spends_the_weighted_cost",
   "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_passes_a_window_of_the_largest_untruncated_commands",
   "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_limits_a_max_count_attacker_to_about_16_a_second",
-  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#malformed_commands_spend_nothing_while_the_shape_check_enforces",
-  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#malformed_commands_pay_the_highest_cost_when_the_shape_check_lets_them_through",
+  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#malformed_commands_spend_nothing",
   "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_sustains_legitimate_traffic_indefinitely",
   "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_never_refills_past_the_burst",
   "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_ignores_a_clock_that_goes_backwards",
   "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#token_bucket_never_panics",
   "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#admit_never_spends_for_a_failed_shape",
-  "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#admit_always_rates_when_the_shape_check_does_not_enforce",
   "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#steam_034_class_names_are_fixed",
   "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#steam_034_switch_matches_id",
   "crates/blackops3patch/src/protections/steam/lui_notify_rate.rs#steam_034_inspect_never_panics",
-  "crates/blackops3patch/src/protections/sites.rs#lui_notify_observes_without_blocking",
+  "crates/blackops3patch/src/protections/sites.rs#lui_notify_blocks_a_bad_shape_and_only_watches_the_rate",
   "crates/blackops3patch/src/protections/sites.rs#lui_notify_chains_the_shape_before_the_rate",
-  "crates/blackops3patch/src/hooks/mod.rs#a_shared_gate_skips_only_when_every_switch_is_off",
   "crates/game-data/src/addr.rs#pinned_rvas",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
 ]
@@ -1020,6 +1016,32 @@ tests = [
   "crates/blackops3patch/src/protections/tests.rs#sanitize_locked_switch_always_applies",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/game-data/src/addr.rs#pinned_rvas",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"
+
+[[protection]]
+id = "STEAM-042"
+title = "Steam ticket messages between players dropped unless they have the size and declared length the game sends"
+guards = "Malformed Steam ticket messages between players"
+rust = [
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#judge",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#inspect",
+  "crates/blackops3patch/src/protections/sites.rs#read_p2p_packet",
+  "crates/blackops3patch/src/net/p2p.rs#classify_and_report_p2p",
+  "crates/blackops3patch/src/steam/sys.rs#classify_peer_packet",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#ticket_boundary_table",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#request_boundary_table",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#only_the_bytes_received_count",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#class_names_are_fixed",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#steam_042_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#steam_042_leaves_other_kinds_alone",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#steam_042_passes_only_a_ticket_that_fits",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_042_malformed_ticket_messages_are_dropped",
 ]
 stage = "stable"
 default_mode = "enforce"
