@@ -19,6 +19,7 @@ pub mod game;
 pub mod hang;
 pub mod hooks;
 pub mod image_load_policy;
+pub mod journal;
 pub mod lifecycle;
 pub mod lua;
 pub mod mem;

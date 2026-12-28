@@ -117,40 +117,104 @@ impl CodeMemory for LiveCode {
     }
 }
 
-fn open_crash_log() -> Option<CrashLog> {
-    let path = crate::paths::data_dir().join(contracts::files::CRASH_LOG);
-    match std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&path)
-    {
-        Ok(f) => Some(CrashLog {
-            handle: f.into_raw_handle() as usize,
-        }),
-        Err(e) => {
-            logging::warn!(
-                "crash: could not open {} ({e}) - crash entries will not be written",
-                path.display()
-            );
-            None
-        }
+/// Opens the folder only. The file appears with the first entry, see `create_crash_file`.
+pub fn prepare_log() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_TRAVERSE,
+    };
+    if EXC.crash_log.get().is_some() {
+        return;
     }
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(FILE_TRAVERSE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(crate::paths::data_dir());
+    match opened {
+        Ok(f) => {
+            let _ = EXC.crash_log.set(CrashLog {
+                folder: f.into_raw_handle() as usize,
+                name: contracts::files::CRASH_LOG.encode_utf16().collect(),
+                file: core::sync::atomic::AtomicUsize::new(0),
+            });
+        }
+        Err(e) => logging::event(
+            crate::journal::NOTE,
+            format_args!("crashes will not be recorded: the log folder cannot be opened ({e})"),
+        ),
+    }
+}
+
+/// Asks the kernel directly: the usual calls use the process heap, whose lock a crash may hold.
+fn create_crash_file(folder: usize, wide: &[u16]) -> usize {
+    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_NON_DIRECTORY_FILE, FILE_OPEN_IF, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+    };
+    use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, UNICODE_STRING};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE,
+    };
+    let Ok(bytes) = u16::try_from(core::mem::size_of_val(wide)) else {
+        return 0;
+    };
+    let name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: wide.as_ptr().cast_mut(),
+    };
+    let at = OBJECT_ATTRIBUTES {
+        Length: u32::try_from(core::mem::size_of::<OBJECT_ATTRIBUTES>()).unwrap_or(0),
+        RootDirectory: folder as HANDLE,
+        ObjectName: &name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        SecurityDescriptor: core::ptr::null(),
+        SecurityQualityOfService: core::ptr::null(),
+    };
+    let mut file: HANDLE = core::ptr::null_mut();
+    // SAFETY: IO_STATUS_BLOCK is plain data; all-zero is a valid value.
+    let mut io = unsafe { core::mem::zeroed() };
+    // SAFETY: every pointer is to a live local or static; `folder` is never closed.
+    let status = unsafe {
+        NtCreateFile(
+            &mut file,
+            FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            &at,
+            &mut io,
+            core::ptr::null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN_IF,
+            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            core::ptr::null(),
+            0,
+        )
+    };
+    if status >= 0 { file as usize } else { 0 }
 }
 
 struct HandleOut(RawHandle);
 
 impl LineOut for HandleOut {
     fn write(&mut self, bytes: &[u8]) {
-        // SAFETY: the handle from `open_crash_log` is never closed; ManuallyDrop keeps it open.
+        // SAFETY: the handle from `create_crash_file` is never closed; ManuallyDrop keeps it open.
         let mut f = ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(self.0) });
         let _ = f.write_all(bytes);
     }
 }
 
+/// Two threads that crash at once may each open the file; both handles append to it.
 fn crash_out() -> Option<HandleOut> {
-    EXC.crash_log
-        .get()
-        .map(|l| HandleOut(l.handle as RawHandle))
+    let log = EXC.crash_log.get()?;
+    let mut file = log.file.load(Ordering::Acquire);
+    if file == 0 {
+        file = create_crash_file(log.folder, &log.name);
+        log.file.store(file, Ordering::Release);
+    }
+    (file != 0).then_some(HandleOut(file as RawHandle))
 }
 
 struct LiveStack;
@@ -328,17 +392,9 @@ fn header() -> CrashHeader {
     }
 }
 
-pub fn open_log() {
-    if EXC.crash_log.get().is_none()
-        && let Some(log) = open_crash_log()
-    {
-        let _ = EXC.crash_log.set(log);
-    }
-}
-
 pub fn install_hook() -> bool {
     let _ = KNOWN.get_or_init(capture_known_modules);
-    open_log();
+    prepare_log();
     let _ = EXC.crash_fns.set(CrashFns {
         nt_suspend_process: proc_address(c"ntdll", c"NtSuspendProcess"),
         lock_loader: proc_address(c"ntdll", c"LdrLockLoaderLock"),
@@ -651,6 +707,7 @@ fn suspend_process() {
     }
 }
 
+#[cfg(feature = "devdump")]
 pub fn write_log_line(line: core::fmt::Arguments<'_>) {
     if let Some(mut out) = crash_out() {
         out.write(format!("{line}\r\n").as_bytes());

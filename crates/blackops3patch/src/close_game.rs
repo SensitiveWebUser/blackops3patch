@@ -25,9 +25,12 @@ pub fn close_game(patience_s: u32) {
         unsafe { Sleep(1_000) };
         second = if now.has_dialog() { 1 } else { second + 1 };
     }
-    crate::exceptions::write_log_line(format_args!(
-        "patch: the game stayed open for {patience_s} s after it was asked to close, ending it"
-    ));
+    logging::event(
+        crate::journal::NOTE,
+        format_args!(
+            "the game stayed open for {patience_s} s after it was asked to close, ending it"
+        ),
+    );
     end_now();
 }
 

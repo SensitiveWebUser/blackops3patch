@@ -492,12 +492,26 @@ pub fn render_crash_details(out: &mut impl LineOut, e: &CrashEntry, stack: &impl
     }
     l.crlf().emit(out);
     render_fired_line(&mut l, out, e.fired);
+    render_recent(out);
 
     #[cfg(feature = "devdump")]
     render_raw(&mut l, out, e, stack);
     #[cfg(not(feature = "devdump"))]
     let _ = stack;
     out.write(b"\r\n");
+}
+
+/// What the log said just before, for a player who never turned the debug log on.
+fn render_recent(out: &mut impl LineOut) {
+    let mut any = false;
+    logging::each_recent(|line| {
+        if !core::mem::replace(&mut any, true) {
+            out.write(fmt::RECENT.as_bytes());
+            out.write(b"\r\n");
+        }
+        let mut l = Line::<{ logging::RECENT_BYTES + 8 }>::new();
+        l.push(b"  ").push_text(line).crlf().emit(out);
+    });
 }
 
 #[cfg(feature = "devdump")]
@@ -619,6 +633,7 @@ pub fn render_script_fatal(
         .push_text(message)
         .crlf()
         .emit(out);
+    render_recent(out);
     #[cfg(feature = "devdump")]
     l.push(b"Script position: ").x(fs_value).crlf().emit(out);
     #[cfg(not(feature = "devdump"))]

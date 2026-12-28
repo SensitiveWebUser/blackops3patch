@@ -17,8 +17,6 @@ pub const LOAD_FAILED: i32 = 0;
 
 pub const FILE_NAME_CAP: usize = 64;
 
-pub const PATH_CAP: usize = 260;
-
 pub const LINES_PER_PERIOD: u32 = 8;
 
 pub const PERIOD_MS: u64 = crate::protections::LOG_PERIOD_MS;
@@ -45,19 +43,6 @@ impl fmt::Display for LoadlibLine {
         write_field(f, &self.mod_id, false)?;
         f.write_str(" ")?;
         write_field(f, &self.file, self.truncated)
-    }
-}
-
-pub struct PathLine<'a> {
-    pub origin: ModOrigin<'a>,
-    pub path: &'a [u8],
-}
-
-impl fmt::Display for PathLine<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (path, cut) = capped(self.path, PATH_CAP);
-        write!(f, "mods: loadlib path origin={} path=", self.origin.word())?;
-        write_field(f, path, cut)
     }
 }
 
@@ -238,7 +223,6 @@ mod sys {
         let origin = classify_origin(&mod_name, &usermap);
         let line = loadlib_record(origin, path);
         logging::info!("{line}{}", Suppressed(suppressed));
-        logging::debug!("{}", PathLine { origin, path });
     }
 }
 
@@ -317,34 +301,6 @@ mod tests {
     }
 
     #[test]
-    fn path_line_names_the_origin_and_bounds_the_path() {
-        let l = PathLine {
-            origin: ModOrigin::Usermap(b"123"),
-            path: b"C:\\w\\123\\x.dll",
-        };
-        assert_eq!(
-            l.to_string(),
-            "mods: loadlib path origin=usermap path=C:\\w\\123\\x.dll"
-        );
-        let long = [b'p'; 1000];
-        let s = PathLine {
-            origin: ModOrigin::Unknown,
-            path: &long,
-        }
-        .to_string();
-        assert_eq!(
-            s.len(),
-            "mods: loadlib path origin=unknown path=".len() + PATH_CAP + "...".len()
-        );
-        let s = PathLine {
-            origin: ModOrigin::Unknown,
-            path: b"a\nb",
-        }
-        .to_string();
-        assert_eq!(s, "mods: loadlib path origin=unknown path=a\\x0Ab");
-    }
-
-    #[test]
     fn suppressed_renders_only_a_non_zero_count() {
         assert_eq!(Suppressed(0).to_string(), "");
         assert_eq!(Suppressed(3).to_string(), " (3 suppressed)");
@@ -394,11 +350,6 @@ mod tests {
             let p = bytes.get(..n).unwrap_or(&bytes);
             let _ = file_name(p);
             let _ = loadlib_record(ModOrigin::Mod(p), p).to_string();
-            let _ = PathLine {
-                origin: ModOrigin::Unknown,
-                path: p,
-            }
-            .to_string();
         }
     }
 }

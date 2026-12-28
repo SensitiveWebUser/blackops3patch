@@ -33,7 +33,7 @@ pub trait WatchEnv {
     fn show_conf_unreadable(&self);
     fn recovery_counts(&self) -> [u32; ROWS];
     fn log_recovery(&self, line: fmt::Arguments<'_>);
-    fn write_crash_log(&self, line: fmt::Arguments<'_>);
+    fn note(&self, line: fmt::Arguments<'_>);
     fn recheck_lobby_vmt(&self) -> Option<Recheck>;
     fn reload_mod_answers(&self);
 }
@@ -117,7 +117,7 @@ pub fn run(mut conf: Conf, mut watch: ConfWatch, fs: &impl ConfFs, env: &impl Wa
     env.write_seed(msvc_rand_first(env.time_seed()));
     env.show_degraded_notice();
     if watch.told {
-        env.write_crash_log(format_args!(
+        env.note(format_args!(
             "conf: {} could not be read at start, default settings used",
             contracts::files::CONF_FILE
         ));
@@ -159,7 +159,7 @@ fn report_recoveries(prev: &[u32; ROWS], env: &impl WatchEnv) -> [u32; ROWS] {
             "exceptions: recovered {name} {added} time(s) (total {total})"
         ));
         if before == 0 {
-            env.write_crash_log(format_args!("recovery: {name} first recovered"));
+            env.note(format_args!("recovery: {name} first recovered"));
         }
     }
     now
@@ -263,6 +263,7 @@ pub mod live {
 
     impl WatchEnv for LiveEnv {
         fn check_log_file(&self) {
+            logging::rest();
             logging::reopen_if_missing();
         }
         fn emit_activity(&self) {
@@ -270,6 +271,7 @@ pub mod live {
             let t = crate::protections::LiveTelemetry;
             crate::protections::activity::emit_all(&t, crate::protections::Telemetry::now_ms(&t));
             crate::net::auth::story::emit(&t);
+            crate::journal::live::tick();
         }
         fn sleep_ms(&self, ms: u32) {
             std::thread::sleep(std::time::Duration::from_millis(u64::from(ms)));
@@ -311,8 +313,8 @@ pub mod live {
         fn log_recovery(&self, line: fmt::Arguments<'_>) {
             logging::warn!("{line}");
         }
-        fn write_crash_log(&self, line: fmt::Arguments<'_>) {
-            crate::exceptions::write_log_line(line);
+        fn note(&self, line: fmt::Arguments<'_>) {
+            logging::event(crate::journal::NOTE, line);
         }
         fn recheck_lobby_vmt(&self) -> Option<Recheck> {
             crate::net::vmt::recheck_vmt()
@@ -412,7 +414,7 @@ mod tests {
         calls: RefCell<Vec<&'static str>>,
         applied: RefCell<Vec<(String, String)>>,
         trace: RefCell<Vec<String>>,
-        crash_log: RefCell<Vec<String>>,
+        notes: RefCell<Vec<String>>,
         vmt: RefCell<VecDeque<Recheck>>,
         vmt_calls: Cell<u32>,
         mod_answer_reloads: Cell<u32>,
@@ -432,7 +434,7 @@ mod tests {
                 calls: RefCell::new(Vec::new()),
                 applied: RefCell::new(Vec::new()),
                 trace: RefCell::new(Vec::new()),
-                crash_log: RefCell::new(Vec::new()),
+                notes: RefCell::new(Vec::new()),
                 vmt: RefCell::new(VecDeque::new()),
                 vmt_calls: Cell::new(0),
                 mod_answer_reloads: Cell::new(0),
@@ -496,8 +498,8 @@ mod tests {
         fn log_recovery(&self, line: fmt::Arguments<'_>) {
             self.trace.borrow_mut().push(line.to_string());
         }
-        fn write_crash_log(&self, line: fmt::Arguments<'_>) {
-            self.crash_log.borrow_mut().push(line.to_string());
+        fn note(&self, line: fmt::Arguments<'_>) {
+            self.notes.borrow_mut().push(line.to_string());
         }
         fn recheck_lobby_vmt(&self) -> Option<Recheck> {
             self.vmt_calls.set(self.vmt_calls.get() + 1);
@@ -711,7 +713,7 @@ mod tests {
         let told = |c: &&&str| **c == "conf unreadable";
         assert_eq!(env.calls.borrow().iter().filter(told).count(), 1);
         assert_eq!(
-            *env.crash_log.borrow(),
+            *env.notes.borrow(),
             ["conf: blackops3patch.conf could not be read at start, default settings used"]
         );
     }
@@ -722,7 +724,7 @@ mod tests {
         let env = start_and_run(&log, &[T1], &[None, None], START_TRIES);
         assert_eq!(*env.applied.borrow(), [real()]);
         assert!(!env.calls.borrow().contains(&"conf unreadable"));
-        assert!(env.crash_log.borrow().is_empty());
+        assert!(env.notes.borrow().is_empty());
     }
 
     #[test]
@@ -859,7 +861,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            *env.crash_log.borrow(),
+            *env.notes.borrow(),
             [
                 "recovery: EXC-005 character-index first recovered",
                 "recovery: EXC-017 entity-impact-type first recovered",

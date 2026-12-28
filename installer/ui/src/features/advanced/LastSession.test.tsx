@@ -63,7 +63,7 @@ test('a checklist that does not confirm says why', () => {
 
 test('no log / no checklist / unknown format: one sentence each', () => {
   for (const [kind, want] of [
-    ['no_log', 'Turn on the debug log'],
+    ['no_log', 'Play once to confirm'],
     ['no_checklist', 'no startup checklist'],
     ['unknown_format', 'different version'],
   ] as const) {
@@ -79,7 +79,7 @@ test('a newer start is shown instead of the checklist of an older session', () =
   expect(text(host)).toContain('Last start: 10 minutes ago')
   expect(text(host)).not.toContain('were active last session')
   host = mount(<LastSession report={checked({ counted: 22 }, start('degraded'))} now={NOW} />)
-  expect(text(host)).toContain('turn on the debug log')
+  expect(text(host)).toContain('says which ones and why')
   host = mount(<LastSession report={checked({ counted: 22, not_active_count: 0 }, { ...start('active'), log_modified_secs: NOW / 1000 - 60 })} now={NOW} />)
   expect(text(host)).toContain('All 22 protections were active last session')
 })

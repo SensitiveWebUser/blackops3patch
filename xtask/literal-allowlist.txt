@@ -51,7 +51,6 @@ crates/contracts/src/sha256.rs H0 table address  # SHA-256 initial state
 crates/contracts/src/sha256.rs K table address  # SHA-256 round constants
 crates/dsound-proxy/src/activation.rs MAX_WAIT_MS 120_000 address,compare  # our timeout
 crates/dsound-proxy/src/forwarders.rs E_FAIL 0x8000_4005 address,layout  # HRESULT
-crates/dsound-proxy/src/lib.rs MAX_LOG_BYTES 0x10000 address  # our log cap
 crates/logging/src/lib.rs MAX_BYTES 0x100_0000 address  # our log cap
 crates/netauth-engine/src/engine/mod.rs HS_IM_TYPE 0x7B layout  # our handshake's instant-message type
 crates/netauth/src/limits.rs CONFIRM_FAIL_LONG_PERIOD_MS 600_000 address  # our timeout

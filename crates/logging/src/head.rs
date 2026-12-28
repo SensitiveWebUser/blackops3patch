@@ -47,7 +47,11 @@ impl Head {
     }
 }
 
-fn date_time(ts: Timestamp) -> [u8; 24] {
+pub(crate) fn stamp(at: &[u8; 24]) -> &str {
+    core::str::from_utf8(at).unwrap_or("")
+}
+
+pub(crate) fn date_time(ts: Timestamp) -> [u8; 24] {
     let d = |n: u16, place: u16| b'0' + ((n / place) % 10) as u8;
     let (y, ms) = (ts.year, ts.millis);
     let [mo, da, h, mi, s] = [ts.month, ts.day, ts.hour, ts.minute, ts.second].map(u16::from);

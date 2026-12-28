@@ -33,6 +33,9 @@ impl Activation for Live {
     fn log(&self, level: Level, line: fmt::Arguments<'_>) {
         logging::log!(level, "{line}");
     }
+    fn log_always(&self, level: Level, line: fmt::Arguments<'_>) {
+        logging::always!(level, "{line}");
+    }
     fn log_on(&self) -> bool {
         logging::enabled()
     }
@@ -74,19 +77,7 @@ impl Activation for Live {
         logging::os::output_debug_string(text);
     }
     fn record_start(&self, how: Start) {
-        if how.failed() {
-            crate::exceptions::open_log();
-            crate::exceptions::write_log_line(format_args!(
-                "patch: {VERSION_FULL} did not start, this game is NOT protected ({})",
-                how.code()
-            ));
-        }
-        let Some(dir) = crate::paths::known_data_dir() else {
-            return;
-        };
-        if let Err(e) = std::fs::write(dir.join(contracts::files::START_FILE), how.render()) {
-            logging::warn!("install: the start record was not written ({e})");
-        }
+        logging::event(contracts::start::TAG, format_args!("{}", how.text()));
     }
     fn show_degraded_notice_here(&self) {
         crate::report::show_degraded_notice_here();
@@ -139,6 +130,9 @@ impl Protect for Live {
     fn log(&self, level: Level, line: fmt::Arguments<'_>) {
         logging::log!(level, "{line}");
     }
+    fn log_always(&self, level: Level, line: fmt::Arguments<'_>) {
+        logging::always!(level, "{line}");
+    }
     fn write_name_to_game(&self) {
         crate::settings::write_name(&SETTINGS, &crate::exports::LiveEffects);
     }
@@ -148,8 +142,8 @@ impl Protect for Live {
     fn install_steam(&self) -> bool {
         GAME.get().is_some_and(crate::steam::install)
     }
-    fn write_crash_log(&self, line: fmt::Arguments<'_>) {
-        crate::exceptions::write_log_line(line);
+    fn note(&self, line: fmt::Arguments<'_>) {
+        logging::event(crate::journal::NOTE, line);
     }
     fn queue_degraded_notice(&self, summary: crate::report::DegradedSummary) {
         crate::report::queue_degraded_notice(summary);
@@ -187,7 +181,6 @@ impl Protect for Live {
     }
     fn session(&self) -> Session {
         Session {
-            name: SETTINGS.name.load(),
             friends_only: SETTINGS.friends_only.load(Ordering::Relaxed),
             privacy_mode: SETTINGS.privacy_mode.load(Ordering::Relaxed),
             auto_install_mods: SETTINGS.auto_install_mods.load(Ordering::Relaxed),

@@ -13,6 +13,7 @@ pub const SCRIPT: &str = "Script error: ";
 pub const SCRIPT_MESSAGE: &str = "Script message: ";
 pub const PANIC: &str = "panic: ";
 pub const FIRED: &str = "protections fired: ";
+pub const RECENT: &str = "just before:";
 
 #[cfg(test)]
 mod tests {

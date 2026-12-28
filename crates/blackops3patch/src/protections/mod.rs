@@ -225,6 +225,16 @@ pub trait Telemetry {
     fn may_log(&self) -> bool {
         true
     }
+    /// Whether a crash entry should show this even while the log is off.
+    fn may_remember(&self) -> bool {
+        false
+    }
+    fn verdict(&self, _tag: &'static str, _id: &'static str, args: fmt::Arguments<'_>) {
+        self.log(Level::Info, format_args!("protect: {args}"));
+    }
+    fn event(&self, tag: &'static str, args: fmt::Arguments<'_>) {
+        self.log(Level::Info, format_args!("{tag} {args}"));
+    }
     fn line_budget(&self) -> &activity::LineBudget {
         &activity::EACH_BUDGET
     }
@@ -244,6 +254,30 @@ impl Telemetry for LiveTelemetry {
     fn log(&self, level: Level, args: fmt::Arguments<'_>) {
         logging::log!(level, "{args}");
     }
+    fn may_log(&self) -> bool {
+        logging::enabled()
+    }
+    fn may_remember(&self) -> bool {
+        true
+    }
+    fn verdict(&self, tag: &'static str, id: &'static str, args: fmt::Arguments<'_>) {
+        logging::detail_event(tag, format_args!("{} - {args}", plain::guards(id)));
+    }
+    fn event(&self, tag: &'static str, args: fmt::Arguments<'_>) {
+        logging::detail_event(tag, args);
+    }
+}
+
+/// Counts like [`LiveTelemetry`], for a caller that writes its own line.
+#[cfg(windows)]
+pub struct CountsWithoutLines;
+
+#[cfg(windows)]
+impl Telemetry for CountsWithoutLines {
+    fn now_ms(&self) -> u64 {
+        crate::net::live::now_ms()
+    }
+    fn log(&self, _level: Level, _args: fmt::Arguments<'_>) {}
     fn may_log(&self) -> bool {
         logging::enabled()
     }
@@ -397,7 +431,7 @@ fn report<C: InputClass>(
         Ok(prev) => prev.saturating_add(1),
         Err(max) => max,
     };
-    if !t.may_log() {
+    if !t.may_log() && !t.may_remember() {
         return;
     }
     let now = t.now_ms();
@@ -414,10 +448,11 @@ fn report<C: InputClass>(
         return;
     }
     let unlogged = sw.unlogged.swap(0, Relaxed);
-    t.log(
-        Level::Info,
+    t.verdict(
+        tag_of(verdict),
+        sw.id,
         format_args!(
-            "protect: {} {}: {verdict} class={}{} {}",
+            "{} {}: {verdict} class={}{} {}",
             sw.id,
             mode.as_str(),
             ev.class.name(),
@@ -425,6 +460,17 @@ fn report<C: InputClass>(
             Counts { fired, unlogged },
         ),
     );
+}
+
+fn tag_of(verdict: &str) -> &'static str {
+    use crate::journal as tags;
+    match verdict {
+        "blocked" => tags::BLOCKED,
+        "sanitized" => tags::FIXED,
+        "would block" => tags::WOULD_BLOCK,
+        "would sanitize" => tags::WOULD_FIX,
+        _ => tags::SEEN,
+    }
 }
 
 /// Whether to apply a sanitizing bound (true only under enforce). A sanitizer that closes a
@@ -652,6 +698,7 @@ pub fn modes_line(reg: &[&Switch], out: &mut impl fmt::Write) -> fmt::Result {
 pub mod activity;
 pub mod carried_ids;
 pub mod net;
+mod plain;
 #[cfg(test)]
 pub mod recording;
 pub mod registry;

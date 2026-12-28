@@ -341,6 +341,10 @@ pub struct Verdict {
     pub online_refused: bool,
 }
 
+pub fn is_active_row(line: &str) -> bool {
+    line.ends_with(" active")
+}
+
 pub fn render(world: &World<'_>, out: &mut impl FnMut(Level, fmt::Arguments<'_>)) -> Verdict {
     render_rows(NEEDS, world, out)
 }

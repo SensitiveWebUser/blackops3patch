@@ -12,6 +12,7 @@ const CONFIRMED_SESSION = (): ipc.LastSessionReport => {
   return {
     session: { kind: 'checked', at: null, counted: 115, off: 0, not_active_count: 0, not_active: [], online_refused: false, rows_missing: false },
     beta_activity: [],
+    activity_counted: true,
     log_modified_secs: now - 3600,
     installed_secs: now - 7200,
     launch_option_confirmed: true,
@@ -38,7 +39,8 @@ export function previewOptionsFromSearch(search: string) {
   }
   if (params.get('candidates') === '2') opts.candidates = ['/game', '/other/game']
   if (params.get('stale') === '1') opts.state = { ...opts.state, patch_matches_payload: false, dsound_matches_payload: false }
-  if (params.get('session') === 'none') opts.lastSession = { session: { kind: 'no_log' }, beta_activity: [], launch_option_confirmed: false, last_start: null }
+  if (params.get('session') === 'none')
+    opts.lastSession = { session: { kind: 'no_log' }, beta_activity: [], activity_counted: true, launch_option_confirmed: false, last_start: null }
   const start = params.get('start')
   if (start) opts.lastSession = { ...opts.lastSession, session: { kind: 'no_log' }, last_start: { outcome: start as ipc.StartOutcome, secs: Math.floor(Date.now() / 1000) - 600 } }
   if (params.get('activity') === '1')

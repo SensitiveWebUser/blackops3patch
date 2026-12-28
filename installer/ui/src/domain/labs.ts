@@ -6,9 +6,9 @@ export type SessionCount = { verb: 'blocked' | 'would' | 'recorded'; count: numb
 
 export function lastSessionCounts(
   row: Pick<BetaState, 'id' | 'mode' | 'counts'>,
-  report: Pick<LastSessionReport, 'session' | 'beta_activity'> | null | undefined,
+  report: Pick<LastSessionReport, 'session' | 'beta_activity' | 'activity_counted'> | null | undefined,
 ): SessionCount[] | null {
-  if (report?.session?.kind !== 'checked' || row.mode === 'off' || row.counts === 'none') return null
+  if (report?.session?.kind !== 'checked' || row.mode === 'off' || row.counts === 'none' || !report.activity_counted) return null
   const a = (report.beta_activity ?? []).find((x) => x.id === row.id)
   if (row.counts === 'records') return [{ verb: 'recorded', count: a?.recorded ?? 0 }]
   const counts: SessionCount[] = []

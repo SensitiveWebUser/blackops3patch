@@ -9,7 +9,7 @@ pub const CAPTION_C: &CStr = c"BlackOps3Patch";
 
 pub const TEXT_MAX: usize = 1023;
 
-pub const FATAL_SCRIPT_TEXT: &CStr = c"Unfortunately, a fatal script error has occurred in Black Ops III. The error has been recorded in steamapps/common/Call of Duty Black Ops III/blackops3patch/crashes.log.";
+pub const FATAL_SCRIPT_TEXT: &CStr = c"Unfortunately, a fatal script error has occurred in Black Ops III. The error has been recorded in steamapps/common/Call of Duty Black Ops III/blackops3patch/crash.log.";
 pub const FATAL_SCRIPT_CAPTION: &CStr = c"Fatal Script Error";
 
 const UNSUPPORTED_HEAD: &str = "BlackOps3Patch does not know this version of Black Ops III, so you are NOT protected. The game was probably updated.\n\nCheck for a new version of BlackOps3Patch. This version supports: ";
@@ -112,7 +112,7 @@ pub const WATCHER_NAME: &str = "settings watcher (settings you change need a gam
 pub const CONF_UNREADABLE_TEXT: &str = "BlackOps3Patch could not read its settings file, so it is using the default settings: there is no network password, and only Steam friends can join your lobby.\n\nIt keeps trying, and uses your settings as soon as it can read them. Another program may be using the file, or its permissions may be wrong: blackops3patch.conf, in the blackops3patch folder in the game folder.";
 
 pub const DEGRADED_HEAD: &str = "BlackOps3Patch is running, but some of its protections could not be installed, so the game is less protected than usual:\n\n";
-const DEGRADED_TAIL: &str = "\n\nThe game keeps running. If this happens every time, please report it and include crashes.log from the blackops3patch folder in the game folder.";
+const DEGRADED_TAIL: &str = "\n\nThe game keeps running. If this happens every time, please report it and include blackops3patch.log from the blackops3patch folder in the game folder.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthDown {
@@ -362,12 +362,15 @@ mod sys {
 pub fn report_install_failure(supported_build: bool, reason: &str) {
     let ids =
         game_data::build_detect::report_ids(&crate::mem::ProbedMemory, crate::paths::exe_base());
-    logging::warn!(
-        "{}",
-        FailureLogLine {
-            supported_build,
-            ids
-        }
+    logging::event(
+        crate::journal::NOTE,
+        format_args!(
+            "{}",
+            FailureLogLine {
+                supported_build,
+                ids
+            }
+        ),
     );
     let text = install_failure_text(supported_build, reason, ids);
     if supported_build {
@@ -375,8 +378,7 @@ pub fn report_install_failure(supported_build: bool, reason: &str) {
         return;
     }
     let answer = ask_unknown_build(&text);
-    logging::warn!("{answer}");
-    crate::exceptions::write_log_line(format_args!("{answer}"));
+    logging::event(crate::journal::NOTE, format_args!("{answer}"));
     if answer == UnknownBuildAnswer::CloseGame {
         crate::close_game::close_game(crate::close_game::PATIENCE_S);
     }
@@ -643,7 +645,7 @@ mod tests {
 
     #[test]
     fn boxes_name_the_patch_folder_and_the_crash_log() {
-        use contracts::files::{CRASH_LOG, DATA_DIR};
+        use contracts::files::{CRASH_LOG, DATA_DIR, TRACE_LOG};
         let fatal = FATAL_SCRIPT_TEXT.to_str().unwrap();
         assert!(
             fatal.contains(&format!(
@@ -652,7 +654,7 @@ mod tests {
             "{fatal}"
         );
         assert!(
-            DEGRADED_TAIL.contains(&format!("{CRASH_LOG} from the {DATA_DIR} folder")),
+            DEGRADED_TAIL.contains(&format!("{TRACE_LOG} from the {DATA_DIR} folder")),
             "{DEGRADED_TAIL}"
         );
     }

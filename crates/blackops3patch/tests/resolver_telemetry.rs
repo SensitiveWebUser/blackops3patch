@@ -18,6 +18,12 @@ impl logging::Target for Reached {
         self.0.fetch_add(1, Relaxed);
         true
     }
+    fn event(&self, _: &'static str, _: Arguments<'_>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+    fn now(&self) -> logging::Timestamp {
+        logging::Timestamp::default()
+    }
     fn close(&self) {}
     fn reopen_if_missing(&self) {}
 }

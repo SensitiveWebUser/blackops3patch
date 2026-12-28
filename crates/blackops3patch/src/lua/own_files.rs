@@ -428,7 +428,7 @@ mod sys {
                     r"game\dsound.dll",
                     r"game\blackops3patch.dll",
                     r"game\blackops3patch\blackops3patch.conf",
-                    r"game\blackops3patch\crashes.log",
+                    r"game\blackops3patch\crash.log",
                     r"game\mods\save.txt",
                 ] {
                     std::fs::write(dir.join(f), f).unwrap();
@@ -482,7 +482,7 @@ mod sys {
             let d = Folder::new("hard");
             for (from, to) in [
                 (r"game\blackops3patch\blackops3patch.conf", r"other\a"),
-                (r"game\blackops3patch\crashes.log", r"other\b"),
+                (r"game\blackops3patch\crash.log", r"other\b"),
                 (r"game\mods\save.txt", r"other\c"),
             ] {
                 std::fs::hard_link(d.at(from), d.at(to)).unwrap();
@@ -571,7 +571,7 @@ mod sys {
                 r"other\j\blackops3patch.dll.new",
                 r"other\j\blackops3patch\new",
                 r"other\k\new",
-                r"other\k\crashes.log",
+                r"other\k\crash.log",
             ] {
                 assert_eq!(d.judge(&d.at(p), Access::Write), WRITE, "{p}");
             }

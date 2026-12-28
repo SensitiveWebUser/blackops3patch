@@ -18,12 +18,17 @@ const report = (beta_activity: LastSessionReport['beta_activity'], kind: 'checke
   ({
     session: kind === 'checked' ? { kind, at: null, counted: 1, off: 0, not_active_count: 0, not_active: [], online_refused: false, rows_missing: false } : { kind },
     beta_activity,
-  }) satisfies Pick<LastSessionReport, 'session' | 'beta_activity'>
+    activity_counted: true,
+  }) satisfies Pick<LastSessionReport, 'session' | 'beta_activity' | 'activity_counted'>
 
 test('lastSessionCounts: a dash without a checked session or for an off row', () => {
   expect(lastSessionCounts({ id: 'NET-042', mode: 'observe', counts: 'blocks' }, null)).toBe(null)
   expect(lastSessionCounts({ id: 'NET-042', mode: 'observe', counts: 'blocks' }, report([], 'no_log'))).toBe(null)
   expect(lastSessionCounts({ id: 'NET-042', mode: 'off', counts: 'blocks' }, report([{ id: 'NET-042', blocked: 3, would: 0, recorded: 0 }]))).toBe(null)
+})
+
+test('lastSessionCounts: a dash, never 0, when the debug log was off', () => {
+  expect(lastSessionCounts({ id: 'NET-057', mode: 'enforce', counts: 'blocks' }, { ...report([]), activity_counted: false })).toBe(null)
 })
 
 test("lastSessionCounts: both verbs when both counted, else 0 under the mode's verb", () => {

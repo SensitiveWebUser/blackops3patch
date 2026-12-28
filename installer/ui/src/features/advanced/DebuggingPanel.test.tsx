@@ -24,7 +24,7 @@ test('the log table lists trace, crashes and the installer log, with Show and Op
   const table = debugging(host).querySelector<HTMLElement>('table')!
   expect([...table.querySelectorAll('th')].map((th) => th.textContent)).toEqual([en['diag.logFile'], en['diag.actions']])
   const names = [...table.querySelectorAll<HTMLElement>('tbody tr')].map((tr) => tr.querySelector<HTMLElement>('td')!.textContent)
-  expect(names).toEqual(['trace.log', 'crashes.log', 'blackops3patch-installer-error.log'])
+  expect(names).toEqual(['blackops3patch.log', 'crash.log', 'blackops3patch-installer-error.log'])
   for (const file of names) {
     expect(within(table).getByRole('button', { name: `Show ${file}` }).textContent).toBe(en['action.show'])
     expect(within(table).getByRole('button', { name: `Open ${file}` }).textContent).toBe(en['action.open'])
@@ -34,19 +34,19 @@ test('the log table lists trace, crashes and the installer log, with Show and Op
 test('Show asks core by enum and puts the tail under the table; a missing log is a sentence', async () => {
   const { host, backend: fake } = await mountApp({ state: STATES.full, located: '/game' })
   await openAdvanced(host)
-  await user.click(within(host).getByRole('button', { name: 'Show crashes.log' }))
+  await user.click(within(host).getByRole('button', { name: 'Show crash.log' }))
   await settle()
   expect(fake.callsOf('read_log_tail')).toEqual([{ dir: '/game', target: 'CrashLog' }])
   const tail = debugging(host).querySelector<HTMLElement>('pre.diag-tail')!
   expect(tail.getAttribute('aria-live')).toBe('off')
   expect(tail.tabIndex).toBe(0)
-  expectSame(within(host).getByRole('group', { name: 'crashes.log' }), tail)
+  expectSame(within(host).getByRole('group', { name: 'crash.log' }), tail)
   expect(tail.textContent).toBe('log line\n')
   expect(debugging(host).querySelector<HTMLElement>('table')!.compareDocumentPosition(tail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   fake.on('read_log_tail', () => {
     throw 'LOG_MISSING'
   })
-  await user.click(within(host).getByRole('button', { name: 'Show crashes.log' }))
+  await user.click(within(host).getByRole('button', { name: 'Show crash.log' }))
   await settle()
   expect(host.textContent).toContain(en['error.LOG_MISSING'])
   expectAbsent(host.querySelector('pre.diag-tail'))
@@ -63,12 +63,12 @@ test('a successful Show clears an earlier failed Open', async () => {
     },
   })
   await openAdvanced(host)
-  await user.click(within(host).getByRole('button', { name: 'Open trace.log' }))
+  await user.click(within(host).getByRole('button', { name: 'Open blackops3patch.log' }))
   await settle()
   expect(fake.callsOf('open_target')).toEqual([{ dir: '/game', target: 'TraceLog' }])
   expect(host.textContent).toContain(en['error.OPEN_FAILED'])
   expect(en['error.OPEN_FAILED']).not.toMatch(/browser/i)
-  await user.click(within(host).getByRole('button', { name: 'Show trace.log' }))
+  await user.click(within(host).getByRole('button', { name: 'Show blackops3patch.log' }))
   await settle()
   expect(host.textContent).not.toContain(en['error.OPEN_FAILED'])
 })
@@ -76,9 +76,9 @@ test('a successful Show clears an earlier failed Open', async () => {
 test('an elevated copy offers no Open buttons but still shows a log', async () => {
   const { host, backend: fake } = await mountApp({ state: STATES.full, located: '/game', info: { ...INFO, elevated: true } })
   await openAdvanced(host)
-  expectAbsent(within(host).queryByRole('button', { name: 'Open trace.log' }))
+  expectAbsent(within(host).queryByRole('button', { name: 'Open blackops3patch.log' }))
   expectAbsent(within(host).queryByRole('button', { name: en['diag.openFolder'] }))
-  await user.click(within(host).getByRole('button', { name: 'Show trace.log' }))
+  await user.click(within(host).getByRole('button', { name: 'Show blackops3patch.log' }))
   expect(fake.callsOf('read_log_tail')).toEqual([{ dir: '/game', target: 'TraceLog' }])
   expect(fake.callsOf('open_target')).toEqual([])
 })
@@ -86,7 +86,7 @@ test('an elevated copy offers no Open buttons but still shows a log', async () =
 test('an empty log says so', async () => {
   const { host, backend: fake } = await mountApp({ state: STATES.full, located: '/game', overrides: { read_log_tail: () => '' } })
   await openAdvanced(host)
-  await user.click(within(host).getByRole('button', { name: 'Show trace.log' }))
+  await user.click(within(host).getByRole('button', { name: 'Show blackops3patch.log' }))
   await settle()
   expect(host.querySelector<HTMLElement>('pre.diag-tail')!.textContent).toBe(en['diag.empty'])
   expect(fake.callsOf('read_log_tail')).toHaveLength(1)
@@ -95,7 +95,7 @@ test('an empty log says so', async () => {
 test('without a game folder only the installer log can be opened', async () => {
   const { host } = await mountApp({ state: STATES.noFolder, located: null })
   await openAdvanced(host)
-  expect((within(host).getByRole('button', { name: 'Show crashes.log' }) as HTMLInputElement).disabled).toBe(true)
+  expect((within(host).getByRole('button', { name: 'Show crash.log' }) as HTMLInputElement).disabled).toBe(true)
   expect((within(host).getByRole('button', { name: 'Open blackops3patch-installer-error.log' }) as HTMLInputElement).disabled).toBe(false)
   expect((within(host).getByRole('button', { name: 'Show blackops3patch-installer-error.log' }) as HTMLInputElement).disabled).toBe(false)
   expect(within(host).queryByRole('button', { name: en['diag.copy'] })).not.toBe(null)
@@ -123,7 +123,9 @@ test('the debug-log tip names the trace log and the folder app_info sends', asyn
   const tip = within(debugging(host)).getByRole('button', { name: t('info.more', { topic: en['settings.debugLog'] }) })
   await user.hover(tip)
   await settle()
-  expect(host.ownerDocument.getElementById(tip.getAttribute('aria-describedby')!)!.textContent).toBe('Writes custom_trace.log in the custom_dir folder inside the game folder.')
+  expect(host.ownerDocument.getElementById(tip.getAttribute('aria-describedby')!)!.textContent).toBe(
+    'Adds what happens while you play to custom_trace.log, in the custom_dir folder inside the game folder.',
+  )
 })
 
 test('the last session is a row of the Debugging panel', async () => {
@@ -215,11 +217,11 @@ test('a folder change drops the shown log and crashes, and late answers for the 
   hold('crash_log')
   const host = mount(<Host />)
   await settle()
-  await user.click(within(host).getByRole('button', { name: 'Show trace.log' }))
+  await user.click(within(host).getByRole('button', { name: 'Show blackops3patch.log' }))
   await settle()
-  within(host).getByRole('group', { name: 'trace.log' })
+  within(host).getByRole('group', { name: 'blackops3patch.log' })
   hold('read_log_tail')
-  await user.click(within(host).getByRole('button', { name: 'Show crashes.log' }))
+  await user.click(within(host).getByRole('button', { name: 'Show crash.log' }))
   await act(async () => setDir('/b'))
   await settle()
   expectAbsent(host.querySelector('pre.diag-tail'))
@@ -257,53 +259,14 @@ async function withClipboard(opts: Opts, fn: (host: HTMLElement, written: string
   }
 }
 
-test('Copy diagnostics copies the report, which has no folder path, and no dsound section for an empty log', async () => {
+test('Copy diagnostics copies the report, which has no folder path, and reads no log', async () => {
   await withClipboard({ state: STATES.full, located: '/game', overrides: { read_log_tail: () => '' } }, async (host, written, fake) => {
     await user.click(within(debugging(host)).getByRole('button', { name: en['diag.copy'] }))
     await settle()
-    expect(fake.callsOf('read_log_tail')).toEqual([{ dir: '/game', target: 'DsoundLog' }])
+    expect(fake.callsOf('read_log_tail')).toEqual([])
     expect(written).toHaveLength(1)
     expect(written[0]).toContain('blackops3patch installer 0.0.1 (commit 0123456789ab)')
     expect(written[0]).not.toContain('/game')
     expect(written[0]).not.toContain('dsound log')
-  })
-})
-
-test('Copy diagnostics includes the dsound log tail when it has content', async () => {
-  const tail = '--- launch: pid 4, tick 9 ---\r\nLoadLibrary failed: 126.\r\n'
-  await withClipboard(
-    { state: STATES.full, located: '/game', overrides: { read_log_tail: ({ target }: { target: string }) => (target === 'DsoundLog' ? tail : '') } },
-    async (host, written) => {
-      await user.click(within(debugging(host)).getByRole('button', { name: en['diag.copy'] }))
-      await settle()
-      expect(written[0]).toContain('dsound log (tail):\n--- launch: pid 4, tick 9 ---\nLoadLibrary failed: 126.\n')
-      within(debugging(host)).getByRole('button', { name: en['action.copied'] })
-    },
-  )
-})
-
-test('Copy diagnostics still copies when the dsound log cannot be read, and reads none without a game folder', async () => {
-  await withClipboard(
-    {
-      state: STATES.full,
-      located: '/game',
-      overrides: {
-        read_log_tail: () => {
-          throw 'LOG_MISSING'
-        },
-      },
-    },
-    async (host, written) => {
-      await user.click(within(debugging(host)).getByRole('button', { name: en['diag.copy'] }))
-      await settle()
-      expect(written).toHaveLength(1)
-      expect(written[0]).not.toContain('dsound log')
-    },
-  )
-  await withClipboard({ state: STATES.noFolder, located: null }, async (host, written, fake) => {
-    await user.click(within(debugging(host)).getByRole('button', { name: t('diag.copy') }))
-    await settle()
-    expect(fake.callsOf('read_log_tail')).toEqual([])
-    expect(written).toHaveLength(1)
   })
 })

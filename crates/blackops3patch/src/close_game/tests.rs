@@ -186,7 +186,7 @@ fn child() {
         }
         "no-window" => {
             assert!(crate::paths::create_data_dir());
-            crate::exceptions::open_log();
+            logging::install(crate::log_target());
             close_game(2)
         }
         "dialog" => {
@@ -268,7 +268,7 @@ fn a_game_that_does_not_quit_is_ended_without_an_error_and_logged() {
     let own = dir.join("child.exe");
     std::fs::copy(&exe, &own).unwrap();
     let code = run_exe(&own, "no-window");
-    let log = contracts::files::data_dir(&dir).join(contracts::files::CRASH_LOG);
+    let log = contracts::files::data_dir(&dir).join(contracts::files::TRACE_LOG);
     let log = std::fs::read_to_string(log).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(code, Some(0));

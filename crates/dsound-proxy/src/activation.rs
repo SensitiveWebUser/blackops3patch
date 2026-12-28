@@ -42,11 +42,19 @@ pub trait ActivationOs {
     fn log(&mut self, line: &str);
     fn resolve(&mut self, name: &str) -> Option<Self::Proc>;
     fn call_activate(&mut self, proc: Self::Proc);
-    fn show_not_protected(&mut self);
+    fn show_not_protected(&mut self, code: Option<u32>);
 }
 
 pub const NOT_PROTECTED_CAPTION: &str = "BlackOps3Patch";
 pub const NOT_PROTECTED_TEXT: &str = "BlackOps3Patch is NOT protecting this game.\n\nIts main file, blackops3patch.dll, is missing or could not be loaded. Antivirus software may have removed or blocked it.\n\nClose the game, open the BlackOps3Patch installer and choose Repair. If this comes back, allow blackops3patch.dll in your antivirus and choose Repair again. Until then, do not play online.\n\nTo play without BlackOps3Patch, uninstall it with the installer.";
+
+/// What the box says. The code tells a blocked file from a missing one.
+pub fn not_protected_text(code: Option<u32>) -> String {
+    match code {
+        Some(code) => format!("{NOT_PROTECTED_TEXT}\n\nWindows error code: {code}"),
+        None => NOT_PROTECTED_TEXT.to_owned(),
+    }
+}
 
 fn module_missing_line() -> String {
     format!("activation: {PATCH_DLL} module handle not found; aborting activation.\r\n")
@@ -67,16 +75,16 @@ fn wait_for_window(os: &mut impl ActivationOs) -> WaitOutcome {
     })
 }
 
-pub fn warn_not_protected(os: &mut impl ActivationOs) {
+pub fn warn_not_protected(os: &mut impl ActivationOs, code: Option<u32>) {
     wait_for_window(os);
     os.sleep(ACTIVATION_DELAY_MS);
-    os.show_not_protected();
+    os.show_not_protected(code);
 }
 
 pub fn activate(os: &mut impl ActivationOs) {
     if !os.patch_loaded() {
         os.log(&module_missing_line());
-        warn_not_protected(os);
+        warn_not_protected(os, None);
         return;
     }
     let outcome = wait_for_window(os);
@@ -90,7 +98,7 @@ pub fn activate(os: &mut impl ActivationOs) {
         Some(p) => os.call_activate(p),
         None => {
             os.log(&export_missing_line(ACTIVATE));
-            os.show_not_protected();
+            os.show_not_protected(None);
         }
     }
 }
@@ -108,7 +116,7 @@ mod tests {
         Log(String),
         Resolve(String),
         Activate,
-        NotProtected,
+        NotProtected(Option<u32>),
     }
 
     struct Fake {
@@ -158,8 +166,8 @@ mod tests {
             assert_eq!(proc, 1);
             self.ev.push(Ev::Activate);
         }
-        fn show_not_protected(&mut self) {
-            self.ev.push(Ev::NotProtected);
+        fn show_not_protected(&mut self, code: Option<u32>) {
+            self.ev.push(Ev::NotProtected(code));
         }
     }
 
@@ -246,7 +254,7 @@ mod tests {
                 Ev::Sleep(ACTIVATION_DELAY_MS),
                 Ev::Resolve("blackops3patch_activate".into()),
                 log("activation: blackops3patch_activate not found in blackops3patch.dll.\r\n"),
-                Ev::NotProtected,
+                Ev::NotProtected(None),
             ]
         );
     }
@@ -266,7 +274,7 @@ mod tests {
                 ),
                 Ev::Probe,
                 Ev::Sleep(ACTIVATION_DELAY_MS),
-                Ev::NotProtected,
+                Ev::NotProtected(None),
             ]
         );
     }
@@ -277,7 +285,7 @@ mod tests {
             window_on_probe: Some(3),
             ..Fake::default()
         };
-        warn_not_protected(&mut f);
+        warn_not_protected(&mut f, Some(126));
         let p = Ev::Sleep(POLL_INTERVAL_MS);
         let want = [
             Ev::Probe,
@@ -286,21 +294,28 @@ mod tests {
             p,
             Ev::Probe,
             Ev::Sleep(ACTIVATION_DELAY_MS),
-            Ev::NotProtected,
+            Ev::NotProtected(Some(126)),
         ];
         assert_eq!(f.ev, want);
         let mut f = Fake {
             window_on_probe: None,
             ..Fake::default()
         };
-        warn_not_protected(&mut f);
-        assert_eq!(f.ev.iter().filter(|e| **e == Ev::NotProtected).count(), 1);
+        warn_not_protected(&mut f, Some(126));
+        assert_eq!(
+            f.ev.iter()
+                .filter(|e| **e == Ev::NotProtected(Some(126)))
+                .count(),
+            1
+        );
     }
 
     #[test]
     fn the_warning_names_the_file_and_what_to_do() {
         for part in [PATCH_DLL, "Antivirus", "Repair", "do not play online"] {
-            assert!(NOT_PROTECTED_TEXT.contains(part), "{part}");
+            assert!(not_protected_text(None).contains(part), "{part}");
         }
+        assert!(not_protected_text(Some(126)).ends_with("Windows error code: 126"));
+        assert!(!not_protected_text(None).contains("error code"));
     }
 }

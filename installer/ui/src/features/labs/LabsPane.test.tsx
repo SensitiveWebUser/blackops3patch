@@ -22,6 +22,7 @@ const BETAS = (modes: Record<string, string>) => Object.entries(modes).map(([id,
 const CHECKED = (betaActivity: { id: BetaId; blocked: number; would: number; recorded: number }[]) => ({
   session: { kind: 'checked' as const, at: null, counted: 20, off: 0, not_active_count: 0, not_active: [], online_refused: false, rows_missing: false },
   beta_activity: betaActivity,
+  activity_counted: true,
   log_modified_secs: 1,
   installed_secs: 1,
   launch_option_confirmed: true,

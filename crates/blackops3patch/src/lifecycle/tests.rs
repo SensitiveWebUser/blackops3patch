@@ -31,7 +31,8 @@ enum Ev {
     IdleFn,
     OneShots(bool),
     Watcher,
-    CrashLog(String),
+    Note(String),
+    Always(Level, String),
     Notice(Vec<&'static str>),
     StartAuth,
     AuthUnavailable,
@@ -166,17 +167,10 @@ fn healthy_hooks() -> crate::hooks::Report {
     hooks_with(45, 0, &[("hkNetA", true), ("hkNetB", true)])
 }
 
-const BOB_SESSION: &str =
-    "| name=\"Bob\" | friendsOnly=1 | privacyMode=0 | autoInstallMods=0 | password=set";
+const BOB_SESSION: &str = "| friendsOnly=1 | privacyMode=0 | autoInstallMods=0 | password=set";
 
 fn bob_session() -> String {
     format!("session: {VERSION_COMMIT} {BOB_SESSION}")
-}
-
-fn bob_session_without_name() -> String {
-    format!(
-        "session: {VERSION_COMMIT} | friendsOnly=1 | privacyMode=0 | autoInstallMods=0 | password=set"
-    )
 }
 
 impl Activation for Fake {
@@ -198,6 +192,9 @@ impl Activation for Fake {
                 .push((line.to_string(), held));
         }
         self.push(Ev::Log(level, line.to_string()));
+    }
+    fn log_always(&self, level: Level, line: fmt::Arguments<'_>) {
+        self.push(Ev::Always(level, line.to_string()));
     }
     fn log_on(&self) -> bool {
         self.log_on.get()
@@ -291,6 +288,9 @@ impl Protect for Fake {
             .find(|(i, _)| *i == id)
             .map(|&(_, m)| m)
     }
+    fn log_always(&self, level: Level, line: fmt::Arguments<'_>) {
+        self.push(Ev::Log(level, line.to_string()));
+    }
     fn write_name_to_game(&self) {
         self.push(Ev::NameToGame);
     }
@@ -302,8 +302,8 @@ impl Protect for Fake {
         self.push(Ev::Steam);
         self.steam.get()
     }
-    fn write_crash_log(&self, line: fmt::Arguments<'_>) {
-        self.push(Ev::CrashLog(line.to_string()));
+    fn note(&self, line: fmt::Arguments<'_>) {
+        self.push(Ev::Note(line.to_string()));
     }
     fn queue_degraded_notice(&self, summary: crate::report::DegradedSummary) {
         self.push(Ev::Notice(summary.protective_names().to_vec()));
@@ -339,10 +339,7 @@ impl Protect for Fake {
         self.watcher_starts.get()
     }
     fn session(&self) -> Session {
-        let mut name = [0u8; 16];
-        name[..3].copy_from_slice(b"Bob");
         Session {
-            name,
             friends_only: true,
             privacy_mode: false,
             auto_install_mods: false,
@@ -569,14 +566,10 @@ fn protection_install_runs_in_order_then_sets_installed() {
             log(Level::Info, crate::net::auth::dedicated::MSG_UNAVAILABLE),
             Ev::Watcher,
             log(Level::Info, &bob_session()),
-            Ev::CrashLog(bob_session_without_name()),
             log(
                 Level::Info,
                 "session: hooks created=45 failed=0 protective_failed=0"
             ),
-            Ev::CrashLog(String::from(
-                "session: hooks created=45 failed=0 protective_failed=0"
-            )),
             log(Level::Info, "protect: modes TST-001=observe(beta)"),
         ]
     );
@@ -611,31 +604,18 @@ fn session_line_carries_hook_counts() {
         [
             bob_session(),
             String::from("session: hooks created=43 failed=2 protective_failed=1"),
-            String::from("install: running without protections: hkNetA"),
             String::from("protect: modes TST-001=observe(beta)"),
         ]
     );
-    let crash: Vec<String> = f
+    let notes: Vec<String> = f
         .take()
         .into_iter()
         .filter_map(|e| match e {
-            Ev::CrashLog(s) => Some(s),
+            Ev::Note(s) => Some(s),
             _ => None,
         })
         .collect();
-    assert_eq!(
-        crash,
-        [
-            bob_session_without_name(),
-            logs[at + 1].clone(),
-            logs[at + 2].clone(),
-        ]
-    );
-    assert!(
-        crash
-            .iter()
-            .all(|l| !l.contains("Bob") && !l.contains("name="))
-    );
+    assert_eq!(notes, ["install: running without protections: hkNetA"]);
 }
 
 #[test]
@@ -787,12 +767,11 @@ fn assert_auth_down(
     assert_eq!(ev.contains(&Ev::StartAuth), worker);
     let marks = ev.iter().filter(|e| **e == Ev::AuthUnavailable).count();
     assert_eq!(marks, usize::from(!worker));
-    let logged: Vec<&Ev> = ev
+    let told: Vec<&Ev> = ev
         .iter()
-        .filter(|e| matches!(e, Ev::Log(_, l) if l.contains("peer authentication")))
+        .filter(|e| matches!(e, Ev::Note(l) if l.contains("peer authentication")))
         .collect();
-    assert_eq!(logged, [&log(Level::Warn, line)]);
-    assert!(ev.contains(&Ev::CrashLog(line.to_owned())));
+    assert_eq!(told, [&Ev::Note(line.to_owned())]);
     assert_eq!(ev.iter().filter(|e| matches!(e, Ev::Notice(_))).count(), 1);
     assert!(lc.installed.load(Ordering::Relaxed), "log-and-continue");
     let summary = f.notice.borrow_mut().take().expect("a notice was queued");
@@ -877,7 +856,7 @@ fn a_code_fix_that_did_not_stick_is_told_to_the_player() {
         protection_install(&lc, true, &healthy_hooks(), &f);
         assert_eq!(f.auth.mode(), crate::net::auth::AuthMode::Ready, "{name}");
         let line = format!("install: running without protections: {name}");
-        assert!(f.take().contains(&Ev::CrashLog(line)), "{name}");
+        assert!(f.take().contains(&Ev::Note(line)), "{name}");
         let summary = f.notice.borrow_mut().take().expect("a notice was queued");
         assert_eq!(summary.protective_names(), [name]);
     }
@@ -1129,11 +1108,8 @@ fn name_sites_cover_every_fixed_copy_once() {
 }
 
 #[test]
-fn session_line_reports_none_and_escapes_non_utf8_name_bytes() {
-    let mut name = [0u8; 16];
-    name[..4].copy_from_slice(b"A\xFFB\0");
+fn the_session_line_has_the_settings_and_no_player_name() {
     let s = Session {
-        name,
         friends_only: false,
         privacy_mode: true,
         auto_install_mods: true,
@@ -1142,21 +1118,42 @@ fn session_line_reports_none_and_escapes_non_utf8_name_bytes() {
     assert_eq!(
         s.to_string(),
         format!(
-            "session: {VERSION_COMMIT} | name=\"A\\xFFB\" | friendsOnly=0 | privacyMode=1 | autoInstallMods=1 | password=none"
+            "session: {VERSION_COMMIT} | friendsOnly=0 | privacyMode=1 | autoInstallMods=1 | password=none"
         )
     );
 }
 
 #[test]
-fn a_full_16_byte_name_without_nul_is_printed_whole() {
-    let s = Session {
-        name: *b"ABCDEFGHIJKLMNOP",
-        friends_only: false,
-        privacy_mode: false,
-        auto_install_mods: false,
-        password_set: false,
-    };
-    assert!(s.to_string().contains("name=\"ABCDEFGHIJKLMNOP\""));
+fn a_start_with_the_log_off_still_writes_what_the_installer_reads() {
+    let lc = Lifecycle::new();
+    let f = Fake::new();
+    f.log_on.set(false);
+    *f.canned_checklist.borrow_mut() = vec![
+        (Level::Info, String::from("protect: TST-001 enforce active")),
+        (Level::Info, String::from("protect: TST-002 off")),
+        (
+            Level::Warn,
+            String::from("protect: TST-003 enforce NOT ACTIVE: x"),
+        ),
+        (Level::Warn, String::from("protect: checklist v1: verdict")),
+    ];
+    run_patching(&lc, &f);
+    let always: Vec<String> = f
+        .take()
+        .into_iter()
+        .filter_map(|e| match e {
+            Ev::Always(_, s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        always,
+        [
+            "protect: TST-002 off",
+            "protect: TST-003 enforce NOT ACTIVE: x",
+            "protect: checklist v1: verdict",
+        ]
+    );
 }
 
 fn verdict(f: &Fake) -> String {

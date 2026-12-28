@@ -21,19 +21,6 @@ pub fn sibling_path(module_path: &[u16], leaf: &str) -> Option<Vec<u16>> {
     Some(out)
 }
 
-pub fn data_dir_path(module_path: &[u16]) -> Option<Vec<u16>> {
-    sibling_path(module_path, contracts::files::DATA_DIR)
-}
-
-pub fn log_file_path(module_path: &[u16]) -> Option<Vec<u16>> {
-    let leaf = format!(
-        "{}\\{}",
-        contracts::files::DATA_DIR,
-        contracts::files::PROXY_LOG
-    );
-    sibling_path(module_path, &leaf)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,20 +63,5 @@ mod tests {
         };
         assert_eq!(sibling_path(&at(240), leaf).map(|p| p.len()), Some(259));
         assert_eq!(sibling_path(&at(241), leaf), None);
-    }
-
-    #[test]
-    fn the_log_lives_in_the_patch_folder_beside_the_proxy() {
-        let module = w(r"C:\Games\BO3\dsound.dll");
-        assert_eq!(
-            data_dir_path(&module),
-            Some(w(r"C:\Games\BO3\blackops3patch"))
-        );
-        assert_eq!(
-            log_file_path(&module),
-            Some(w(r"C:\Games\BO3\blackops3patch\blackops3patch-dsound.log"))
-        );
-        assert_eq!(data_dir_path(&w("dsound.dll")), None);
-        assert_eq!(log_file_path(&[]), None);
     }
 }

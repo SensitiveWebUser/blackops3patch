@@ -4,19 +4,14 @@
 use contracts::files::PATCH_DLL;
 
 pub trait AttachOs {
-    fn create_data_dir(&mut self);
-    fn log_size(&mut self) -> Option<u64>;
-    fn truncate_log(&mut self);
     fn log(&mut self, line: &str);
-    fn process_id(&mut self) -> u32;
-    fn tick_count(&mut self) -> u32;
     fn pin_self(&mut self) -> bool;
     fn module_path(&mut self) -> Vec<u16>;
     fn load_library(&mut self, path: &[u16]) -> Result<(), u32>;
     fn load_library_app_dir(&mut self, name: &[u16]) -> Result<(), u32>;
-    fn output_debug_string(&mut self, text: &str);
     fn spawn_activation(&mut self) -> Result<(), u32>;
-    fn spawn_warning(&mut self) -> Result<(), u32>;
+    /// `code` is why Windows did not load the patch.
+    fn spawn_warning(&mut self, code: u32) -> Result<(), u32>;
 }
 
 const PIN_WARNING: &str = "warning: could not pin this module against unload.\r\n";
@@ -31,36 +26,19 @@ fn load_failed_prefix() -> String {
 
 const CREATE_THREAD_FAILED_PREFIX: &str = "activation: CreateThread failed - Win32 error code ";
 
-fn debug_string(loaded: bool) -> String {
-    if loaded {
-        format!("blackops3patch: dsound proxy loaded {PATCH_DLL} successfully.")
-    } else {
-        format!("blackops3patch: dsound proxy could not load {PATCH_DLL}.")
-    }
-}
-
 pub fn attach(os: &mut impl AttachOs) {
-    os.create_data_dir();
-    if os.log_size().is_some_and(crate::should_truncate_log) {
-        os.truncate_log();
-    }
-    let (pid, tick) = (os.process_id(), os.tick_count());
-    os.log(&crate::launch_line(pid, tick));
-
     if !os.pin_self() {
         os.log(PIN_WARNING);
     }
-
-    let loaded = load_patch(os);
-    match loaded {
-        Ok(()) => os.log(&loaded_line()),
-        Err(code) => os.log(&crate::win32_error_line(&load_failed_prefix(), code)),
-    }
-    os.output_debug_string(&debug_string(loaded.is_ok()));
-
-    let spawned = match loaded {
-        Ok(()) => os.spawn_activation(),
-        Err(_) => os.spawn_warning(),
+    let spawned = match load_patch(os) {
+        Ok(()) => {
+            os.log(&loaded_line());
+            os.spawn_activation()
+        }
+        Err(code) => {
+            os.log(&crate::win32_error_line(&load_failed_prefix(), code));
+            os.spawn_warning(code)
+        }
     };
     if let Err(code) = spawned {
         os.log(&crate::win32_error_line(CREATE_THREAD_FAILED_PREFIX, code));
@@ -68,7 +46,8 @@ pub fn attach(os: &mut impl AttachOs) {
 }
 
 /// Sibling path first, then the application directory only (the default search order would try
-/// the working directory and `PATH`). When both fail the fallback's error is logged.
+/// the working directory and `PATH`). When both fail the fallback's error is
+/// reported.
 fn load_patch(os: &mut impl AttachOs) -> Result<(), u32> {
     if let Some(path) = crate::sibling_path(&os.module_path(), PATCH_DLL)
         && os.load_library(&path).is_ok()
@@ -86,20 +65,16 @@ mod tests {
 
     #[derive(Debug, PartialEq, Eq, Clone)]
     enum Ev {
-        CreateDir,
-        Truncate,
         Log(String),
         Pin,
         Load(String),
         LoadAppDir(String),
-        Ods(String),
         Spawn,
-        SpawnWarning,
+        SpawnWarning(u32),
     }
 
     struct Fake {
         ev: Vec<Ev>,
-        log_size: Option<u64>,
         pin_ok: bool,
         module_path: String,
         loads: VecDeque<Result<(), u32>>,
@@ -110,7 +85,6 @@ mod tests {
         fn default() -> Self {
             Fake {
                 ev: Vec::new(),
-                log_size: None,
                 pin_ok: true,
                 module_path: r"C:\Games\BO3\dsound.dll".into(),
                 loads: VecDeque::from([Ok(())]),
@@ -120,23 +94,8 @@ mod tests {
     }
 
     impl AttachOs for Fake {
-        fn create_data_dir(&mut self) {
-            self.ev.push(Ev::CreateDir);
-        }
-        fn log_size(&mut self) -> Option<u64> {
-            self.log_size
-        }
-        fn truncate_log(&mut self) {
-            self.ev.push(Ev::Truncate);
-        }
         fn log(&mut self, line: &str) {
             self.ev.push(Ev::Log(line.into()));
-        }
-        fn process_id(&mut self) -> u32 {
-            1234
-        }
-        fn tick_count(&mut self) -> u32 {
-            5678
         }
         fn pin_self(&mut self) -> bool {
             self.ev.push(Ev::Pin);
@@ -154,24 +113,18 @@ mod tests {
                 .push(Ev::LoadAppDir(String::from_utf16(name).unwrap()));
             self.loads.pop_front().expect("unexpected load")
         }
-        fn output_debug_string(&mut self, text: &str) {
-            self.ev.push(Ev::Ods(text.into()));
-        }
         fn spawn_activation(&mut self) -> Result<(), u32> {
             self.ev.push(Ev::Spawn);
             self.spawn
         }
-        fn spawn_warning(&mut self) -> Result<(), u32> {
-            self.ev.push(Ev::SpawnWarning);
+        fn spawn_warning(&mut self, code: u32) -> Result<(), u32> {
+            self.ev.push(Ev::SpawnWarning(code));
             self.spawn
         }
     }
 
-    const LAUNCH: &str = "--- launch: pid 1234, tick 5678 ---\r\n";
     const ABS: &str = r"C:\Games\BO3\blackops3patch.dll";
     const OK_LINE: &str = "blackops3patch.dll loaded successfully.\r\n";
-    const OK_ODS: &str = "blackops3patch: dsound proxy loaded blackops3patch.dll successfully.";
-    const FAIL_ODS: &str = "blackops3patch: dsound proxy could not load blackops3patch.dll.";
 
     fn log(s: &str) -> Ev {
         Ev::Log(s.into())
@@ -183,15 +136,7 @@ mod tests {
         attach(&mut f);
         assert_eq!(
             f.ev,
-            vec![
-                Ev::CreateDir,
-                log(LAUNCH),
-                Ev::Pin,
-                Ev::Load(ABS.into()),
-                log(OK_LINE),
-                Ev::Ods(OK_ODS.into()),
-                Ev::Spawn,
-            ]
+            vec![Ev::Pin, Ev::Load(ABS.into()), log(OK_LINE), Ev::Spawn,]
         );
     }
 
@@ -205,13 +150,10 @@ mod tests {
         assert_eq!(
             f.ev,
             vec![
-                Ev::CreateDir,
-                log(LAUNCH),
                 Ev::Pin,
                 Ev::Load(ABS.into()),
                 Ev::LoadAppDir("blackops3patch.dll".into()),
                 log(OK_LINE),
-                Ev::Ods(OK_ODS.into()),
                 Ev::Spawn,
             ]
         );
@@ -227,14 +169,11 @@ mod tests {
         assert_eq!(
             f.ev,
             vec![
-                Ev::CreateDir,
-                log(LAUNCH),
                 Ev::Pin,
                 Ev::Load(ABS.into()),
                 Ev::LoadAppDir("blackops3patch.dll".into()),
                 log("blackops3patch.dll failed to load - Win32 error code 126.\r\n"),
-                Ev::Ods(FAIL_ODS.into()),
-                Ev::SpawnWarning,
+                Ev::SpawnWarning(126),
             ]
         );
     }
@@ -249,12 +188,9 @@ mod tests {
         assert_eq!(
             f.ev,
             vec![
-                Ev::CreateDir,
-                log(LAUNCH),
                 Ev::Pin,
                 Ev::LoadAppDir("blackops3patch.dll".into()),
                 log(OK_LINE),
-                Ev::Ods(OK_ODS.into()),
                 Ev::Spawn,
             ]
         );
@@ -283,38 +219,8 @@ mod tests {
         };
         attach(&mut f);
         assert_eq!(
-            &f.ev[1..5],
-            &[log(LAUNCH), Ev::Pin, log(PIN_WARNING), Ev::Load(ABS.into())]
+            &f.ev[..3],
+            &[Ev::Pin, log(PIN_WARNING), Ev::Load(ABS.into())]
         );
-    }
-
-    #[test]
-    fn oversized_log_truncated_before_launch_line() {
-        let mut f = Fake {
-            log_size: Some(65_537),
-            ..Fake::default()
-        };
-        attach(&mut f);
-        assert_eq!(&f.ev[..3], &[Ev::CreateDir, Ev::Truncate, log(LAUNCH)]);
-
-        let mut f = Fake {
-            log_size: Some(65_536),
-            ..Fake::default()
-        };
-        attach(&mut f);
-        assert_eq!(&f.ev[..2], &[Ev::CreateDir, log(LAUNCH)]);
-    }
-
-    #[test]
-    fn data_dir_is_created_before_the_first_log_access() {
-        for log_size in [None, Some(0), Some(65_537)] {
-            let mut f = Fake {
-                log_size,
-                ..Fake::default()
-            };
-            attach(&mut f);
-            assert_eq!(f.ev.first(), Some(&Ev::CreateDir));
-            assert_eq!(f.ev.iter().filter(|e| **e == Ev::CreateDir).count(), 1);
-        }
     }
 }

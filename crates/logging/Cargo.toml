@@ -2,7 +2,7 @@
 # Copyright (C) 2026 The BlackOps3Patch Authors
 [package]
 name = "blackops3patch-logging"
-description = "The opt-in trace log: fixed-buffer lines, rotation, crash-safe emergency path"
+description = "The log: fixed-buffer lines, rotation, recent events for a crash entry"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

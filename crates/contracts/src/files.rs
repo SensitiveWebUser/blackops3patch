@@ -9,11 +9,17 @@ pub const PROXY_DLL: &str = "dsound.dll";
 pub const DATA_DIR: &str = "blackops3patch";
 pub const CONF_FILE: &str = "blackops3patch.conf";
 pub const MODS_ANSWERS_FILE: &str = "blackops3patch-mods.conf";
-pub const TRACE_LOG: &str = "blackops3patch_trace.log";
-pub const TRACE_LOG_ROTATED: &str = "blackops3patch_trace.log.1";
-pub const CRASH_LOG: &str = "crashes.log";
-pub const START_FILE: &str = "last-start.txt";
-pub const PROXY_LOG: &str = "blackops3patch-dsound.log";
+pub const TRACE_LOG: &str = "blackops3patch.log";
+pub const TRACE_LOG_ROTATED: &str = "blackops3patch.old.log";
+pub const CRASH_LOG: &str = "crash.log";
+/// Names from older versions. An install removes them.
+pub const RETIRED_FILES: [&str; 5] = [
+    "blackops3patch_trace.log",
+    "blackops3patch_trace.log.1",
+    "crashes.log",
+    "last-start.txt",
+    "blackops3patch-dsound.log",
+];
 pub const PROXY_BACKUP: &str = "dsound.dll.before-blackops3patch";
 pub const PROXY_MARKER: &[u8] = b"blackops3patch.dll";
 pub const DEVDUMP_MARKER: &[u8] = b"BO3P-DEVDUMP";
@@ -58,8 +64,6 @@ mod tests {
             TRACE_LOG,
             TRACE_LOG_ROTATED,
             CRASH_LOG,
-            PROXY_LOG,
-            START_FILE,
             PROXY_BACKUP,
             DEVDUMP_FILE,
         ] {
@@ -67,6 +71,23 @@ mod tests {
             assert_ne!(name, PATCH_DLL);
             assert_ne!(name, PROXY_DLL);
             assert!(!name.contains(['/', '\\']), "{name} is a bare file name");
+        }
+    }
+
+    #[test]
+    fn no_retired_name_is_in_use() {
+        for name in RETIRED_FILES {
+            assert!(
+                ![
+                    CONF_FILE,
+                    MODS_ANSWERS_FILE,
+                    TRACE_LOG,
+                    TRACE_LOG_ROTATED,
+                    CRASH_LOG,
+                    PROXY_BACKUP,
+                ]
+                .contains(&name)
+            );
         }
     }
 

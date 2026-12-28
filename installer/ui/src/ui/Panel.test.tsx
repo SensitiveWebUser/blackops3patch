@@ -69,8 +69,8 @@ test('PanelTable renders its column headings and rows', () => {
         { key: 'act', label: 'Actions', align: 'end' },
       ]}
       rows={[
-        { id: 'a', file: 'trace.log', act: <button type="button">Show</button> },
-        { id: 'b', file: 'crashes.log', act: null },
+        { id: 'a', file: 'blackops3patch.log', act: <button type="button">Show</button> },
+        { id: 'b', file: 'crash.log', act: null },
       ]}
       empty="No logs yet."
     />,
@@ -79,7 +79,7 @@ test('PanelTable renders its column headings and rows', () => {
   expect([...host.querySelectorAll('th')].map((th) => th.getAttribute('scope'))).toEqual(['col', 'col'])
   const rows = host.querySelectorAll<HTMLElement>('tbody tr')
   expect(rows.length).toBe(2)
-  expect(nth(rows, 0).querySelector<HTMLElement>('td')!.textContent).toBe('trace.log')
+  expect(nth(rows, 0).querySelector<HTMLElement>('td')!.textContent).toBe('blackops3patch.log')
   for (const cell of [nth(host.querySelectorAll('th'), 1), nth(nth(rows, 0).querySelectorAll('td'), 1)]) {
     expect(cell.style.textAlign).toBe('end')
     expect(cell.style.whiteSpace).toBe('nowrap')

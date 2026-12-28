@@ -52,7 +52,7 @@ Everything else is in [BUILD.md](BUILD.md).
 | `crates/contracts` | Names, file formats and values the DLLs and the installer share |
 | `crates/game-data` | Game knowledge as data: addresses, struct layouts, limits, build detection |
 | `crates/netauth`, `crates/netauth-engine` | Peer authentication: the protocol, and the engine around it |
-| `crates/pe`, `crates/logging` | PE file reader, trace log |
+| `crates/pe`, `crates/logging` | PE file reader, log |
 | `crates/fuzz` | Fuzz targets. Never shipped |
 | `installer/core`, `installer/src-tauri`, `installer/ui` | The installer's logic, Tauri shell and React interface |
 | `protections/` | One manifest per area, listing every protection with its code and tests |
@@ -71,7 +71,7 @@ Inside `crates/blackops3patch/src`:
 | `steam/` | Replaced Steam interface functions, friends list, chat filter |
 | `lua/` | Limits on what game scripts can load, open and start |
 | `game/` | Everything else: menus, cinematics, campaign fixes, text |
-| `exceptions/` | Crash recovery and `crashes.log` |
+| `exceptions/` | Crash recovery and `crash.log` |
 | `protections/` | Switchable protections: checks, modes, counters |
 | `attacks/` | Tests that feed each protection hostile input |
 | `config_watch.rs`, `settings.rs` | Live settings |

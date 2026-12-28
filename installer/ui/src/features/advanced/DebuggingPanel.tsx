@@ -34,15 +34,7 @@ export default function DebuggingPanel({ info, dir, state, lastSession = null, c
   const elevated = info.elevated === true
   const crashes = useCrashLog(dir, state, locked)
 
-  const copyDiagnostics = async () => {
-    let dsoundTail = ''
-    if (!locked) {
-      try {
-        dsoundTail = await ipc.readLogTail(dir, 'DsoundLog')
-      } catch {}
-    }
-    return copyText(diagnosticsReport({ info, state, lastSession, dsoundTail }))
-  }
+  const copyDiagnostics = () => copyText(diagnosticsReport({ info, state, lastSession }))
 
   return (
     <Panel

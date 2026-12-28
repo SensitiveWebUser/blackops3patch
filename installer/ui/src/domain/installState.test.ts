@@ -242,6 +242,7 @@ test('an unconfirmed Linux install is not green, and Play does not ask', () => {
 const checked = (n: number, confirmed = true): LastSessionReport => ({
   session: { kind: 'checked', at: null, counted: 20, off: 0, not_active_count: n, not_active: [], online_refused: false, rows_missing: false },
   beta_activity: [],
+  activity_counted: true,
   log_modified_secs: null,
   installed_secs: null,
   launch_option_confirmed: confirmed,

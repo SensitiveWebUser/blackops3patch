@@ -84,16 +84,16 @@ pub const UNPROTECTED_NOTICE: &str = "BlackOps3Patch developer build: image dump
     normal BlackOps3Patch files back.";
 
 pub const FAILED_NOTICE: &str = "BlackOps3Patch developer build: the image dump FAILED.\n\n\
-    No new dump was written. The reason is in blackops3patch_trace.log, in the blackops3patch \
+    No new dump was written. The reason is in blackops3patch.log, in the blackops3patch \
     folder. If there is no log, the disk is full or that folder cannot be written to.";
 
 pub const CRASH_DRILL_NOTICE: &str = "BlackOps3Patch developer build: crash log test.\n\n\
-    60 seconds after you press OK the game will stop on purpose. Then end it and look at crashes.log, \
+    60 seconds after you press OK the game will stop on purpose. Then end it and look at crash.log, \
     in the blackops3patch folder.\n\nIf the game still runs after 2 minutes, the test FAILED.";
 
 pub const CRASH_DRILL_NOT_RUN: &str = "BlackOps3Patch developer build: the crash log test did NOT run.\n\n\
-    The patch could not install its crash handler. The reason is in the blackops3patch folder: \
-    crashes.log, and blackops3patch_trace.log if the debug log is on.";
+    The patch could not install its crash handler. The reason is in blackops3patch.log, \
+    in the blackops3patch folder.";
 
 struct Percent(Option<u32>);
 
@@ -380,7 +380,7 @@ pub mod live {
 
     fn drill_crash(lc: &crate::lifecycle::Lifecycle, act: &impl crate::lifecycle::Activation) {
         crate::paths::create_data_dir();
-        crate::exceptions::open_log();
+        crate::exceptions::prepare_log();
         note(format_args!("starting"));
         crate::lifecycle::run_patching(lc, act);
         if lc.exception_hook_state() != crate::lifecycle::ExcHookState::Installed {
@@ -408,12 +408,13 @@ pub mod live {
 
     fn start_image_only(base: usize) {
         crate::paths::create_data_dir();
-        if let Some(dir) = crate::paths::known_data_dir() {
-            let _ = std::fs::remove_file(dir.join(contracts::files::START_FILE));
-        }
         crate::log_target().set_banner(format_args!("{}", contracts::version::VERSION_FULL));
         logging::install(crate::log_target());
         logging::set_enabled(true);
+        logging::event(
+            contracts::start::TAG,
+            format_args!("developer image dump, nothing is installed"),
+        );
         let spawned = std::thread::Builder::new()
             .name(String::from("blackops3patch-devdump"))
             .spawn(move || run_image_only(&LiveImage { base }));

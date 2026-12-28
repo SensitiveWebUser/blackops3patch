@@ -164,7 +164,7 @@ test('a folder that is not fully protected never counts down, and neither does u
 })
 
 test('a last start that was not fully protected never counts down, asks or launches', async () => {
-  const session = { session: { kind: 'no_log' as const }, beta_activity: [], launch_option_confirmed: false }
+  const session = { session: { kind: 'no_log' as const }, beta_activity: [], activity_counted: true, launch_option_confirmed: false }
   const starts = (['degraded', 'unfinished', 'unsupported_build', 'hooking_failed', 'integrity_failed'] as const).map((outcome) => ({
     ...session,
     last_start: { outcome, secs: 1 },
@@ -172,6 +172,7 @@ test('a last start that was not fully protected never counts down, asks or launc
   const notActive = {
     session: { kind: 'checked' as const, counted: 1, off: 0, not_active_count: 1, not_active: [], online_refused: false, rows_missing: false },
     beta_activity: [],
+    activity_counted: true,
     log_modified_secs: 2,
     launch_option_confirmed: true,
     last_start: { outcome: 'active' as const, secs: 1 },

@@ -9,10 +9,8 @@ body:
         **Issues are public.** If another player can cause the problem on purpose, stop here and report
         it privately instead (Security tab, "Report a vulnerability").
 
-        The trace log contains **your player name**, on its `session:` line, and can contain **folder
-        paths**, such as on its `mods: loadlib path` lines, which may include your Windows or Linux user
-        name; remove them if you do not want them public. Never attach `blackops3patch.conf`: it holds
-        your network password.
+        The patch does not log your player name, Steam ID, password or full folder paths. The logs can name
+        the mods and maps you play. Never attach `blackops3patch.conf`: it holds your network password.
   - type: textarea
     id: what
     attributes:
@@ -66,6 +64,6 @@ body:
       label: Logs
       description: >-
         Optional. Turn on "Debug log" (Advanced tab), make the problem happen again, then attach
-        blackops3patch_trace.log and crashes.log from the blackops3patch folder in the game folder.
-        Read them first: the trace log contains your player name, and can contain folder paths, which
-        may include your Windows or Linux user name.
+        blackops3patch.log, and crash.log if it exists, from the blackops3patch folder in the game folder.
+        Versions up to 0.3.0-beta.1 call them blackops3patch_trace.log and crashes.log. The older trace log
+        contains your player name and can contain folder paths.

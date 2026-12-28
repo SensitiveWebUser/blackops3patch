@@ -30,14 +30,19 @@ pub use crash::{
 };
 #[cfg(all(windows, feature = "devdump"))]
 pub use sys::still_in_place;
+#[cfg(all(windows, feature = "devdump"))]
+pub use sys::write_log_line;
 #[cfg(windows)]
-pub use sys::{install_hook, open_log, write_log_line, write_panic_entry};
+pub use sys::{install_hook, prepare_log, write_panic_entry};
 
 pub type ZwContinueFn = unsafe extern "system" fn(*mut c_void, u8) -> i32;
 
-#[derive(Debug, Clone, Copy)]
+/// The folder is opened at install, the file only by the first entry.
+#[derive(Debug)]
 pub struct CrashLog {
-    pub handle: usize,
+    pub folder: usize,
+    pub name: Box<[u16]>,
+    pub file: core::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, Clone, Copy)]

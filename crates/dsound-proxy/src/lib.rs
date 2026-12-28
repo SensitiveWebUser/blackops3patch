@@ -12,10 +12,9 @@ pub mod forwarders;
 #[allow(dead_code)]
 mod front;
 mod paths;
-pub mod proxy_log;
 pub mod real;
 
-pub use paths::{MAX_PATH, data_dir_path, log_file_path, sibling_path};
+pub use paths::{MAX_PATH, sibling_path};
 
 #[cfg(windows)]
 mod shell;
@@ -35,18 +34,8 @@ const fn marker<const N: usize>(src: &[u8]) -> [u8; N] {
     out
 }
 
-pub const MAX_LOG_BYTES: u64 = 64 * 1024;
-
-pub fn launch_line(pid: u32, tick: u32) -> String {
-    format!("--- launch: pid {pid}, tick {tick} ---\r\n")
-}
-
 pub fn win32_error_line(prefix: &str, code: u32) -> String {
     format!("{prefix}{code}.\r\n")
-}
-
-pub fn should_truncate_log(len: u64) -> bool {
-    len > MAX_LOG_BYTES
 }
 
 pub fn panic_line(file: &str, line: u32, msg: &str) -> String {
@@ -72,15 +61,6 @@ mod tests {
             panic_line("src/shell.rs", 42, "boom"),
             "panic: src/shell.rs:42: boom\r\n"
         );
-    }
-
-    #[test]
-    fn truncation_threshold_is_strictly_above_64_kib() {
-        assert_eq!(MAX_LOG_BYTES, 65_536);
-        assert!(!should_truncate_log(0));
-        assert!(!should_truncate_log(65_536));
-        assert!(should_truncate_log(65_537));
-        assert!(should_truncate_log(1 << 32));
     }
 
     #[test]

@@ -150,7 +150,7 @@ fn event_queue_overflow_is_counted_and_reported() {
     s.emit(&t);
     let lines = t.take();
     let expect: Vec<String> = (1..=TICK_LINES)
-        .map(|i| format!("auth: peer {i} established"))
+        .map(|i| format!("PEER peer {i} connected: has the patch, identity checked"))
         .collect();
     assert_eq!(lines, expect);
     t.advance(LOG_PERIOD_MS);
@@ -165,7 +165,10 @@ fn event_queue_overflow_is_counted_and_reported() {
     );
     s.record(Nick::from_label(1), Event::TimedOut, &t);
     s.emit(&t);
-    assert_eq!(t.take(), ["auth: peer 1 key exchange timed out"]);
+    assert_eq!(
+        t.take(),
+        ["PEER peer 1 did not answer: no patch, an old version, or no connection"]
+    );
     let held = s.ring.lock().unwrap();
     std::thread::scope(|sc| {
         sc.spawn(|| s.record(Nick::from_label(2), Event::Expired, &Capture::new()))
@@ -255,7 +258,7 @@ fn a_persistently_locked_out_peer_costs_one_line_per_window() {
     let all: Vec<&String> = out.iter().flatten().collect();
     assert!(
         all.iter()
-            .all(|l| l.starts_with("auth: peer 5 not contacted"))
+            .all(|l| l.starts_with("PEER peer 5 not contacted"))
     );
     assert_eq!(all.iter().map(|l| stands_for(l)).sum::<u64>(), 30 * 60);
 }
@@ -272,8 +275,8 @@ fn repeated_events_share_one_line() {
     assert_eq!(
         t.take(),
         [
-            "auth: peer 2 not contacted: too many failed attempts (x600)",
-            "auth: peer 3 not contacted: too many failed attempts",
+            "PEER peer 2 not contacted: too many failed attempts (x600)",
+            "PEER peer 3 not contacted: too many failed attempts",
         ]
     );
 }
@@ -323,18 +326,18 @@ fn events_render_in_plain_words() {
             "auth: peer 3 contact (we started)",
             "auth: peer 3 key exchange started (we started it)",
             "auth: peer 3 key exchange started (they started it)",
-            "auth: peer 3 established",
-            "auth: peer 3 rejected: wrong password",
-            "auth: peer 3 rejected: locked out",
-            "auth: peer 3 rejected: malformed",
-            "auth: peer 3 rejected: session table full",
-            "auth: peer 3 rejected: other",
+            "PEER peer 3 connected: has the patch, identity checked",
+            "PEER peer 3 failed the identity check: wrong password",
+            "PEER peer 3 failed the identity check: locked out",
+            "PEER peer 3 failed the identity check: malformed",
+            "PEER peer 3 failed the identity check: session table full",
+            "PEER peer 3 failed the identity check: other",
             "auth: peer 3 not started: local limit",
-            "auth: peer 3 key exchange timed out",
+            "PEER peer 3 did not answer: no patch, an old version, or no connection",
             "auth: peer 3 rekeyed",
             "auth: peer 3 session expired",
             "auth: peer 3 session evicted",
-            "auth: peer 3 not contacted: too many failed attempts",
+            "PEER peer 3 not contacted: too many failed attempts",
             "auth: dedicated server exemption armed",
             "auth: dedicated server exemption in use",
             "auth: dedicated server exemption ended",
@@ -545,7 +548,7 @@ fn emit_never_runs_under_an_auth_lock() {
     assert_eq!(
         lines,
         [
-            "auth: peer 2 established",
+            "PEER peer 2 connected: has the patch, identity checked",
             "auth: peer 2 last 5s: sealed 0, opened 1, dropped 0",
         ]
     );
@@ -594,7 +597,8 @@ proptest! {
             }
         }
         for line in text.lines() {
-            prop_assert!(line.starts_with("auth: "));
+            let line = line.strip_prefix("PEER ").unwrap_or(line);
+            prop_assert!(line.starts_with("auth: ") || line.starts_with("peer "));
             prop_assert!(line.bytes().all(|b| b.is_ascii_lowercase()
                 || b.is_ascii_digit()
                 || b" :,()?".contains(&b)), "{line}");
