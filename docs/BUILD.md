@@ -84,11 +84,15 @@ To work on the installer interface in a browser with a fake backend, run `bun ru
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | Every pull request, and `main` | The Rust tests on Windows, `cargo deny` and `bun audit`. A pull request also runs `cargo xtask check` and `cargo xtask test`; `main` runs `./build --check --test --all` instead |
+| `ci.yml` | Every pull request, and `main` | The Rust tests on Linux and Windows, `cargo deny` and `bun audit`. A pull request also runs `cargo xtask check`; `main` runs `./build --all`, then `./build --check --installer`, instead |
 | `release.yml` | A `vX.Y.Z` or `vX.Y.Z-beta.N` tag | Checks, tests and builds, then creates a draft release (a pre-release for a beta) |
 | `pages.yml` | Changes to `website/` | Tests and builds the website, and publishes it from `main` |
 | `fuzz.yml` | By hand | Fuzzes every target for a chosen time |
 | `deps.yml` | `main` | Brings the `deps` branch up to date with `main` |
+
+A new push to a pull request or to `main` stops the run before it. A release can only be tagged on a commit
+whose run finished, so to tag an older one, re-run it first while no newer run is going. `main` keeps its build
+for 7 days. No CI or release run uses a cache, and `cache-mode: none` makes GitHub refuse one.
 
 Actions, tools and container images are pinned by hash or version. Dependabot opens its updates against
 the `deps` branch, which must exist.
