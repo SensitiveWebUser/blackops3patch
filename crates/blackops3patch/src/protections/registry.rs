@@ -59,6 +59,7 @@ switches! {
     STEAM_039 = "STEAM-039", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
     STEAM_040 = "STEAM-040", Stage::Beta, Mode::Observe, Lock::Free, activity;
     STEAM_041 = "STEAM-041", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
+    STEAM_042 = "STEAM-042", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
 }
 
 #[cfg(test)]

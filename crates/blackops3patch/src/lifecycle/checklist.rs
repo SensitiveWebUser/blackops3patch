@@ -317,6 +317,7 @@ pub static NEEDS: &[(&str, &[Part])] = &[
         "STEAM-041",
         &[Hook("hkCon_PrintText"), Hook("hkUI_CountTextLines")],
     ),
+    ("STEAM-042", &[STEAM_SWAPS]),
 ];
 
 pub struct World<'a> {

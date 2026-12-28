@@ -760,6 +760,11 @@ pub static STEAM_041: Activity = Activity::new(
     ActKind::Sanitize,
     class_name::<crate::game::misc_hooks::WrappedTextClass>,
 );
+pub static STEAM_042: Activity = Activity::new(
+    "STEAM-042",
+    ActKind::Gate,
+    class_name::<super::steam::ticket_record::TicketRecordClass>,
+);
 
 pub static CFG_011: Activity = Activity::new(
     "CFG-011",
@@ -891,13 +896,13 @@ pub static TABLE: &[&Activity] = &[
     &STEAM_025, &STEAM_027, &STEAM_031, &STEAM_032, &NET_045, &NET_046, &NET_047, &STEAM_033,
     &STEAM_034, &NET_048, &NET_049, &NET_050, &NET_051, &NET_052, &NET_053, &NET_054, &NET_055,
     &NET_056, &STEAM_035, &STEAM_036, &STEAM_037, &STEAM_038, &STEAM_039, &STEAM_040, &STEAM_041,
-    &CFG_011, &CFG_015, &EXC_001, &EXC_002, &EXC_003, &EXC_004, &EXC_005, &EXC_006, &EXC_007,
-    &EXC_008, &EXC_009, &EXC_010, &EXC_011, &EXC_012, &EXC_013, &EXC_014, &EXC_015, &EXC_016,
-    &EXC_017, &EXC_018, &EXC_020, &NET_003, &NET_005, &NET_006, &NET_007, &NET_008, &NET_009,
-    &NET_010, &NET_011, &NET_012, &NET_013, &NET_015, &NET_016, &NET_017, &NET_018, &NET_019,
-    &NET_020, &NET_021, &NET_022, &NET_023, &NET_024, &NET_025, &NET_026, &NET_027, &STEAM_002,
-    &STEAM_004, &STEAM_005, &STEAM_007, &STEAM_008, &STEAM_009, &STEAM_010, &STEAM_011, &STEAM_012,
-    &STEAM_013, &STEAM_014, &STEAM_015, &STEAM_016,
+    &STEAM_042, &CFG_011, &CFG_015, &EXC_001, &EXC_002, &EXC_003, &EXC_004, &EXC_005, &EXC_006,
+    &EXC_007, &EXC_008, &EXC_009, &EXC_010, &EXC_011, &EXC_012, &EXC_013, &EXC_014, &EXC_015,
+    &EXC_016, &EXC_017, &EXC_018, &EXC_020, &NET_003, &NET_005, &NET_006, &NET_007, &NET_008,
+    &NET_009, &NET_010, &NET_011, &NET_012, &NET_013, &NET_015, &NET_016, &NET_017, &NET_018,
+    &NET_019, &NET_020, &NET_021, &NET_022, &NET_023, &NET_024, &NET_025, &NET_026, &NET_027,
+    &STEAM_002, &STEAM_004, &STEAM_005, &STEAM_007, &STEAM_008, &STEAM_009, &STEAM_010, &STEAM_011,
+    &STEAM_012, &STEAM_013, &STEAM_014, &STEAM_015, &STEAM_016,
 ];
 
 #[cfg(test)]
@@ -956,6 +961,7 @@ mod tests {
             steam::paragon_icon_index::ParagonIconIndexClass,
             steam::remote_video_url::RemoteVideoUrlClass,
             steam::require_path::RequirePathClass,
+            steam::ticket_record::TicketRecordClass,
             net::configstring_index::ConfigStringIndexClass,
             net::server_dvar::ServerDvarClass,
             crate::lua::open_url::OpenUrlClass,
@@ -1111,6 +1117,10 @@ mod tests {
             }
             crate::protections::steam::demo_xanim_cap::DemoXanimCapClass {
                 ListFull = 0 "demo-xanim-list-full",
+            }
+            crate::protections::steam::ticket_record::TicketRecordClass {
+                Short = 0 "ticket-record-short",
+                Length = 1 "ticket-record-length",
             }
             crate::protections::steam::gs_p2p_oversize::GsP2pClass {
                 Oversize = 0 "gs-p2p-oversize",

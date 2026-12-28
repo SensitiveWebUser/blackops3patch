@@ -297,3 +297,32 @@ fn steam_030_server_error_text_never_becomes_the_format() {
         assert_eq!((routed.rcx, routed.rdx), (literal, fmt));
     }
 }
+
+#[test]
+fn steam_042_malformed_ticket_messages_are_dropped() {
+    use crate::net::p2p::{P2pVerdict, classify_and_report_p2p};
+    use game_data::layout::p2p_ticket::{KIND_REQUEST, KIND_TICKET, LENGTH, RECORD_SIZE};
+    let verdict = |kind: u32, length: u32, size: usize| {
+        let mut r = vec![0u8; size];
+        r[..4].copy_from_slice(&kind.to_le_bytes());
+        r[LENGTH..LENGTH + 4].copy_from_slice(&length.to_le_bytes());
+        classify_and_report_p2p(
+            &r,
+            size as u32,
+            true,
+            || true,
+            |i| sites::read_p2p_packet(i, &CountOnly),
+            &CountOnly,
+        )
+    };
+    assert_eq!(verdict(KIND_TICKET, 240, RECORD_SIZE), P2pVerdict::Pass);
+    assert_eq!(verdict(KIND_TICKET, 0x400, RECORD_SIZE), P2pVerdict::Pass);
+    assert_eq!(verdict(KIND_TICKET, 0x401, RECORD_SIZE), P2pVerdict::Drop);
+    assert_eq!(
+        verdict(KIND_TICKET, u32::MAX, RECORD_SIZE),
+        P2pVerdict::Drop
+    );
+    assert_eq!(verdict(KIND_TICKET, 240, 0x40), P2pVerdict::Drop);
+    assert_eq!(verdict(KIND_REQUEST, 0, 0x10), P2pVerdict::Pass);
+    assert_eq!(verdict(KIND_REQUEST, 0, 0x8), P2pVerdict::Drop);
+}

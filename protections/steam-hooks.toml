@@ -1025,3 +1025,29 @@ stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
 activity = "summary"
+
+[[protection]]
+id = "STEAM-042"
+title = "Steam ticket messages between players dropped unless they have the size and declared length the game sends"
+guards = "Malformed Steam ticket messages between players"
+rust = [
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#judge",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#inspect",
+  "crates/blackops3patch/src/protections/sites.rs#read_p2p_packet",
+  "crates/blackops3patch/src/net/p2p.rs#classify_and_report_p2p",
+  "crates/blackops3patch/src/steam/sys.rs#classify_peer_packet",
+]
+tests = [
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#ticket_boundary_table",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#request_boundary_table",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#only_the_bytes_received_count",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#class_names_are_fixed",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#steam_042_switch_matches_id",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#steam_042_leaves_other_kinds_alone",
+  "crates/blackops3patch/src/protections/steam/ticket_record.rs#steam_042_passes_only_a_ticket_that_fits",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_042_malformed_ticket_messages_are_dropped",
+]
+stage = "stable"
+default_mode = "enforce"
+lock = "enforce"
+activity = "summary"

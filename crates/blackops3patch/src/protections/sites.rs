@@ -317,8 +317,8 @@ pub struct P2pInput<'a> {
 
 #[inline]
 pub fn read_p2p_packet(i: &P2pInput<'_>, t: &impl Telemetry) -> Decision {
-    let _ = (i, t);
     Decision::Continue
+        .and(|| check::<super::steam::ticket_record::TicketRecord>(&registry::STEAM_042, i, t))
 }
 
 pub struct LobbyChatInput {
