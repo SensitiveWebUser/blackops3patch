@@ -278,7 +278,7 @@ mod tests {
             (3, 1, 2, 1, 1),
             "no command is not counted"
         );
-        for value in [&b"mp_mapname"[..], b"mspreload x"] {
+        for value in [&b"mp_mapname"[..], b"mp_other", b"mspreload x"] {
             let _ = get_config_string(
                 SCRUB_INDEX,
                 false,
@@ -300,7 +300,7 @@ mod tests {
         );
         assert_eq!(
             counts(&activity::NET_022),
-            (2, 1, 1, 0),
+            (3, 2, 1, 0),
             "only scrub indices"
         );
         assert_eq!(connectionless_class(0), Some("connectionless-not-allowed"));

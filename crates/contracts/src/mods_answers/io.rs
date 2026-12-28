@@ -114,6 +114,35 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cannot_be_opened_is_an_error() {
+        let dir = temp_dir("unopenable");
+        let e = read_file(&dir.join("not\0a name")).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_interrupted_read_goes_on_and_a_failed_one_has_no_hash() {
+        use std::io::{Error, ErrorKind, Read, Result};
+        struct Reader(Vec<Result<&'static [u8]>>);
+        impl Read for Reader {
+            fn read(&mut self, out: &mut [u8]) -> Result<usize> {
+                let part = self.0.pop().unwrap_or(Ok(b""))?;
+                out[..part.len()].copy_from_slice(part);
+                Ok(part.len())
+            }
+        }
+        let hash = |kind| {
+            let parts = vec![Ok(&b"def"[..]), Err(Error::from(kind)), Ok(&b"abc"[..])];
+            hash_capped(&mut Reader(parts), HASH_CAP)
+        };
+        let whole = hash_capped(&mut &b"abcdef"[..], HASH_CAP);
+        assert!(whole.is_some());
+        assert_eq!(hash(ErrorKind::Interrupted), whole);
+        assert_eq!(hash(ErrorKind::Other), None);
+    }
+
+    #[test]
     fn a_file_past_the_read_cap_is_an_error() {
         let dir = temp_dir("cap");
         let path = dir.join(crate::files::MODS_ANSWERS_FILE);

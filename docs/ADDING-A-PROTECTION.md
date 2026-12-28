@@ -32,6 +32,11 @@ The example adds `NET-058`, called `some_check`.
 3. **Write the tests first**, in `protections/net/some_check.rs`: the smallest input with the bad shape is
    flagged, input at the legal limit passes, and a property test shows `inspect` never panics.
 
+   Add an attack test in `crates/blackops3patch/src/attacks/` that sends the hostile input through the
+   hook's own function and shows the game's handler does not run, then that a normal input still reaches
+   it. A switchable protection also gets a row in `attacks/modes.rs`, which tries it off, on observe and
+   on enforce.
+
 4. **Write the check** in the same file. `member_count.rs` is a short one to copy:
 
    ```rust

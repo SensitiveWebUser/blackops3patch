@@ -124,6 +124,17 @@ mod tests {
     }
 
     #[test]
+    fn a_block_past_the_table_is_never_read() {
+        for n in [layout::BLOCKS as u64, layout::BLOCKS as u64 + 1, 0xFFFF] {
+            let mut m = game(stored(n, 0x24));
+            let end = TABLE + layout::BLOCKS * layout::BLOCK_STRIDE;
+            m.map(end, &[0x11; 0x100]);
+            let p = describe(&m, BLOCKS, STORED, 8);
+            assert_eq!(p.map(|p| p.block), Some(None), "{n}");
+        }
+    }
+
+    #[test]
     fn describe_splits_the_value_as_the_game_does() {
         for n in 0..layout::BLOCKS as u64 {
             assert_eq!(

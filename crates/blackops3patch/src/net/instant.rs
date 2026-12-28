@@ -378,7 +378,8 @@ mod tests {
         };
         assert_eq!(run(&[b'1', 0x68, 9, 9]), 1);
         assert_eq!(run(&[b'1', 0x66, 9, 9]), 0);
-        assert_eq!(counts(&activity::NET_013), (2, 1, 1, 0));
+        assert_eq!(run(&[b'1', 0x65, 9, 9]), 0);
+        assert_eq!(counts(&activity::NET_013), (3, 1, 2, 0));
         let mut big = vec![b'1', 0x68];
         big.resize(2 + IM_BUFFER, 0);
         assert_eq!(run(&big), 0);

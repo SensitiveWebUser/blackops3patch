@@ -17,7 +17,9 @@ tests = [
   "crates/contracts/src/conf.rs#caps_apply_to_the_trimmed_value",
   "crates/contracts/src/conf.rs#parsers_never_panic",
   "crates/contracts/src/conf.rs#round_trip",
+  "crates/blackops3patch/src/attacks/startup.rs#cfg_001_005_over_long_values_are_cut_and_never_logged",
 ]
+attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_001_005_over_long_values_are_cut_and_never_logged"
 activity = "startup"
 
 [[protection]]
@@ -33,7 +35,9 @@ tests = [
   "crates/contracts/src/conf.rs#friends_only_bad_value_keeps_the_current_value",
   "crates/contracts/src/conf.rs#parse_flag_vectors",
   "crates/contracts/src/conf.rs#autoinstallmods_is_on_only_for_exactly_one",
+  "crates/blackops3patch/src/attacks/startup.rs#cfg_002_only_a_clear_off_turns_friends_only_off",
 ]
+attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_002_only_a_clear_off_turns_friends_only_off"
 activity = "startup"
 
 [[protection]]
@@ -48,6 +52,7 @@ tests = [
   "crates/blackops3patch/src/settings.rs#flags_are_stored_and_logged",
   "crates/blackops3patch/src/settings.rs#the_initial_state_is_off_unset_and_empty",
 ]
+no_attack = "Groundwork: it takes no input"
 activity = "startup"
 
 [[protection]]
@@ -66,7 +71,9 @@ tests = [
   "crates/blackops3patch/src/settings.rs#name_buffer_store_cuts_at_nul_and_15_bytes_and_zero_fills",
   "crates/blackops3patch/src/settings.rs#the_name_is_trimmed_before_the_length_check",
   "crates/blackops3patch/src/settings.rs#install_and_conf_write_the_same_name_to_the_game",
+  "crates/blackops3patch/src/attacks/startup.rs#cfg_004_hostile_names_never_reach_the_game",
 ]
+attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_004_hostile_names_never_reach_the_game"
 activity = "startup"
 
 [[protection]]
@@ -84,7 +91,9 @@ tests = [
   "crates/contracts/src/password.rs#of_semantics",
   "crates/contracts/src/password.rs#of_a_string_that_starts_with_nul_is_none",
   "crates/contracts/src/password.rs#of_is_case_sensitive",
+  "crates/blackops3patch/src/attacks/startup.rs#cfg_001_005_over_long_values_are_cut_and_never_logged",
 ]
+attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_001_005_over_long_values_are_cut_and_never_logged"
 activity = "startup"
 
 [[protection]]
@@ -105,6 +114,7 @@ tests = [
   "crates/contracts/src/conf/change.rs#change_detector_error_is_no_change_and_keeps_state",
   "crates/blackops3patch/src/config_watch.rs#a_conf_unreadable_at_start_is_applied_once_it_can_be_read",
 ]
+attack = "crates/blackops3patch/src/config_watch.rs#watcher_ignores_a_filesystem_error"
 activity = "startup"
 
 [[protection]]
@@ -119,7 +129,9 @@ tests = [
   "crates/contracts/src/conf.rs#early_reader_last_match_wins",
   "crates/contracts/src/conf.rs#debuglog_line_vectors",
   "crates/blackops3patch/src/lifecycle/tests.rs#early_conf_keeps_debuglog_and_overrides_but_no_secret",
+  "crates/blackops3patch/src/attacks/startup.rs#cfg_008_before_the_build_is_known_only_harmless_settings_are_read",
 ]
+attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_008_before_the_build_is_known_only_harmless_settings_are_read"
 activity = "startup"
 
 [[protection]]
@@ -136,6 +148,7 @@ tests = [
   "crates/blackops3patch/src/attacks/game.rs#cfg_011_traversal_and_odd_mod_names_are_no_mod",
   "crates/blackops3patch/src/attacks/game.rs#cfg_011_a_safe_name_is_one_path_component",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#cfg_011_traversal_and_odd_mod_names_are_no_mod"
 activity = "summary"
 
 [[protection]]
@@ -179,6 +192,7 @@ tests = [
   "crates/blackops3patch/src/attacks/game.rs#cfg_015_lying_script_headers_are_left_alone",
   "crates/blackops3patch/src/attacks/game.rs#cfg_015_any_header_writes_only_inside_the_buffer",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#cfg_015_lying_script_headers_are_left_alone"
 activity = "summary"
 
 [[protection]]
@@ -194,6 +208,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#msvc_rand_first_matches_the_spec_vectors",
   "crates/blackops3patch/src/config_watch.rs#msvc_rand_first_stays_in_0_to_32767",
 ]
+no_attack = "It sets a value and takes no input"
 activity = "startup"
 
 [[protection]]
@@ -216,7 +231,9 @@ tests = [
   "crates/blackops3patch/src/image_load_policy.rs#the_switch_is_a_free_beta_observing_by_default",
   "crates/blackops3patch/src/lifecycle/tests.rs#run_patching_success_runs_every_step_in_order_and_latches",
   "crates/blackops3patch/src/lifecycle/tests.rs#a_failed_attempt_can_be_retried_and_then_installs",
+  "crates/blackops3patch/src/attacks/startup.rs#cfg_017_only_a_provably_local_folder_gets_the_network_rule",
 ]
+attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_017_only_a_provably_local_folder_gets_the_network_rule"
 stage = "beta"
 default_mode = "observe"
 lock = "free"

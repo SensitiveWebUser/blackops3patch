@@ -477,3 +477,478 @@ proptest! {
         prop_assert_eq!(w & !0x7C, word & !0x7C);
     }
 }
+
+struct Checksum;
+
+impl crate::net::GameNet for Checksum {
+    fn sys_checksum(&self, body: &[u8]) -> u16 {
+        body.iter()
+            .fold(7, |a, b| a.wrapping_mul(31).wrapping_add(u16::from(*b)))
+    }
+}
+
+#[test]
+fn net_003_a_packet_with_a_bad_checksum_has_no_length() {
+    use crate::net::GameNet;
+    use crate::net::checksum::verify_packet_checksum;
+    let body = [1u8, 2, 3, 4];
+    let mut packet = body.to_vec();
+    packet.extend(Checksum.sys_checksum(&body).to_le_bytes());
+    assert_eq!(verify_packet_checksum(&packet, &Checksum), 4);
+    for i in 0..packet.len() {
+        let mut bad = packet.clone();
+        bad[i] ^= 0x10;
+        assert_eq!(verify_packet_checksum(&bad, &Checksum), -1, "byte {i}");
+    }
+    for short in [&[][..], &[0]] {
+        assert_eq!(verify_packet_checksum(short, &Checksum), -1);
+    }
+}
+
+#[test]
+fn net_009_010_message_printers_and_names_never_follow_the_peer() {
+    use crate::net::print::{hk_get_msg_type_name, hk_print_debug_message, hk_print_message};
+    // SAFETY: neither replacement reads anything.
+    unsafe {
+        hk_print_message();
+        assert_eq!(hk_print_debug_message(), 0);
+    }
+    for index in [i32::MIN, -2, 0x21, 0x7FFF_FFFF] {
+        // SAFETY: an index outside the table is answered with a static string.
+        let name = unsafe { CStr::from_ptr(hk_get_msg_type_name(index)) };
+        assert_eq!(name, c"invalid", "{index}");
+    }
+    assert!(!crate::net::print::msg_type_name_is_invalid(0x20));
+}
+
+struct Bytes<'a>(&'a [u8]);
+
+impl crate::net::instant::ImReader for Bytes<'_> {
+    fn read_byte(&mut self) -> u8 {
+        let Some((first, rest)) = self.0.split_first() else {
+            return 0;
+        };
+        self.0 = rest;
+        *first
+    }
+    fn unread(&self) -> u32 {
+        self.0.len() as u32
+    }
+    fn read_data(&mut self, out: &mut [u8]) {
+        let (now, rest) = self.0.split_at(out.len());
+        out.copy_from_slice(now);
+        self.0 = rest;
+    }
+}
+
+fn instant(message: &[u8]) -> bool {
+    let handled = Cell::new(false);
+    let _ = crate::net::instant::dispatch_instant(
+        message,
+        0,
+        &mut Bytes(message),
+        |_| false,
+        |_, _| {
+            handled.set(true);
+            1
+        },
+        |i| sites::instant_dispatch(i, &CountOnly),
+        &CountOnly,
+    );
+    handled.get()
+}
+
+#[test]
+fn net_013_015_only_a_lobby_message_that_fits_is_handled() {
+    let of = |marker: u8, ty: u8, len: usize| {
+        let mut m = vec![marker, ty];
+        m.resize(len + 2, 0x41);
+        instant(&m)
+    };
+    for ty in 0..=u8::MAX {
+        assert_eq!(of(b'1', ty, 8), ty == IM_LOBBY_MESSAGE, "type {ty:#x}");
+    }
+    assert!(!of(b'2', IM_LOBBY_MESSAGE, 8));
+    assert!(of(b'1', IM_LOBBY_MESSAGE, 0x7FF));
+    assert!(!of(b'1', IM_LOBBY_MESSAGE, 0x800));
+    let claimed = |n| crate::net::instant::payload_extent(false, n);
+    assert_eq!((claimed(0x400), claimed(0x401)), (Some(0x400), None));
+    assert_eq!(claimed(u32::MAX), None);
+}
+
+#[test]
+fn net_019_the_direct_handler_does_nothing_and_is_put_back() {
+    use crate::net::vmt::{global_instant_message, vmt_slot_needs_reapply};
+    // SAFETY: the replacement reads none of its arguments.
+    let r = unsafe { global_instant_message(0, MEMBER, core::ptr::null(), 0xDEAD, u32::MAX) };
+    assert_eq!(r, 0);
+    let (game, ours) = (0x1000, 0x2000);
+    assert!(vmt_slot_needs_reapply(game, ours, game));
+    assert!(!vmt_slot_needs_reapply(ours, ours, game));
+}
+
+#[test]
+fn net_020_a_strangers_invite_is_dropped() {
+    use crate::net::admission::INVITE;
+    use crate::net::invites::invite_allowed;
+    let from = |held: &[PeerClass]| {
+        invite_allowed(true, || {
+            admitted(STRANGER as u64, INVITE, &mut FakePeers::holding(held)).is_some()
+        })
+    };
+    assert!(from(&[PeerClass::Friend]));
+    assert!(!from(&[]));
+    assert!(!from(&[
+        PeerClass::Member,
+        PeerClass::Asked,
+        PeerClass::Vouched
+    ]));
+}
+
+struct Menu {
+    args: [&'static str; 4],
+    host: bool,
+    ran: Vec<String>,
+}
+
+impl crate::net::menu::MenuGame for Menu {
+    fn argc(&self) -> i32 {
+        4
+    }
+    fn server_id(&self) -> i32 {
+        77
+    }
+    fn argv(&self, i: i32, out: &mut [u8; crate::net::menu::BUF]) {
+        let s = self.args[i as usize].as_bytes();
+        let n = s.len().min(out.len());
+        out[..n].copy_from_slice(&s[..n]);
+    }
+    fn script_menu_name(&self, idx: i32) -> Option<&CStr> {
+        assert!(
+            (0..=63).contains(&idx),
+            "menu index {idx} reached the table"
+        );
+        Some(c"menu")
+    }
+    fn event_string(&self, idx: i32) -> Option<&CStr> {
+        assert!((0..256).contains(&idx), "event {idx} reached the table");
+        Some(c"event")
+    }
+    fn session_mode(&self) -> Option<&CStr> {
+        Some(c"mp")
+    }
+    fn stricmp_eq(&self, a: &CStr, b: &CStr) -> bool {
+        ieq(a, b)
+    }
+    fn is_host(&self) -> bool {
+        self.host
+    }
+    fn run_script(&mut self, response: &CStr, menu: &CStr) {
+        self.ran.push(format!("{response:?} {menu:?}"));
+    }
+    fn add_command(&mut self, command: &CStr) {
+        self.ran.push(format!("command {command:?}"));
+    }
+}
+
+#[test]
+fn net_023_024_025_hostile_menu_responses() {
+    use crate::net::menu::{MenuAction, Variant, menu_response_decision};
+    let run = |v, args: [&'static str; 4], client| {
+        let mut g = Menu {
+            args,
+            host: true,
+            ran: Vec::new(),
+        };
+        let a = menu_response_decision(
+            v,
+            client,
+            &mut g,
+            |i| sites::menu_response(i, &CountOnly),
+            &CountOnly,
+        );
+        (a, g.ran.len())
+    };
+    assert_eq!(
+        run(Variant::Plain, ["mr", "77", "5", "ok"], 3),
+        (MenuAction::Script, 1)
+    );
+    for id in ["76", "", "-1", "99999999999"] {
+        assert_eq!(
+            run(Variant::Plain, ["mr", id, "5", "ok"], 3),
+            (MenuAction::Ignored, 0),
+            "server ID {id:?}"
+        );
+    }
+    for index in ["64", "-1", "2147483648", "-99999999999"] {
+        let _ = run(Variant::Plain, ["mr", "77", index, "ok"], 3);
+        let _ = run(Variant::Cached, ["mr", "77", "5", index], 3);
+    }
+    let _ = run(Variant::Cached, ["mr", "77", "5", "256"], 3);
+    for command in ["endgame", "ENDROUND", "killserverpc", "restart_level_zm"] {
+        let member = run(Variant::Plain, ["mr", "77", "5", command], 3);
+        assert_eq!(member.0, MenuAction::TempBan(3), "{command}");
+        let host = run(Variant::Plain, ["mr", "77", "5", command], 0);
+        assert_eq!(host.0, MenuAction::Script, "{command}");
+    }
+}
+
+#[test]
+fn net_027_the_game_server_endpoint_is_never_started() {
+    use crate::net::presence::{LIVE_STEAM_INIT_SERVER, hk_live_steam_init_server};
+    // SAFETY: the replacement reads nothing.
+    unsafe { hk_live_steam_init_server() };
+    assert!(LIVE_STEAM_INIT_SERVER.original().is_none());
+}
+
+#[test]
+fn net_036_037_038_039_hostile_lobby_messages_never_reach_the_reader() {
+    use crate::protections::net::lobby_inspect::scripted::{
+        hostile_heartbeat, hostile_join_party, hostile_lobby_state,
+    };
+    use game_data::netproto::msg_type::{
+        HOST_HEARTBEAT, JOIN_PARTY, LOBBY_STATE, LOBBY_STATE_GAME,
+    };
+    let read = |msg_type, p: ScriptedPackager| {
+        let p = RefCell::new(p);
+        crate::net::prefix::prep_read_msg(
+            || true,
+            || {
+                Lobby::reading(msg_type, Msg::default()).bytes()[..0x44]
+                    .try_into()
+                    .unwrap()
+            },
+            |ty, _| {
+                sites::prep_read_msg(
+                    &LobbyMsgInput {
+                        msg_type: ty,
+                        packager: &p,
+                    },
+                    &CountOnly,
+                )
+            },
+        )
+    };
+    let normal = || {
+        let mut p = ScriptedPackager::new(&[true; 512]);
+        p.follow_elements = true;
+        p
+    };
+    for (ty, hostile) in [
+        (JOIN_PARTY, hostile_join_party as fn() -> ScriptedPackager),
+        (LOBBY_STATE, hostile_lobby_state),
+        (LOBBY_STATE_GAME, hostile_lobby_state),
+        (HOST_HEARTBEAT, hostile_heartbeat),
+    ] {
+        assert!(!read(ty, hostile()), "hostile {ty:#x}");
+        let good = if ty == HOST_HEARTBEAT {
+            ScriptedPackager::new(&[true; 3])
+        } else {
+            normal()
+        };
+        assert!(read(ty, good), "normal {ty:#x}");
+    }
+}
+
+#[test]
+fn net_046_a_config_string_past_the_arrays_never_reaches_its_index() {
+    use crate::net::configstring::store_config_string_filter;
+    use crate::protections::net::configstring_index::ConfigStringIndex;
+    let stored = |index: i32| {
+        let at = Cell::new(None);
+        let _ = store_config_string_filter(
+            index,
+            c"text".as_ptr(),
+            |i| {
+                crate::protections::check::<ConfigStringIndex>(
+                    &crate::protections::registry::NET_046,
+                    i,
+                    &CountOnly,
+                )
+            },
+            |i, _| {
+                at.set(Some(i));
+                core::ptr::null()
+            },
+        );
+        at.get()
+    };
+    assert_eq!((stored(0), stored(3629)), (Some(0), Some(3629)));
+    for index in [3630, i32::MAX, -1, i32::MIN] {
+        assert_eq!(stored(index), Some(0), "{index}: the game's own refusal");
+    }
+}
+
+fn enforcing<P: crate::protections::Protection>(i: &P::Input<'_>) -> Decision {
+    use crate::protections::{Lock, Mode, Stage, Switch, check};
+    let sw = Switch::new(P::ID, Stage::Beta, Mode::Enforce, Lock::Free);
+    check::<P>(&sw, i, &CountOnly)
+}
+
+#[test]
+fn net_047_a_server_cannot_change_a_saved_setting() {
+    use crate::net::dvar_write::{dvar_write_filter, origin_of};
+    use crate::protections::net::server_dvar::{DvarFlags, ServerDvar, Target};
+    const BUFFER: usize = 0x10_0000;
+    let wrote = |name: usize, saved| {
+        let ran = Cell::new(false);
+        dvar_write_filter(
+            origin_of(name as *const _, 0, |_| BUFFER),
+            || {
+                Some(Target {
+                    flags: DvarFlags::Known(0),
+                    saved,
+                })
+            },
+            enforcing::<ServerDvar>,
+            || {
+                ran.set(true);
+                1
+            },
+            || 0,
+        );
+        ran.get()
+    };
+    assert!(!wrote(BUFFER + 0x10, true), "named by the server");
+    assert!(wrote(BUFFER + 0x10, false), "a setting nobody saves");
+    assert!(wrote(0x9999, true), "the player's own change");
+}
+
+#[test]
+fn net_048_051_054_055_056_nobody_acts_for_another_player() {
+    use crate::net::carried_member::carried_xuid_filter;
+    use crate::protections::net::{
+        agreement_response::AgreementResponse, client_disconnect::ClientDisconnect,
+        migrate_start::MigrateStart, migrate_test::MigrateTest, peer_info::PeerInfo,
+    };
+    use crate::protections::sites::CarriedXuidInput;
+    const GUEST: u64 = 0x9C3E_5A71_D204_8B6F;
+    type Gate = fn(&CarriedXuidInput) -> Decision;
+    let ran = |gate: Gate, sender, carried: Option<u64>, member| {
+        let ran = Cell::new(false);
+        let parse = || carried.map(|x| ((), x));
+        let _ = carried_xuid_filter(sender, parse, |(), _| member, gate, || ran.set(true));
+        ran.get()
+    };
+    for gate in [
+        enforcing::<ClientDisconnect> as Gate,
+        enforcing::<PeerInfo>,
+        enforcing::<AgreementResponse>,
+        enforcing::<MigrateTest>,
+    ] {
+        assert!(!ran(gate, MEMBER, Some(HOST), true), "for the host");
+        assert!(ran(gate, MEMBER, Some(MEMBER), true), "for themselves");
+        assert!(ran(gate, MEMBER, Some(GUEST), true), "for their guest");
+        assert!(ran(gate, MEMBER, None, false), "left to the game's reader");
+    }
+    let gate = enforcing::<MigrateStart>;
+    assert!(!ran(gate, MEMBER, Some(STRANGER as u64), false));
+    assert!(ran(gate, MEMBER, Some(HOST), true));
+    assert!(ran(gate, MEMBER, Some(0), false), "nobody named");
+}
+
+#[test]
+fn net_050_052_leader_and_host_messages_from_someone_else() {
+    use crate::net::content_relay::content_relay_filter;
+    use crate::net::reliable_data::reliable_data_filter;
+    use crate::protections::net::content_relay::ContentRelay;
+    use crate::protections::net::reliable_data::{DISCONNECT_BIT, ReliableData};
+    let relayed = |sender| {
+        let ran = Cell::new(false);
+        let _ = content_relay_filter(
+            sender,
+            || Some(1),
+            |_| HOST,
+            enforcing::<ContentRelay>,
+            || ran.set(true),
+        );
+        ran.get()
+    };
+    assert!(relayed(HOST) && !relayed(MEMBER));
+    let removed = |sender| {
+        let ran = Cell::new(false);
+        let _ = reliable_data_filter(
+            sender,
+            || Some((DISCONNECT_BIT, 0)),
+            |_| HOST,
+            enforcing::<ReliableData>,
+            false,
+            || ran.set(true),
+        );
+        ran.get()
+    };
+    assert!(removed(HOST) && !removed(MEMBER));
+}
+
+#[test]
+fn net_049_053_malformed_voice_is_never_decoded() {
+    use crate::net::voice::{packet_input, voice_dispatch_filter, voice_filter};
+    use game_data::layout::voice_packet as vp;
+    let piece = |length| {
+        let ran = Cell::new(false);
+        let _ = voice_filter(
+            length,
+            |i| sites::voice_subpacket(i, &CountOnly),
+            || ran.set(true),
+        );
+        ran.get()
+    };
+    assert!(piece(1) && !piece(0));
+    let packet = |talker: u8, declared: u16, count: u8, pieces: &[u8]| {
+        let mut p = [0u8; vp::SIZE];
+        p[vp::TALKER] = talker;
+        p[vp::SIZE_OF_VOICE_DATA..][..2].copy_from_slice(&declared.to_le_bytes());
+        p[vp::NUM_PACKETS] = count;
+        p[vp::VOICE_DATA..][..pieces.len()].copy_from_slice(pieces);
+        voice_dispatch_filter(
+            &packet_input(&p),
+            |i| sites::voice_packet(i, &CountOnly),
+            || 1,
+        )
+    };
+    assert_eq!(packet(17, 6, 2, &[3, 0, 0, 3, 0, 0]), 1);
+    assert_eq!(packet(18, 6, 2, &[3, 0, 0, 3, 0, 0]), 0, "no such player");
+    assert_eq!(
+        packet(0, 5, 2, &[3, 0, 0, 3, 0, 0]),
+        0,
+        "past what was sent"
+    );
+    assert_eq!(packet(0, u16::MAX, u8::MAX, &[0xFF; vp::VOICE_DATA_CAP]), 0);
+}
+
+#[test]
+fn net_057_a_stranger_gets_no_connection() {
+    use crate::net::admission::accept_session;
+    let connects = |id: u64, held: &[PeerClass]| {
+        let mut p = FakePeers::holding(held);
+        accept_session(id, true, &mut p, |i| {
+            sites::accept_p2p_session(i, &CountOnly)
+        })
+        .0
+    };
+    let stranger = STRANGER as u64;
+    assert!(!connects(stranger, &[]));
+    assert!(!connects(0x0130_0001_0000_0001, &[PeerClass::Friend]));
+    for class in [PeerClass::Friend, PeerClass::Member, PeerClass::Vouched] {
+        assert!(connects(stranger, &[class]), "{class:?}");
+    }
+}
+
+#[test]
+fn net_042_rare_message_types_stop_only_when_enforced() {
+    use crate::protections::net::unvalidated_lobby_types::UnvalidatedLobbyTypes;
+    use game_data::netproto::msg_type::{MODIFIED_STATS, SERVERLIST_INFO, VOICE_PACKET};
+    for msg_type in [MODIFIED_STATS, SERVERLIST_INFO, VOICE_PACKET] {
+        let p = RefCell::new(ScriptedPackager::new(&[]));
+        let i = LobbyMsgInput {
+            msg_type,
+            packager: &p,
+        };
+        assert_eq!(enforcing::<UnvalidatedLobbyTypes>(&i), Decision::Block);
+        assert_eq!(
+            prep_read(msg_type),
+            Decision::Continue,
+            "observed by default"
+        );
+    }
+}

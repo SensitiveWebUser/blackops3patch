@@ -87,6 +87,11 @@ fn cfg_015_lying_script_headers_are_left_alone() {
         for (region, asset) in [(None, Some(0xA00)), (Some(b.len()), None)] {
             assert_eq!(plan_over(&b, region, asset), (Plan::NotApplicable, None));
         }
+        let table_past_the_asset = target_script(p, 0x9E0, 0xA00, 0x240);
+        assert_eq!(
+            plan_over(&table_past_the_asset, Some(b.len()), Some(0x9E0)),
+            (Plan::NotApplicable, Some(true))
+        );
     }
 }
 

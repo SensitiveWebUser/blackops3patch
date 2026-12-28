@@ -326,3 +326,280 @@ fn steam_042_malformed_ticket_messages_are_dropped() {
     assert_eq!(verdict(KIND_REQUEST, 0, 0x10), P2pVerdict::Pass);
     assert_eq!(verdict(KIND_REQUEST, 0, 0x8), P2pVerdict::Drop);
 }
+
+fn enforcing<P: crate::protections::Protection>(i: &P::Input<'_>) -> Decision {
+    use crate::protections::{Lock, Mode, Stage, Switch, check};
+    let sw = Switch::new(P::ID, Stage::Beta, Mode::Enforce, Lock::Free);
+    check::<P>(&sw, i, &CountOnly)
+}
+
+#[test]
+fn steam_005_every_lobby_is_friends_only() {
+    use crate::steam::replace::{FRIENDS_ONLY_LOBBY_TYPE, create_lobby_type};
+    for asked in [0, 1, 2, 3, -1, i32::MAX] {
+        assert_eq!(create_lobby_type(asked), FRIENDS_ONLY_LOBBY_TYPE, "{asked}");
+    }
+}
+
+#[test]
+fn steam_006_a_silent_exit_becomes_a_recorded_crash() {
+    use crate::steam::iat::must_fault;
+    assert!((0..64).all(|feature| must_fault(feature) == (feature == 23)));
+}
+
+proptest! {
+    #[test]
+    fn steam_012_no_copy_runs_with_a_size_outside_an_int(size in any::<i64>(), null in any::<bool>()) {
+        use crate::game::misc_hooks::{QmemcpyAction, qmemcpy_action};
+        let forwarded = qmemcpy_action(size, null) == QmemcpyAction::Forward;
+        prop_assert_eq!(forwarded, (0..=0x7FFF_FFFF).contains(&size));
+    }
+}
+
+#[test]
+fn steam_013_014_015_a_server_cannot_subscribe_run_or_open_anything() {
+    use crate::game::misc_hooks::{
+        BROWSER_OPEN, EXEC_LUA_CMD, hk_browser_open, hk_exec_lua_cmd, subscribe_ugc_allowed,
+    };
+    assert!(!subscribe_ugc_allowed(false));
+    assert!(subscribe_ugc_allowed(true), "the player's own setting");
+    // SAFETY: neither replacement reads its arguments.
+    unsafe {
+        hk_exec_lua_cmd();
+        assert_eq!(hk_browser_open(i64::MIN), 0);
+    }
+    assert!(EXEC_LUA_CMD.original().is_none() && BROWSER_OPEN.original().is_none());
+}
+
+#[test]
+fn steam_019_034_impossible_menu_events_drop_and_floods_run_out() {
+    use crate::protections::sites::{LuiNotifyInput, lui_notify};
+    use crate::protections::steam::lui_notify_rate::{LuiNotifyRate, TokenBucket, admit};
+    let event = |argc, count, len| LuiNotifyInput {
+        argc,
+        count,
+        len,
+        within_rate: true,
+    };
+    assert_eq!(lui_notify(&event(5, 2, 9), &CountOnly), Decision::Continue);
+    for (argc, count, len) in [(9, 2, 17), (3, i32::MAX, 14), (3, -1, 6), (0, 0, 0)] {
+        let d = lui_notify(&event(argc, count, len), &CountOnly);
+        assert_eq!(d, Decision::Block, "{argc} {count} {len}");
+    }
+    let mut bucket = TokenBucket::new();
+    let passed = (0..1_000)
+        .filter(|_| {
+            let i = LuiNotifyInput {
+                within_rate: admit(&mut bucket, 1, 127, 124, 253),
+                ..event(127, 124, 253)
+            };
+            enforcing::<LuiNotifyRate>(&i) == Decision::Continue
+        })
+        .count();
+    assert!((128..300).contains(&passed), "{passed} of a flood of 1000");
+}
+
+#[test]
+fn steam_024_the_debug_server_has_no_way_back() {
+    use crate::game::havok::HAVOK_VDB_SERVE;
+    assert!(HAVOK_VDB_SERVE.original().is_none());
+    assert_eq!(
+        crate::protections::registry::STEAM_024.mode(),
+        crate::protections::Mode::Enforce
+    );
+}
+
+#[test]
+fn steam_033_a_script_opens_only_a_web_link_the_player_allowed() {
+    use crate::lua::consent::Prompted;
+    use crate::lua::open_url::{OpenUrlEnv, OpenUrlInput, Outcome, handle};
+    use contracts::mods_answers::Answer;
+    use std::cell::RefCell;
+    struct Player(Answer, RefCell<Vec<String>>);
+    impl OpenUrlEnv for Player {
+        fn ask(&self, _: &str) -> Prompted {
+            Prompted::Answered(self.0)
+        }
+        fn open(&self, url: &str) -> bool {
+            self.1.borrow_mut().push(url.to_owned());
+            true
+        }
+        fn gate(&self, _: &OpenUrlInput) {}
+    }
+    let opened = |answer, link: &[u8]| {
+        let p = Player(answer, RefCell::default());
+        let r = handle(Some(link), &p);
+        let links = p.1.into_inner();
+        assert!(links.iter().all(|l| l.starts_with("https://")), "{links:?}");
+        (r == Outcome::Opened, links.len())
+    };
+    assert_eq!(opened(Answer::Allow, b"https://example.com/a"), (true, 1));
+    assert_eq!(opened(Answer::Allow, b"http://example.com/a"), (true, 1));
+    assert_eq!(opened(Answer::Deny, b"https://example.com/a"), (false, 0));
+    for link in [
+        &b"file:///C:/Windows/System32/calc.exe"[..],
+        b"C:\\Windows\\System32\\calc.exe",
+        b"\\\\server\\share\\a.exe",
+        b"steam://run/1",
+        b"https://user@example.com/",
+        b"https://example.com/\" & calc",
+        b"https://",
+        b"",
+    ] {
+        let text = String::from_utf8_lossy(link);
+        assert_eq!(opened(Answer::Allow, link), (false, 0), "{text}");
+    }
+}
+
+#[test]
+fn steam_035_036_script_files_are_recorded_and_programs_refused() {
+    use crate::lua::io_open::{Dirs, describe};
+    use crate::protections::steam::io_open::{Access, Place};
+    use crate::protections::steam::io_popen::IoPopen;
+    use game_data::memory::fake::FakeMemory;
+    let seen = |path: &str, mode: &str| {
+        let mut m = FakeMemory::new();
+        for (at, text) in [(0x1000, path), (0x8000, mode)] {
+            let mut page = text.as_bytes().to_vec();
+            page.resize(0x1000, 0);
+            m.map(at, &page);
+        }
+        let text = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
+        let dirs = Dirs {
+            game: "C:\\Game",
+            patch: "C:\\Game",
+            cwd: "C:\\Game",
+        };
+        describe(&m, 0x1000, 0x8000, text, Some(dirs)).opened
+    };
+    assert_eq!(seen("mods\\a.txt", "r"), Some((Access::Read, Place::Game)));
+    assert_eq!(
+        seen("..\\Users\\a.txt", "w"),
+        Some((Access::Write, Place::Elsewhere))
+    );
+    assert_eq!(enforcing::<IoPopen>(&()), Decision::Block);
+}
+
+#[test]
+fn steam_037_040_a_map_cannot_load_past_its_memory_unseen() {
+    use crate::protections::Protection;
+    use crate::protections::steam::asset_pointer::{AssetPointer, AssetPointers};
+    use crate::protections::steam::asset_stream::{AssetLoad, AssetStream, Block};
+    let block = Some(Block {
+        base: 0x1_0000,
+        size: 0x1000,
+    });
+    let load = |dest, size| {
+        AssetStream::inspect(&AssetLoad {
+            index: 1,
+            block,
+            dest,
+            size,
+            deferred: 0,
+        })
+        .is_some()
+    };
+    assert!(!load(0x1_0000, 0x1000));
+    for (dest, size) in [
+        (0x1_0000, 0x1001),
+        (0x1_0FFF, 2),
+        (0xFFFF, 1),
+        (0x1_1000, 1),
+        (0x1_0000, -1),
+        (usize::MAX, 8),
+    ] {
+        assert!(load(dest, size), "{dest:#x} {size:#x}");
+    }
+    let points = |block, offset, reads| {
+        AssetPointers::inspect(&AssetPointer {
+            index: 1,
+            offset,
+            reads,
+            block,
+        })
+        .is_some()
+    };
+    assert!(!points(block, 0xFF8, 8));
+    for (offset, reads) in [(0xFF9, 8), (0x1000, 1), (u64::MAX, 8), (u64::MAX - 3, 8)] {
+        assert!(points(block, offset, reads), "{offset:#x}");
+    }
+    assert!(points(None, 0, 8), "a block with no memory");
+
+    use crate::protections::activity::{STEAM_037, STEAM_040};
+    use crate::protections::recording::Recording;
+    use crate::protections::steam::{asset_pointer::asset_pointer, asset_stream::asset_load};
+    let _serial = crate::protections::recording::serial();
+    let t = Recording::new();
+    let _ = (STEAM_037.take(), STEAM_040.take());
+    for size in [0x10, 0x1001, 0x1002] {
+        let i = AssetLoad {
+            index: 1,
+            block,
+            dest: 0x1_0000,
+            size,
+            deferred: 0,
+        };
+        asset_load(&i, &t);
+    }
+    for offset in [0, 0xFF9, 0xFFA] {
+        let i = AssetPointer {
+            index: 1,
+            offset,
+            reads: 8,
+            block,
+        };
+        asset_pointer(&i, &t);
+    }
+    for a in [&STEAM_037, &STEAM_040] {
+        let s = a.take();
+        assert_eq!((s.checked, s.passed, s.recorded), (3, 1, 2), "{}", a.id());
+        assert_eq!((s.acted, s.would), (0, 0), "{} blocks nothing", a.id());
+    }
+}
+
+#[test]
+fn steam_039_a_map_chunk_never_outgrows_its_buffers() {
+    use crate::protections::steam::chunk_length::{Chunk, chunk_length};
+    const BUFFER: i32 = 0x4_0000;
+    let ring = 0x100_0000;
+    let chunk = |packing, stored, unpacked, into: usize| Chunk {
+        packing,
+        stored,
+        unpacked,
+        source: ring + into,
+        ring,
+    };
+    assert_eq!(chunk_length(&chunk(1, 0x100, BUFFER, 0), &CountOnly), None);
+    for bad in [
+        chunk(1, 0x100, BUFFER + 1, 0),
+        chunk(1, 0x100, -1, 0),
+        chunk(0, BUFFER + 1, 0x100, 0),
+        chunk(0, i32::MAX, i32::MAX, 0),
+        chunk(1, i32::MIN, 0x100, 0),
+        chunk(1, 0x100, 0x100, 0x80_0000 - 0x10),
+    ] {
+        let cut = chunk_length(&bad, &CountOnly).expect("a hostile chunk is cut");
+        assert!((0..=BUFFER).contains(&cut.unpacked), "{bad:?} -> {cut:?}");
+        assert!(cut.stored >= 0, "{bad:?} -> {cut:?}");
+        let end = cut.source - cut.ring + cut.stored as usize;
+        assert!(end <= 0x80_0000, "{bad:?} ends at {end:#x}");
+    }
+}
+
+#[test]
+fn steam_041_host_text_never_keeps_a_broken_escape() {
+    use crate::game::misc_hooks::WrappedTextClass::{Console, CountedLines};
+    use crate::game::misc_hooks::clean_wrapped_text;
+    for class in [Console, CountedLines] {
+        assert_eq!(clean_wrapped_text(b"plain ^1red^7 text", class), None);
+        for text in [&b"^B"[..], b"^Bnever closed", b"^H", b"^I\x01\x01\x01"] {
+            let clean = clean_wrapped_text(text, class).expect("a broken escape is changed");
+            assert_eq!(clean.len(), text.len() + 1, "{class:?} {text:?}");
+            assert_eq!(
+                clean_wrapped_text(&clean[..text.len()], class),
+                None,
+                "{class:?} {text:?}: cleaned once"
+            );
+        }
+    }
+}

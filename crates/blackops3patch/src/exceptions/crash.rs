@@ -977,6 +977,12 @@ Game: 0000000140000000
         assert!(t.contains("\nException: E06D7363\n"), "{t}");
         assert!(t.contains("\nModule: unknown at 0x141234567\n"), "{t}");
         assert!(t.contains("\nLikely culprit: none found\n"), "{t}");
+        for (module, base) in [(ModuleName::default(), 0x1000), (vector_entry().module, 0)] {
+            e.module = module;
+            e.module_base = base;
+            let t = lf(&render(&e, &Stack::default()));
+            assert!(t.contains("\nModule: unknown at 0x141234567\n"), "{t}");
+        }
     }
 
     #[test]

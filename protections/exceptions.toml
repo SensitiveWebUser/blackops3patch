@@ -18,6 +18,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -36,6 +37,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -54,6 +56,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -72,6 +75,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -91,6 +95,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -109,6 +114,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -128,6 +134,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -145,6 +152,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -162,6 +170,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -179,6 +188,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -197,6 +207,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -214,6 +225,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -231,6 +243,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -253,6 +266,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -275,6 +289,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -291,6 +306,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -307,6 +323,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -323,6 +340,7 @@ tests = [
   "crates/blackops3patch/src/config_watch.rs#watcher_logs_row_name_and_count_once_per_change",
   "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_001_018_steered_faults_redirect_only_at_their_rows"
 activity = "summary"
 
 [[protection]]
@@ -337,6 +355,7 @@ tests = [
   "crates/blackops3patch/src/exceptions/mod.rs#crash_path_entry_and_fatality",
   "crates/blackops3patch/src/attacks/game.rs#exc_019_no_row_matches_without_a_game",
 ]
+attack = "crates/blackops3patch/src/attacks/game.rs#exc_019_no_row_matches_without_a_game"
 activity = "none"
 activity_reason = "an evaluation order inside the exception hook; the recoveries it orders count under their own IDs"
 
@@ -359,7 +378,9 @@ tests = [
   "crates/blackops3patch/src/exceptions/script.rs#long_message_is_bounded",
   "crates/blackops3patch/src/exceptions/mod.rs#scrvm_error_address_is_the_script_branch",
   "crates/blackops3patch/src/exceptions/crash.rs#script_fatal_entry",
+  "crates/blackops3patch/src/attacks/startup.rs#exc_021_020_a_hostile_crash_entry_stays_small_and_on_its_own_lines",
 ]
+attack = "crates/blackops3patch/src/attacks/startup.rs#exc_021_020_a_hostile_crash_entry_stays_small_and_on_its_own_lines"
 activity = "summary"
 
 [[protection]]
@@ -390,7 +411,9 @@ tests = [
   "crates/blackops3patch/src/exceptions/crash.rs#culprit_skips_game_ours_and_windows",
   "crates/blackops3patch/src/exceptions/crash.rs#culprit_lookups_are_capped",
   "crates/blackops3patch/src/exceptions/crash.rs#culprit_scan_is_bounded_by_slots_and_readability",
+  "crates/blackops3patch/src/attacks/startup.rs#exc_021_020_a_hostile_crash_entry_stays_small_and_on_its_own_lines",
 ]
+attack = "crates/blackops3patch/src/attacks/startup.rs#exc_021_020_a_hostile_crash_entry_stays_small_and_on_its_own_lines"
 activity = "none"
 activity_reason = "crashes.log is its record; after nearly every entry the process freezes or ends, so no later summary is written"
 
@@ -411,7 +434,9 @@ tests = [
   "crates/blackops3patch/src/exceptions/mod.rs#a_non_fatal_writer_that_never_finishes_cannot_stop_the_fatal_tail",
   "crates/blackops3patch/src/exceptions/mod.rs#a_fatal_writer_taking_over_during_the_wait_gets_time_to_finish",
   "crates/blackops3patch/src/exceptions/mod.rs#a_fatal_writer_that_never_finishes_cannot_stop_the_fatal_tail",
+  "crates/blackops3patch/src/attacks/startup.rs#exc_022_a_fatal_crash_always_stops_the_game",
 ]
+attack = "crates/blackops3patch/src/attacks/startup.rs#exc_022_a_fatal_crash_always_stops_the_game"
 activity = "none"
 activity_reason = "runs only after a fatal fault, when the process freezes, so no later summary is written"
 
@@ -438,6 +463,7 @@ tests = [
   "crates/blackops3patch/src/exceptions/dispatcher.rs#wine_protect_failure_logs_and_writes_nothing",
   "crates/blackops3patch/src/exceptions/dispatcher.rs#unknown_prologue_null_or_unreadable_dispatcher_is_not_installed",
 ]
+attack = "crates/blackops3patch/src/exceptions/dispatcher.rs#windows_write_that_does_not_verify_fails"
 activity = "startup"
 
 [[protection]]
@@ -453,6 +479,7 @@ tests = [
   "crates/blackops3patch/src/lifecycle/tests.rs#a_second_call_is_refused_before_the_lock",
   "crates/blackops3patch/src/lifecycle/tests.rs#exception_hook_failure_is_recorded_and_install_continues",
 ]
+attack = "crates/blackops3patch/src/lifecycle/tests.rs#a_second_call_is_refused_before_the_lock"
 activity = "startup"
 
 [[protection]]
@@ -471,6 +498,7 @@ tests = [
   "crates/blackops3patch/src/lifecycle/tests.rs#arxan_failure_reports_once_and_installs_nothing",
   "crates/blackops3patch/src/lifecycle/tests.rs#a_supported_build_failure_reports_supported_with_its_reason",
 ]
+attack = "crates/blackops3patch/src/lifecycle/tests.rs#arxan_failure_reports_once_and_installs_nothing"
 activity = "startup"
 
 [[protection]]
@@ -482,6 +510,7 @@ tests = [
   "crates/blackops3patch/src/lifecycle/tests.rs#protection_install_runs_in_order_then_sets_installed",
   "crates/blackops3patch/src/lifecycle/tests.rs#protection_install_is_guarded_by_installed",
 ]
+attack = "crates/blackops3patch/src/lifecycle/tests.rs#protection_install_is_guarded_by_installed"
 activity = "startup"
 
 [[protection]]
@@ -502,7 +531,9 @@ tests = [
   "crates/blackops3patch/src/lifecycle/tests.rs#checklist_counts_the_skipped_voice_write_as_the_users_choice",
   "crates/blackops3patch/src/lifecycle/tests.rs#early_conf_reads_allow_incoming_voice_as_exactly_1",
   "crates/contracts/src/conf.rs#allowincomingvoice_is_on_only_for_exactly_1",
+  "crates/blackops3patch/src/attacks/startup.rs#exc_033_votes_and_voice_are_off_at_every_start",
 ]
+attack = "crates/blackops3patch/src/attacks/startup.rs#exc_033_votes_and_voice_are_off_at_every_start"
 activity = "startup"
 
 [[protection]]
@@ -519,6 +550,7 @@ tests = [
   "crates/blackops3patch/src/hooks/mod.rs#an_optional_failure_is_counted_and_the_rest_still_install",
   "crates/blackops3patch/src/hooks/mod.rs#an_enable_failure_is_reported",
 ]
+no_attack = "Groundwork: it takes no input"
 activity = "startup"
 
 [[protection]]
@@ -536,6 +568,7 @@ tests = [
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#memory_patch_writes_resolve_against_the_build",
   "crates/blackops3patch/src/lifecycle/tests.rs#a_code_fix_that_did_not_stick_is_told_to_the_player",
 ]
+no_attack = "A fix inside the game's own code: only the running game executes it"
 activity = "startup"
 
 [[protection]]
@@ -552,6 +585,7 @@ tests = [
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#memory_patch_writes_resolve_against_the_build",
   "crates/blackops3patch/src/lifecycle/tests.rs#a_code_fix_that_did_not_stick_is_told_to_the_player",
 ]
+no_attack = "A fix inside the game's own code: only the running game executes it"
 activity = "startup"
 
 [[protection]]
@@ -567,6 +601,7 @@ tests = [
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#memory_patch_writes_resolve_against_the_build",
   "crates/blackops3patch/src/lifecycle/tests.rs#a_code_fix_that_did_not_stick_is_told_to_the_player",
 ]
+no_attack = "A fix inside the game's own code: only the running game executes it"
 activity = "startup"
 
 [[protection]]
@@ -582,6 +617,7 @@ tests = [
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#memory_patch_writes_resolve_against_the_build",
   "crates/blackops3patch/src/lifecycle/tests.rs#a_code_fix_that_did_not_stick_is_told_to_the_player",
 ]
+no_attack = "A fix inside the game's own code: only the running game executes it"
 activity = "startup"
 
 [[protection]]
@@ -608,6 +644,7 @@ tests = [
   "crates/blackops3patch/src/arxan.rs#a_pattern_straddling_a_chunk_edge_is_counted_once",
   "crates/blackops3patch/src/arxan.rs#an_unreadable_site_is_refused_and_nothing_is_written",
 ]
+attack = "crates/blackops3patch/src/arxan.rs#a_write_failure_restores_the_site_and_rolls_back_in_reverse"
 activity = "startup"
 
 [[protection]]
@@ -627,4 +664,5 @@ tests = [
   "crates/blackops3patch/src/lifecycle/tests.rs#checklist_names_a_watcher_that_did_not_start",
   "crates/blackops3patch/src/lifecycle/tests.rs#checklist_needs_no_watcher_for_an_arxan_bypass_that_is_not_ours",
 ]
+attack = "crates/blackops3patch/src/arxan.rs#maintain_waits_for_the_ready_signal_then_reapplies_once"
 activity = "startup"
