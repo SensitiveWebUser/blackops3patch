@@ -523,6 +523,38 @@ fn handshake_type_never_reaches_the_game() {
 }
 
 #[test]
+fn a_vouch_is_read_only_from_an_authenticated_peer_and_never_reaches_the_game() {
+    let a = Side::new(test_engine!(), A);
+    let b = Side::new(test_engine!(), B);
+    link(&a, &b);
+    let id = C.to_le_bytes();
+    let sealed = |body: &[u8]| {
+        assert!(matches!(
+            a.e.send_im(A, B, VOUCH_IM_TYPE, body, T0, &a.env),
+            Sent::Sent(true)
+        ));
+        frame(&a.take_out()[0])
+    };
+    let m = sealed(&id);
+    assert_eq!(b.open(A, &m, T0), ImOpen::Vouch(C));
+    assert_eq!(b.open(A, &m, T0), ImOpen::Drop(PeerAuthClass::ImReplay));
+    assert_eq!(b.open(A, &sealed(&id[..7]), T0), ImOpen::Vouch(0));
+    let as_lobby = {
+        let mut m = sealed(&id);
+        m[1] = LOBBY_IM;
+        m
+    };
+    assert_eq!(b.open(A, &as_lobby, T0), ImOpen::Drop(PeerAuthClass::ImTag));
+    let bare = [&[IM_MARKER, VOUCH_IM_TYPE][..], &id].concat();
+    assert!(matches!(b.open(A, &bare, T0), ImOpen::Drop(_)));
+    assert!(matches!(b.open(C, &bare, T0), ImOpen::Drop(_)));
+    let len = dispatch_len(Route::Auth(B), 10, |_| ImOpen::Vouch(C));
+    assert_eq!(len, None);
+    assert!(!a.send(B, VOUCH_IM_TYPE, &id, T0), "never from the game");
+    assert!(a.take_out().is_empty());
+}
+
+#[test]
 fn p2p_failure_is_a_lost_message() {
     let a = Side::new(test_engine!(), A);
     let b = Side::new(test_engine!(), B);
@@ -546,6 +578,7 @@ proptest::proptest! {
         ],
         ty in proptest::prop_oneof![
             proptest::strategy::Just(HS_IM_TYPE),
+            proptest::strategy::Just(VOUCH_IM_TYPE),
             proptest::strategy::Just(LOBBY_IM),
             proptest::num::u8::ANY
         ],
@@ -846,14 +879,7 @@ fn the_bound_server_passes_the_read_filter_and_then_opens() {
     let g = global_dedicated();
     let a = Side::new(test_engine!(), A);
     let response = [IM_MARKER, LOBBY_IM, 5, 6, 7];
-    let admitted = |sender| {
-        crate::net::p2p::lobby_sender_admitted(
-            sender,
-            |_| false,
-            |_| false,
-            |s| dedicated::im_bound_server(s, |x| a.e.knows_peer_patient(x)),
-        )
-    };
+    let admitted = |sender| dedicated::im_bound_server(sender, |x| a.e.knows_peer_patient(x));
     g.retry(|| {
         a.take_out();
         if !g.arm(SERVER_TEXT, T0) {

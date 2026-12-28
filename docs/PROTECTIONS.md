@@ -98,6 +98,7 @@ it.
 | NET-054 | A player answering a join question for someone else | [Beta](#betas) |
 | NET-055 | A player answering a host-migration test for someone else | [Beta](#betas) |
 | NET-056 | Host migration started towards someone not in the lobby | [Beta](#betas) |
+| NET-057 | Connections from players who are not friends or in your lobby | [Beta](#betas), on by default. In friends-only and privacy mode |
 
 ## Steam, menus and scripts
 
@@ -200,8 +201,8 @@ short entry in `crashes.log`.
 
 ## Betas
 
-These only watch until you set them to enforce. If enforcing one breaks something, set it back to
-observe and send a report.
+These only watch until you set them to enforce, except NET-057, which enforces from the start. If one
+breaks something, set it to observe and send a report.
 
 | ID | Name in Labs | What enforce does |
 | --- | --- | --- |
@@ -214,6 +215,7 @@ observe and send a report.
 | NET-054 (*restart*) | Join answers for other players | Ignores a player answering a join question for someone else |
 | NET-055 (*restart*) | Migration replies for other players | Ignores a player answering a host-migration test for someone else |
 | NET-056 (*restart*) | Migrations to someone not in the lobby | Ignores a host migration towards a player who is not in the lobby |
+| NET-057 | Connections from strangers | Refuses a Steam connection from anyone but your friends, players in your lobby, a host you are joining, and players they bring: a friend's party, or a friend of someone in the game who joins alone |
 | STEAM-019 (*restart*) | Odd UI-notify counts | Drops a host's menu event with an argument count the game never sends |
 | STEAM-027 | Ask before native libraries | Asks you before a script loads a DLL. Your answer is remembered, and no answer in 60 seconds means no |
 | STEAM-034 (*restart*) | UI-notify floods | Drops a host's menu events that arrive far faster than normal |
@@ -228,7 +230,8 @@ still be affected.
 
 ## Privacy
 
-The patch sends nothing anywhere. Its files are in the `blackops3patch` folder next to the game.
+The patch sends nothing to us or to any website. When a friend asks to join a lobby you are in, it gives
+their Steam ID to that lobby's host ([Vouching](PEER-AUTH.md#11-vouching)). Its files are in the `blackops3patch` folder next to the game.
 
 | File | Holds | Safe to share? |
 | --- | --- | --- |

@@ -66,22 +66,6 @@ fn decide(
     }
 }
 
-/// Who passes the friends gate: a friend, a player whose answer to our own info request is still
-/// owed, or the one game server a typed `connect` bound. A game-server ID is never looked up in
-/// the friends list.
-pub fn lobby_sender_admitted(
-    sender: u64,
-    is_friend: impl FnOnce(u64) -> bool,
-    asked: impl FnOnce(u64) -> bool,
-    bound_server: impl FnOnce(u64) -> bool,
-) -> bool {
-    if crate::net::auth::dedicated::is_game_server_id(sender) {
-        bound_server(sender)
-    } else {
-        is_friend(sender) || asked(sender)
-    }
-}
-
 pub const MAX_READS_PER_CALL: usize = 64;
 
 pub trait PeerQueue {
@@ -160,6 +144,8 @@ fn count_p2p(verdict: P2pVerdict, reason: u8, friends_only: bool, t: &impl Telem
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::admission::testkit::FakePeers;
+    use crate::net::admission::{LOBBY_MESSAGE, PeerClass, admitted};
     use crate::protections::CountOnly;
     use core::cell::Cell;
 
@@ -353,46 +339,18 @@ mod tests {
 
     const PLAYER: u64 = 0x0110_0001_0000_0001;
     const SERVER: u64 = 0x0130_0001_0000_0001;
-    const ANON_SERVER: u64 = 0x0140_0001_0000_0001;
-
-    #[test]
-    fn lobby_sender_rows() {
-        for (sender, friend, asked, bound, want) in [
-            (PLAYER, true, false, false, true),
-            (PLAYER, false, true, false, true),
-            (PLAYER, false, false, true, false),
-            (SERVER, true, true, false, false),
-            (SERVER, false, false, true, true),
-            (ANON_SERVER, true, true, false, false),
-            (ANON_SERVER, false, false, true, true),
-            (0, false, false, true, false),
-        ] {
-            assert_eq!(
-                lobby_sender_admitted(sender, |_| friend, |_| asked, |_| bound),
-                want,
-                "{sender:#x} friend={friend} asked={asked} bound={bound}"
-            );
-        }
-        assert!(!lobby_sender_admitted(
-            SERVER,
-            |_| panic!("a game server is not looked up as a friend"),
-            |_| panic!("a game server is not looked up as asked"),
-            |_| false
-        ));
-        assert!(lobby_sender_admitted(
-            PLAYER,
-            |_| true,
-            |_| panic!("a friend needs no request"),
-            |_| panic!("a player is not looked up as a server")
-        ));
-    }
 
     #[test]
     fn a_bound_server_passes_the_friends_gate() {
         let p = buf(64, IM_LOBBY_MESSAGE);
-        let from = |sender, bound| {
+        let from = |sender, bound: bool| {
             classify(&p, 10, true, || {
-                lobby_sender_admitted(sender, |_| false, |_| false, |_| bound)
+                let held = if bound {
+                    &[PeerClass::BoundServer][..]
+                } else {
+                    &[]
+                };
+                admitted(sender, LOBBY_MESSAGE, &mut FakePeers::holding(held)).is_some()
             })
         };
         assert_eq!(from(SERVER, true), P2pVerdict::Pass);
@@ -529,8 +487,8 @@ mod tests {
 
     proptest::proptest! {
             #[test]
-            fn never_panics(data in proptest::collection::vec(proptest::num::u8::ANY, 0..16), size: u32, fo: bool, fr: bool, sender: u64, asked: bool, bound: bool) {
-                let _ = classify(&data, size, fo, || lobby_sender_admitted(sender, |_| fr, |_| asked, |_| bound));
+            fn never_panics(data in proptest::collection::vec(proptest::num::u8::ANY, 0..16), size: u32, fo: bool, fr: bool) {
+                let _ = classify(&data, size, fo, || fr);
             }
 
             #[test]

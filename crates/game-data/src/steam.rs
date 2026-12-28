@@ -56,10 +56,23 @@ pub const SWAP_ORDER: &[Slot] = &[
         index: NETWORKING_READ_P2P_PACKET,
         name: "ReadP2PPacket",
     },
+    Slot {
+        iface: addr::STEAM_NETWORKING_IFACE,
+        index: NETWORKING_ACCEPT_P2P_SESSION,
+        name: "AcceptP2PSessionWithUser",
+    },
 ];
 
 pub const NETWORKING_IS_P2P_PACKET_AVAILABLE: usize = 1;
 pub const NETWORKING_READ_P2P_PACKET: usize = 2;
+pub const NETWORKING_ACCEPT_P2P_SESSION: usize = 3;
+pub const NETWORKING_GET_P2P_SESSION_STATE: usize = 6;
+
+pub mod p2p_session_state {
+    pub const SIZE: usize = 0x14;
+    pub const CONNECTION_ACTIVE: usize = 0;
+    pub const USING_RELAY: usize = 3;
+}
 
 pub const FRIENDS_GET_COUNT: usize = 3;
 pub const FRIENDS_GET_BY_INDEX: usize = 4;
@@ -83,7 +96,7 @@ mod tests {
     use crate::addr;
 
     #[test]
-    fn nine_slots_in_install_order() {
+    fn ten_slots_in_install_order() {
         let want = [
             (addr::STEAM_FRIENDS_IFACE, 0, "GetPersonaName"),
             (addr::STEAM_FRIENDS_IFACE, 7, "GetFriendPersonaName"),
@@ -94,8 +107,9 @@ mod tests {
             (addr::STEAM_MATCHMAKING_IFACE, 27, "GetLobbyChatEntry"),
             (addr::STEAM_MATCHMAKING_IFACE, 13, "CreateLobby"),
             (addr::STEAM_NETWORKING_IFACE, 2, "ReadP2PPacket"),
+            (addr::STEAM_NETWORKING_IFACE, 3, "AcceptP2PSessionWithUser"),
         ];
-        assert_eq!(SWAP_ORDER.len(), 9);
+        assert_eq!(SWAP_ORDER.len(), 10);
         for (s, (iface, index, name)) in SWAP_ORDER.iter().zip(want) {
             assert_eq!((s.iface, s.index, s.name), (iface, index, name));
         }

@@ -16,7 +16,7 @@ notes, name the kind of input, never how to build it.
 
 ## Steps
 
-The example adds `NET-057`, called `some_check`.
+The example adds `NET-058`, called `some_check`.
 
 1. **Choose the ID.** Take the next number after the highest in the area's manifest (`NET`, `STEAM`, `EXC`
    or `CFG`). Never use a gap: those numbers are taken.
@@ -44,15 +44,15 @@ The example adds `NET-057`, called `some_check`.
    pub struct SomeCheck;
 
    impl Protection for SomeCheck {
-       const ID: &'static str = "NET-057";
+       const ID: &'static str = "NET-058";
        type Input<'a> = PackageFieldInput<'a>;
        type Class = SomeCheckClass;
 
        fn switch() -> &'static Switch {
-           &registry::NET_057
+           &registry::NET_058
        }
 
-       // NET-057: What it protects against.
+       // NET-058: What it protects against.
        fn inspect(input: &PackageFieldInput<'_>) -> Option<Evidence<SomeCheckClass>> {
            ...
        }
@@ -64,15 +64,15 @@ The example adds `NET-057`, called `some_check`.
 
 5. **Register it:**
    - `protections/net/mod.rs`: the module;
-   - `protections/registry.rs`: `NET_057 = "NET-057", Stage::Beta, Mode::Observe, Lock::Free, activity;`
+   - `protections/registry.rs`: `NET_058 = "NET-058", Stage::Beta, Mode::Observe, Lock::Free, activity;`
    - `protections/activity.rs`: an `Activity::new` record, listed in `TABLE`;
    - `protections/sites.rs`: a `check::<SomeCheck>` call in the site function;
    - `lifecycle/checklist.rs`: a `NEEDS` row naming the hooks it needs;
    - `protections/net.toml` in the repository root: the [manifest entry](../protections/README.md).
 
 6. **For a beta, add it to Labs:** `contracts::protect::FREE_BETAS`, `beta_ids!` in
-   `installer/core/src/labs.rs` (then `cargo xtask bindings`), and the `labs.name.NET-057` and
-   `labs.tip.NET-057` texts in `installer/ui/src/i18n/en.ts`.
+   `installer/core/src/labs.rs` (then `cargo xtask bindings`), and the `labs.name.NET-058` and
+   `labs.tip.NET-058` texts in `installer/ui/src/i18n/en.ts`.
 
 7. **Document it:** a row in [PROTECTIONS.md](PROTECTIONS.md), and one under Betas for a beta.
 

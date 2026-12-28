@@ -64,6 +64,30 @@ impl<M: Memory> GameTables<'_, M> {
         xuid != 0 && self.walk_ids(|_, x, _| x == xuid)
     }
 
+    fn host(&self, session: usize) -> u64 {
+        if session == 0 {
+            return 0;
+        }
+        let at = session.wrapping_add(LOBBY_SESSION_HOST_XUID);
+        self.mem.u64(at).unwrap_or(0)
+    }
+
+    /// The host of each session when it is not one of `locals`; 0 for none.
+    pub fn remote_hosts(&self, locals: &[u64]) -> [u64; 2] {
+        self.sessions
+            .map(|s| self.host(s))
+            .map(|h| if locals.contains(&h) { 0 } else { h })
+    }
+
+    /// Whether `xuid` is in a session one of `locals` hosts.
+    pub fn is_guest(&self, locals: &[u64], xuid: u64) -> bool {
+        xuid != 0
+            && self.walk_ids(|s, x, member| {
+                let host = self.host(s);
+                member != 0 && x == xuid && host != 0 && locals.contains(&host)
+            })
+    }
+
     pub fn snapshot(&self) -> TableSnapshot {
         let mut snap = TableSnapshot::default();
         let mut n = 0usize;
@@ -240,6 +264,18 @@ impl JoinHint {
                 a.admits_left = a.admits_left.saturating_sub(1);
                 target != 0
             })
+    }
+
+    /// Whether `target` was asked, answered, or was named as a host by one who answered, lately.
+    /// Spends nothing; `None` while busy.
+    pub fn expects(&self, target: u64, now_ms: u64) -> Option<bool> {
+        let s = self.state()?;
+        let asked = |a: &Asked| a.target == target && fresh(a.at_ms, now_ms);
+        let named = |a: &Answer| a.names(target) && fresh(a.at_ms, now_ms);
+        Some(
+            target != 0
+                && (s.asked.iter().flatten().any(asked) || s.answers.iter().flatten().any(named)),
+        )
     }
 
     pub fn note_response(&self, sender: u64, hosts: LobbyHosts, now_ms: u64) {
@@ -590,6 +626,30 @@ mod tests {
         hint.note_request(HOST, 400);
         hint.clear();
         assert!(!hint.admit_answer(HOST, 400));
+    }
+
+    #[test]
+    fn a_player_asked_or_named_is_expected_and_asking_spends_nothing() {
+        const HOST: u64 = 0x0110_0001_0000_0007;
+        let hint = JoinHint::new();
+        assert_eq!(hint.expects(HOST, 0), Some(false));
+        assert_eq!(hint.expects(0, 0), Some(false));
+        hint.note_request(O, 100);
+        for _ in 0..=ANSWER_ADMITS {
+            assert_eq!(hint.expects(O, 100 + JOIN_HINT_MS), Some(true));
+        }
+        assert!(hint.admit_answer(O, 100), "no count was spent");
+        assert_eq!(hint.expects(O, 101 + JOIN_HINT_MS), Some(false));
+        hint.note_response(O, [HOST, 0], 200);
+        for x in [O, HOST] {
+            assert_eq!(hint.expects(x, 200), Some(true), "{x:#x}");
+        }
+        assert_eq!(hint.expects(M, 200), Some(false));
+        assert_eq!(hint.expects(0, 200), Some(false));
+        assert_eq!(hint.expects(HOST, 201 + JOIN_HINT_MS), Some(false));
+        let held = hint.inner.lock().unwrap();
+        assert_eq!(hint.expects(O, 200), None, "busy");
+        drop(held);
     }
 
     #[test]
@@ -946,6 +1006,24 @@ mod tests {
         let g = gt(&m, [0, SESSION1]);
         assert!(g.has_identity(M));
         assert_eq!(g.snapshot().table_owner(&key(0x0A00_0001, 3074)), None);
+    }
+
+    #[test]
+    fn hosts_and_guests_are_told_apart_by_session() {
+        let m = tables();
+        let g = gt(&m, [SESSION0, SESSION1]);
+        assert_eq!(g.remote_hosts(&[M, 0]), [H, 0]);
+        assert_eq!(g.remote_hosts(&[H, 0]), [0, 0], "we host");
+        assert_eq!(gt(&m, [0, 0]).remote_hosts(&[M]), [0, 0]);
+        assert!(!g.is_guest(&[H], M), "a member of a session without a host");
+
+        let mut m = tables();
+        m.write(SESSION1 + LOBBY_SESSION_HOST_XUID, &H.to_le_bytes());
+        let g = gt(&m, [SESSION0, SESSION1]);
+        assert!(g.is_guest(&[0, H], M));
+        assert!(!g.is_guest(&[O, 0], M), "someone else hosts");
+        assert!(!g.is_guest(&[H], O) && !g.is_guest(&[H], 0));
+        assert!(!g.is_guest(&[H], H), "the host is no guest");
     }
 
     #[test]

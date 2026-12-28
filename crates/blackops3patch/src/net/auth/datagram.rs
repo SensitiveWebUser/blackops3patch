@@ -234,6 +234,7 @@ fn open_received_at<E: Env, G: DgGame>(
     call: &mut RecvCall,
     replay: bool,
 ) -> Verdict {
+    super::sender::set(0);
     let from = &arrival.from;
     let retry = retry_for(from);
     let reject = |c: PeerAuthClass| {
@@ -291,6 +292,8 @@ fn open_received_at<E: Env, G: DgGame>(
     match r {
         Ok(n) => {
             cx.env.opened(tally.who.get(), cx.now_ms);
+            let fragment = wire.get(..n).and_then(e0_keys);
+            super::sender::set(fragment.map_or(0, |k| k.src_id));
             Verdict::Accept(n)
         }
         Err(OpenFail::Fire(c)) => {
@@ -382,6 +385,7 @@ pub fn get_packet_loop(
     mut judge: impl FnMut(Option<&mut [u8]>, &Arrival) -> Verdict,
     mut replay: impl FnMut(&mut [u8]) -> Option<(Arrival, usize)>,
 ) -> u32 {
+    super::sender::set(0);
     let saved = g.msg();
     for _ in 0..RECV_RETRY_MAX {
         if saved.data != 0
@@ -769,6 +773,14 @@ pub mod live {
             .ok()
             .flatten();
         snap.unwrap_or_else(|| tables(&table_memory()).has_identity(xuid))
+    }
+
+    pub fn remote_hosts(locals: &[u64]) -> crate::net::vouch::Hosts {
+        tables(&table_memory()).remote_hosts(locals)
+    }
+
+    pub fn is_guest(locals: &[u64], xuid: u64) -> bool {
+        tables(&table_memory()).is_guest(locals, xuid)
     }
 
     static LOCALS: TtlCache<LocalSet> = TtlCache::new();

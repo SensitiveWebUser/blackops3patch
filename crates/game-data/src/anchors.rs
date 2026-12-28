@@ -25,6 +25,7 @@ pub const LOBBY_STATE_READER: Anchor = ("lobby-state reader", Rva(0x1EC8860));
 pub const LOBBY_STATE_GAME_READER: Anchor = ("lobby-state-game reader", Rva(0x1EC8D60));
 pub const HOST_HEARTBEAT_READER: Anchor = ("host-heartbeat reader", Rva(0x1EC8770));
 pub const JOIN_PARTY_READER: Anchor = ("join-party reader", Rva(0x1ED5700));
+pub const P2P_SESSION_REQUEST: Anchor = ("P2P session-request callback", Rva(0x1EA7840));
 pub const TICKET_REQUEST_SENDER: Anchor = ("Steam ticket request sender", Rva(0x1EA80D0));
 pub const TICKET_SENDER: Anchor = ("Steam ticket sender", Rva(0x1EA8270));
 pub const RELIABLE_DATA_READER: Anchor = ("reliable-data reader", Rva(0x1EC8430));

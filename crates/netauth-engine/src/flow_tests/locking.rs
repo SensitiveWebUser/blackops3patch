@@ -542,3 +542,27 @@ fn accept_dropped_on_a_busy_driver_is_answered_again() {
     );
     busy_drop_recovers(&a, &b, ACCEPT);
 }
+
+#[test]
+fn a_member_session_and_a_handshake_in_progress_answer_apart() {
+    let a = Side::new(test_engine!(with_prs), A);
+    let b = Side::new(test_engine!(with_prs), B);
+    let c = 0x0110_0001_0000_0003;
+    let e = a.e;
+    let answers = move |x| (e.member_session(x), e.initiating(x));
+    assert_eq!(answers(B), (Some(false), Some(false)));
+    established(&a, &b, T0);
+    e.sessions.lock_for_test().set_kind(B, Kind::Query);
+    assert_eq!(answers(B), (Some(false), Some(false)), "a query session");
+    e.sessions.lock_for_test().set_kind(B, Kind::Member);
+    assert_eq!(answers(B), (Some(true), Some(false)));
+    assert_eq!(a.ensure(c, T0), Ensure::Started);
+    assert_eq!(answers(c), (Some(false), Some(true)));
+
+    let held = hold(move || e.sessions.lock_for_test());
+    assert_eq!(answers(B), (None, Some(false)));
+    drop(held);
+    let held = hold(move || e.driver.lock_for_test());
+    assert_eq!(answers(c), (Some(false), None));
+    drop(held);
+}

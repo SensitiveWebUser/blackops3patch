@@ -4,6 +4,7 @@
 use netauth::limits::{IM_DATA_MAX, IM_HDR, IM_P2P_CAP, LOBBY_MEMBERS_MAX, TRAILER};
 
 use crate::hooks::Hook;
+use crate::net::vouch::{self, VOUCH_IM_TYPE};
 
 pub use netauth_engine::engine::HS_IM_TYPE;
 
@@ -100,12 +101,12 @@ pub fn dispatch_len(route: Route, len: usize, open: impl FnOnce(u64) -> ImOpen) 
         Route::Auth(local) => match open(local) {
             ImOpen::Local => Some(len),
             ImOpen::Deliver { len: n } => Some(n.min(len)),
-            ImOpen::Handshake | ImOpen::Drop(_) | ImOpen::Busy => None,
+            ImOpen::Handshake | ImOpen::Vouch(_) | ImOpen::Drop(_) | ImOpen::Busy => None,
         },
     }
 }
 
-/// A queued message is a success to the game; the handshake's own type is never accepted from it.
+/// A queued message is a success to the game; this patch's own types are never accepted from it.
 #[allow(clippy::too_many_arguments)]
 pub fn send_p2p_instant(
     e: &Engine,
@@ -121,7 +122,7 @@ pub fn send_p2p_instant(
     if target == local || locals.contains(target) {
         return env.send_im(target, im_type, data);
     }
-    if target == 0 || im_type == HS_IM_TYPE {
+    if target == 0 || matches!(im_type, HS_IM_TYPE | VOUCH_IM_TYPE) {
         return false;
     }
     if super::dedicated::im_send_exempt(target, |x| e.knows_peer_patient(x)) {
@@ -166,7 +167,11 @@ pub fn send_instant(
 pub enum ImOpen {
     Handshake,
     Local,
-    Deliver { len: usize },
+    /// The sender's authenticated word for one player.
+    Vouch(u64),
+    Deliver {
+        len: usize,
+    },
     Drop(PeerAuthClass),
     Busy,
 }
@@ -206,6 +211,10 @@ pub fn open_im(
     }
     let who = core::cell::Cell::new(Nick::UNKNOWN);
     match e.open_im_from(sender, im_type, data, now_ms, env, &who) {
+        Ok(n) if im_type == VOUCH_IM_TYPE => {
+            env.opened(who.get(), now_ms);
+            ImOpen::Vouch(vouch::parse(data.get(..n).unwrap_or(&[])))
+        }
         Ok(n) => {
             env.opened(who.get(), now_ms);
             ImOpen::Deliver {
@@ -326,7 +335,7 @@ pub unsafe extern "system" fn hk_p2p_send_instant(
 pub fn open_from_dispatch(sender: u64, payload: &[u8]) -> Option<usize> {
     let locals = live::locals();
     dispatch_len_for(super::mode(), &locals, sender, payload.len(), |local| {
-        open_im(
+        let opened = open_im(
             &super::ENGINE,
             &super::live::LiveEnv,
             local,
@@ -334,7 +343,11 @@ pub fn open_from_dispatch(sender: u64, payload: &[u8]) -> Option<usize> {
             sender,
             payload,
             live::now(),
-        )
+        );
+        if let ImOpen::Vouch(id) = opened {
+            vouch::on_vouch_live(sender, id);
+        }
+        opened
     })
 }
 

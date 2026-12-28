@@ -59,6 +59,7 @@ switches! {
     STEAM_039 = "STEAM-039", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
     STEAM_040 = "STEAM-040", Stage::Beta, Mode::Observe, Lock::Free, activity;
     STEAM_041 = "STEAM-041", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
+    NET_057 = "NET-057", Stage::Beta, Mode::Enforce, Lock::Free, activity;
     STEAM_042 = "STEAM-042", Stage::Stable, Mode::Enforce, Lock::Enforce, activity;
 }
 
@@ -76,7 +77,15 @@ mod tests {
             free.iter().map(|s| s.id()).collect::<Vec<_>>(),
             contracts::protect::FREE_BETAS
         );
-        assert!(free.iter().all(|s| s.default_mode() == Mode::Observe));
+        for s in free {
+            let enforced = contracts::protect::ENFORCED_BETAS.contains(&s.id());
+            let want = if enforced {
+                Mode::Enforce
+            } else {
+                Mode::Observe
+            };
+            assert_eq!(s.default_mode(), want, "{}", s.id());
+        }
     }
 
     #[test]

@@ -45,11 +45,20 @@ beta_ids! {
     Steam036 = "STEAM-036",
     Steam037 = "STEAM-037",
     Steam040 = "STEAM-040",
+    Net057 = "NET-057",
 }
 
 impl BetaId {
     fn id(self) -> Option<Id> {
         Id::parse(self.as_str().as_bytes())
+    }
+
+    fn default_mode(self) -> Mode {
+        if protect::ENFORCED_BETAS.contains(&self.as_str()) {
+            Mode::Enforce
+        } else {
+            Mode::Observe
+        }
     }
 
     fn counts(self) -> BetaCounts {
@@ -106,7 +115,7 @@ fn effective(o: &Overrides, id: BetaId) -> (Mode, &'static str) {
     match (own, o.beta) {
         (Some(m), _) => (m, "id"),
         (None, Some(m)) => (m, "beta"),
-        (None, None) => (Mode::Observe, "default"),
+        (None, None) => (id.default_mode(), "default"),
     }
 }
 
@@ -193,7 +202,11 @@ mod tests {
             .find(|(i, _)| *i == want)
             .map(|(_, m)| *m)
             .or(o.beta)
-            .unwrap_or(Mode::Observe)
+            .unwrap_or(if id == BetaId::Net057 {
+                Mode::Enforce
+            } else {
+                Mode::Observe
+            })
     }
 
     #[test]
@@ -269,13 +282,28 @@ mod tests {
                 .iter()
                 .all(|s| s.locked && s.from == "beta")
         );
-        assert_eq!(
-            beta_states(b"")
-                .iter()
-                .map(|s| (s.mode, s.from))
-                .collect::<Vec<_>>(),
-            vec![("observe", "default"); BetaId::ALL.len()]
-        );
+        for s in beta_states(b"") {
+            let mode = if s.id == BetaId::Net057 {
+                "enforce"
+            } else {
+                "observe"
+            };
+            assert_eq!((s.mode, s.from), (mode, "default"), "{:?}", s.id);
+        }
+    }
+
+    #[test]
+    fn a_beta_that_enforces_by_default_can_be_set_to_observe() {
+        let shown = |f: &[u8]| {
+            let s = beta_states(f).pop().unwrap();
+            assert_eq!(s.id, BetaId::Net057);
+            (s.mode, s.from)
+        };
+        assert_eq!(shown(b""), ("enforce", "default"));
+        assert_eq!(shown(b"protection.beta=observe\n"), ("observe", "beta"));
+        let f = with_beta_choice(b"", BetaId::Net057, BetaChoice::Observe).unwrap();
+        assert_eq!(f, b"protection.NET-057=observe\n");
+        assert_eq!(shown(&f), ("observe", "id"));
     }
 
     #[test]

@@ -237,3 +237,19 @@ server address the player typed in a `connect` or `reconnect` command is exempt:
 - Its out-of-band commands are limited to the ones a server needs. Every other protection still applies.
 - It ends when the client disconnects, connects elsewhere or joins another lobby, when the setting is
   turned off, or 30 seconds after a `connect` that leads nowhere.
+
+## 11. Vouching
+
+In friends-only and privacy mode NET-057 refuses Steam connections from strangers, and a handshake needs a
+connection. A player it should let through is therefore announced to the host first:
+
+- **A friend of someone in the game.** When a friend asks a player for the details of a lobby someone else
+  hosts, that player's patch sends the host one instant message of a private type, sealed like any other.
+  Its body is the friend's Steam ID, 8 bytes. It goes to each host at most once per 5 seconds for each
+  friend.
+- **A friend's party.** The host reads the members from the friend's own join request.
+
+The host takes the first only from a player in a lobby it hosts, at most 4 at a time from each. A record
+covers one player ID, lasts 30 seconds, and there are at most 18. It allows the connection and nothing
+else: the handshake, the password and every other protection still apply. Vouched players cannot vouch for
+others until they are in the lobby.

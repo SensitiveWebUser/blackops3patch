@@ -65,7 +65,7 @@ export type BetaChoice = "observe" | "enforce";
 
 export type BetaCounts = "blocks" | "records" | "none";
 
-export type BetaId = "NET-042" | "STEAM-019" | "STEAM-027" | "NET-047" | "CFG-017" | "STEAM-034" | "NET-048" | "NET-050" | "NET-051" | "NET-052" | "NET-054" | "NET-055" | "NET-056" | "STEAM-035" | "STEAM-036" | "STEAM-037" | "STEAM-040";
+export type BetaId = "NET-042" | "STEAM-019" | "STEAM-027" | "NET-047" | "CFG-017" | "STEAM-034" | "NET-048" | "NET-050" | "NET-051" | "NET-052" | "NET-054" | "NET-055" | "NET-056" | "STEAM-035" | "STEAM-036" | "STEAM-037" | "STEAM-040" | "NET-057";
 
 export type BetaState = {
 	id: BetaId,

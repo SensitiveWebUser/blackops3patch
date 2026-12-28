@@ -117,6 +117,7 @@ export default {
   'labs.name.STEAM-036': 'Programs started by mod scripts',
   'labs.name.STEAM-037': 'Map data that does not fit',
   'labs.name.STEAM-040': 'Map pointers that lead nowhere',
+  'labs.name.NET-057': 'Connections from strangers',
   'labs.tip.NET-042': 'Enforcing may break matchmaking with some players, and mutes voice.',
   'labs.tip.STEAM-019': 'Blocks host UI commands with an unexpected argument count.',
   'labs.tip.STEAM-027': 'Shows a Yes/No box in game before a mod loads a DLL; answers appear on the Advanced tab.',
@@ -144,6 +145,8 @@ export default {
     "Stops a mod script from starting a program on your PC through Lua's io.popen. The script is told the start failed. Takes effect at the next game start if it was off.",
   'labs.tip.STEAM-037': 'Records when a map or mod file loads more data than the memory it asked for, which can crash the game or worse. It only records: Enforce blocks nothing.',
   'labs.tip.STEAM-040': 'Records when a map or mod file points outside the memory it loaded, which can crash the game or worse. It only records: Enforce blocks nothing.',
+  'labs.tip.NET-057':
+    'In friends-only or privacy mode, refuses a connection from anyone but your friends, players in your lobby, a host you are joining, and players they bring. On by default; choose Observe if a friend cannot join.',
   'crash.title': 'BlackOps3Patch hit an unexpected error',
   'crash.body': 'Nothing on disk was changed. Copy the details into a bug report, then try again.',
   'crash.details': 'Error details',

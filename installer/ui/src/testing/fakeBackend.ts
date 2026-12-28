@@ -10,6 +10,7 @@ const BETA_IDS = Object.keys(en)
   .filter((k) => k.startsWith(LABS_NAME))
   .map((k) => k.slice(LABS_NAME.length))
 const BETA_COUNTS: Partial<Record<string, ipc.BetaCounts>> = { 'CFG-017': 'none', 'STEAM-035': 'records', 'STEAM-037': 'records', 'STEAM-040': 'records' }
+const ENFORCED_BETAS = ['NET-057']
 
 export type Args = Record<string, any>
 export type Handler = (args: any) => unknown
@@ -82,7 +83,8 @@ export function fakeBackend({
     open_release_page: () => null,
     open_target: () => null,
     read_log_tail: () => 'log line\n',
-    beta_states: () => BETA_IDS.map((id) => ({ id, mode: 'observe', from: 'default', locked: false, counts: BETA_COUNTS[id] ?? 'blocks' })),
+    beta_states: () =>
+      BETA_IDS.map((id) => ({ id, mode: ENFORCED_BETAS.includes(id) ? 'enforce' : 'observe', from: 'default', locked: false, counts: BETA_COUNTS[id] ?? 'blocks' })),
     set_beta_choice: () => true,
     startup_args: () => ({ dir: null, resume: null, wait_pid: null, refused: null }),
   }

@@ -124,14 +124,15 @@ title = "Steam P2P lobby messages from non-friends dropped while friends-only or
 guards = "Lobby messages from non-friends in friends-only mode"
 rust = [
   "crates/blackops3patch/src/net/p2p.rs#classify_and_report_p2p",
-  "crates/blackops3patch/src/net/p2p.rs#lobby_sender_admitted",
+  "crates/blackops3patch/src/net/admission.rs#admitted",
   "crates/blackops3patch/src/net/auth/resolve.rs#admit_answer",
   "crates/blackops3patch/src/steam/sys.rs#read_p2p_packet",
 ]
 tests = [
   "crates/blackops3patch/src/net/p2p.rs#p2p_record_rows",
   "crates/blackops3patch/src/net/p2p.rs#friends_are_consulted_only_for_lobby_messages_with_friends_only",
-  "crates/blackops3patch/src/net/p2p.rs#lobby_sender_rows",
+  "crates/blackops3patch/src/net/admission.rs#each_gate_accepts_exactly_these_peers",
+  "crates/blackops3patch/src/net/admission.rs#a_match_ends_the_lookups_and_a_server_is_only_ever_the_bound_one",
   "crates/blackops3patch/src/net/auth/resolve.rs#an_owed_answer_is_admitted_a_few_times_within_the_window",
   "crates/blackops3patch/src/net/p2p.rs#a_bound_server_passes_the_friends_gate",
   "crates/blackops3patch/src/attacks/net.rs#net_012_lobby_message_from_a_stranger_is_dropped",
@@ -205,8 +206,10 @@ guards = "Strangers reading your lobby details"
 rust = [
   "crates/blackops3patch/src/net/info.rs#gate_info_messages",
   "crates/blackops3patch/src/net/info.rs#is_individual_xuid",
+  "crates/blackops3patch/src/net/admission.rs#admitted",
 ]
 tests = [
+  "crates/blackops3patch/src/net/admission.rs#each_gate_accepts_exactly_these_peers",
   "crates/blackops3patch/src/net/info.rs#info_request_friends_only_paths",
   "crates/blackops3patch/src/net/info.rs#a_game_server_is_answered_only_when_it_is_the_bound_one",
   "crates/blackops3patch/src/net/info.rs#info_xuid_rows",
@@ -278,8 +281,10 @@ rust = [
   "crates/blackops3patch/src/net/invites.rs#hk_accept_invite",
   "crates/blackops3patch/src/net/invites.rs#hk_join_message_action",
   "crates/blackops3patch/src/net/invites.rs#hk_send_join_info",
+  "crates/blackops3patch/src/net/admission.rs#admitted",
 ]
 tests = [
+  "crates/blackops3patch/src/net/admission.rs#each_gate_accepts_exactly_these_peers",
   "crates/blackops3patch/src/net/invites.rs#friends_only_off_always_allows_without_asking",
   "crates/blackops3patch/src/net/invites.rs#friends_only_on_allows_friends_and_drops_others",
 ]
@@ -1360,3 +1365,51 @@ stage = "beta"
 default_mode = "observe"
 lock = "free"
 activity = "each"
+
+[[protection]]
+id = "NET-057"
+title = "Steam connections refused from anyone but friends, the lobby, a host being joined and players they vouch for, while friends-only or privacy is on"
+guards = "Connections from players who are not friends or in your lobby"
+rust = [
+  "crates/blackops3patch/src/net/admission.rs#admitted",
+  "crates/blackops3patch/src/net/admission.rs#accept_session",
+  "crates/blackops3patch/src/protections/net/connection_gate.rs#inspect",
+  "crates/blackops3patch/src/protections/sites.rs#accept_p2p_session",
+  "crates/blackops3patch/src/steam/sys.rs#accept_p2p_session",
+  "crates/blackops3patch/src/net/vouch.rs#announce",
+  "crates/blackops3patch/src/net/vouch.rs#on_vouch",
+  "crates/blackops3patch/src/net/vouch.rs#on_party",
+  "crates/blackops3patch/src/net/auth/resolve.rs#expects",
+  "crates/blackops3patch/src/net/auth/im.rs#open_im",
+]
+tests = [
+  "crates/blackops3patch/src/net/admission.rs#each_gate_accepts_exactly_these_peers",
+  "crates/blackops3patch/src/net/admission.rs#connection_rows",
+  "crates/blackops3patch/src/net/admission.rs#a_refusal_names_its_reason",
+  "crates/blackops3patch/src/net/admission.rs#only_a_listed_class_connects",
+  "crates/blackops3patch/src/protections/net/connection_gate.rs#class_table",
+  "crates/blackops3patch/src/protections/net/connection_gate.rs#net_057_switch_matches_id",
+  "crates/blackops3patch/src/net/vouch.rs#a_record_lasts_thirty_seconds_and_is_renewed",
+  "crates/blackops3patch/src/net/vouch.rs#only_players_other_than_the_voucher_are_recorded",
+  "crates/blackops3patch/src/net/vouch.rs#a_voucher_has_a_cap_that_frees_as_records_expire",
+  "crates/blackops3patch/src/net/vouch.rs#a_full_table_drops_its_oldest_record",
+  "crates/blackops3patch/src/net/vouch.rs#the_host_is_told_of_a_friend_who_asks",
+  "crates/blackops3patch/src/net/vouch.rs#nobody_is_told_without_a_player_to_tell_or_a_reason_to",
+  "crates/blackops3patch/src/net/vouch.rs#a_message_that_did_not_leave_is_tried_again_at_once",
+  "crates/blackops3patch/src/net/vouch.rs#a_vouch_counts_only_from_a_guest_of_ours",
+  "crates/blackops3patch/src/net/vouch.rs#a_vouch_is_one_whole_id",
+  "crates/blackops3patch/src/net/vouch.rs#a_friends_party_is_expected_and_a_strangers_is_not",
+  "crates/blackops3patch/src/net/vouch.rs#a_party_count_out_of_range_reads_nothing_past_the_list",
+  "crates/blackops3patch/src/net/vouch.rs#records_stay_bounded",
+  "crates/blackops3patch/src/net/auth/resolve.rs#a_player_asked_or_named_is_expected_and_asking_spends_nothing",
+  "crates/blackops3patch/src/net/auth/resolve.rs#hosts_and_guests_are_told_apart_by_session",
+  "crates/blackops3patch/src/net/auth/im/tests.rs#a_vouch_is_read_only_from_an_authenticated_peer_and_never_reaches_the_game",
+  "crates/blackops3patch/src/net/auth/datagram/tests.rs#fragment_src_id_must_be_session_peer",
+  "crates/blackops3patch/src/net/auth/sender.rs#a_scope_restores_the_sender_it_replaced",
+  "crates/blackops3patch/src/steam/swap.rs#the_real_swap_order_matches_the_replacements",
+  "crates/netauth-engine/src/flow_tests/locking.rs#a_member_session_and_a_handshake_in_progress_answer_apart",
+]
+stage = "beta"
+default_mode = "enforce"
+lock = "free"
+activity = "summary"

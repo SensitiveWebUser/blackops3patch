@@ -12,7 +12,7 @@ use game_data::{Game, MemoryExt, addr};
 
 use super::replace;
 use super::swap::{self, InstallError, Replacement, SLOT_COUNT, SlotWriter};
-use super::{chat, dlc, friends, iat};
+use super::{chat, dlc, friends, iat, route};
 use crate::hooks::FnPtr;
 use crate::mem::{self, ProbedMemory};
 use crate::net;
@@ -79,7 +79,7 @@ impl SlotWriter for LiveSlots {
         let Some(at) = slot_addr(vtable, index) else {
             return false;
         };
-        // SAFETY: `at` is a live vtable entry: one of the nine slots `validate_order` accepted.
+        // SAFETY: `at` is a live vtable entry: one of the slots `validate_order` accepted.
         unsafe { mem::write_slot(at as *mut usize, value, index) }
     }
 }
@@ -269,6 +269,7 @@ fn replacements() -> [usize; SLOT_COUNT] {
         get_lobby_chat_entry as ChatEntryFn as usize,
         create_lobby as CreateLobbyFn as usize,
         read_p2p_packet as ReadP2PFn as usize,
+        accept_p2p_session as AcceptP2PFn as usize,
     ]
 }
 
@@ -323,6 +324,8 @@ type ChatEntryFn =
     unsafe extern "system" fn(usize, u64, i32, *mut u64, *mut u8, i32, *mut i32) -> i32;
 type CreateLobbyFn = unsafe extern "system" fn(usize, i32, i32) -> u64;
 type ReadP2PFn = unsafe extern "system" fn(usize, *mut u8, u32, *mut u32, *mut u64, i32) -> u8;
+type AcceptP2PFn = unsafe extern "system" fn(usize, u64) -> u8;
+type P2PSessionStateFn = unsafe extern "system" fn(usize, u64, *mut SessionState) -> u8;
 type IsP2PAvailableFn = unsafe extern "system" fn(usize, *mut u32, i32) -> u8;
 
 unsafe extern "system" fn get_persona_name(_this: usize) -> *const c_char {
@@ -503,7 +506,52 @@ unsafe extern "system" fn read_p2p_packet(
         remote,
         channel,
     };
-    u8::from(net::p2p::read_admitted(&mut q, cap))
+    let got = net::p2p::read_admitted(&mut q, cap);
+    if got && logging::enabled() {
+        // SAFETY: null, or the out-parameter Steam just wrote.
+        note_route(this, unsafe { read_or_zero(remote) });
+    }
+    u8::from(got)
+}
+
+// NET-057: Connections from players who are not friends or in your lobby.
+unsafe extern "system" fn accept_p2p_session(this: usize, xuid: u64) -> u8 {
+    if !net::admission::accept_session_live(xuid) {
+        return 0;
+    }
+    match original::<AcceptP2PFn>(Replacement::AcceptP2PSession) {
+        // SAFETY: Steam's AcceptP2PSessionWithUser with the caller's own arguments.
+        Some(f) => unsafe { f(this, xuid) },
+        None => 0,
+    }
+}
+
+#[repr(C, align(8))]
+struct SessionState([u8; game_data::steam::p2p_session_state::SIZE]);
+
+/// Logs whether Steam reaches a peer directly or through a relay, when that changes.
+fn note_route(this: usize, xuid: u64) {
+    use game_data::steam::{NETWORKING_GET_P2P_SESSION_STATE, p2p_session_state as state};
+    static ROUTES: route::Routes = route::Routes::new();
+    if this == 0 || !ROUTES.due(xuid, tick_ms()) {
+        return;
+    }
+    // SAFETY: word 0 of the live `ISteamNetworking*` the game called through is its vtable.
+    let vtable = unsafe { (this as *const usize).read() };
+    let Some(slot) = slot_addr(vtable, NETWORKING_GET_P2P_SESSION_STATE) else {
+        return;
+    };
+    // SAFETY: slot 6 of that vtable is GetP2PSessionState.
+    let Some(f) = (unsafe { fn_from_addr::<P2PSessionStateFn>((slot as *const usize).read()) })
+    else {
+        return;
+    };
+    let mut s = SessionState([0; state::SIZE]);
+    // SAFETY: a local out-parameter of the size Steam writes.
+    let known = unsafe { f(this, xuid, &mut s) } != 0 && s.0[state::CONNECTION_ACTIVE] != 0;
+    if known && let Some(r) = ROUTES.changed(xuid, s.0[state::USING_RELAY] != 0) {
+        logging::debug!("connection: {} is {r}", net::auth::story::nick_for(xuid));
+    }
 }
 
 struct LivePeerQueue {
@@ -577,12 +625,8 @@ pub fn classify_peer_packet(data: &[u8], size: u32, xuid: u64) -> net::P2pVerdic
         size,
         friends_only,
         || {
-            net::p2p::lobby_sender_admitted(
-                xuid,
-                is_friend,
-                net::auth::resolve::admit_answer_live,
-                net::live::is_bound_server,
-            )
+            use net::admission::{LOBBY_MESSAGE, LivePeers, admitted};
+            admitted(xuid, LOBBY_MESSAGE, &mut LivePeers::default()).is_some()
         },
         |i| sites::read_p2p_packet(i, &LiveTelemetry),
         &LiveTelemetry,

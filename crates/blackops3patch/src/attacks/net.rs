@@ -8,6 +8,8 @@ use std::ffi::CString;
 use proptest::prelude::*;
 
 use super::fixtures::{self, Client, HOST, Lobby, MEMBER, Msg, Session};
+use crate::net::admission::testkit::FakePeers;
+use crate::net::admission::{LOBBY_MESSAGE, PeerClass, Peers, admitted};
 use crate::net::info::{InfoGame, gate_info_messages};
 use crate::net::msg::{LobbyMsgBuf, is_read_package};
 use crate::net::p2p::{IM_CBUF_A, IM_DW_CONNECTED, IM_JOIN_REQUEST, IM_LOBBY_MESSAGE, P2pVerdict};
@@ -41,17 +43,15 @@ impl InfoGame for Peer {
         (self.safe, [0; 2])
     }
     fn note_info_response(&mut self, _: u64, _: [u64; 2]) {}
-    fn local_xuid(&self) -> Option<u64> {
-        None
-    }
     fn friends_only(&self) -> bool {
         true
     }
-    fn is_friend(&mut self, _: u64) -> bool {
-        self.friend
-    }
-    fn is_bound_server(&mut self, _: u64) -> bool {
-        false
+    fn note_answered(&mut self, _: u64) {}
+}
+
+impl Peers for Peer {
+    fn holds(&mut self, class: PeerClass, _: u64) -> bool {
+        self.friend && class == PeerClass::Friend
     }
 }
 
@@ -163,7 +163,11 @@ fn net_012_lobby_message_from_an_unbound_game_server_is_dropped() {
             &r,
             r.len() as u32,
             true,
-            || crate::net::p2p::lobby_sender_admitted(SERVER, |_| true, |_| true, |_| bound),
+            || {
+                let mut p = FakePeers::holding(&[PeerClass::Friend, PeerClass::Asked]);
+                p.held.extend(bound.then_some(PeerClass::BoundServer));
+                admitted(SERVER, LOBBY_MESSAGE, &mut p).is_some()
+            },
             |_| crate::protections::Decision::Continue,
             &crate::protections::CountOnly,
         )

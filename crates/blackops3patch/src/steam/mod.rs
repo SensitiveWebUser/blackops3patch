@@ -15,6 +15,7 @@ pub mod dlc;
 pub mod friends;
 pub mod iat;
 pub mod replace;
+pub mod route;
 pub mod swap;
 #[cfg(windows)]
 mod sys;

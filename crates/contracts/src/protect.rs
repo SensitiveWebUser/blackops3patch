@@ -24,7 +24,10 @@ pub const FREE_BETAS: &[&str] = &[
     "STEAM-036",
     "STEAM-037",
     "STEAM-040",
+    "NET-057",
 ];
+/// The free betas that enforce unless the conf says otherwise.
+pub const ENFORCED_BETAS: &[&str] = &["NET-057"];
 pub const RECORD_ONLY_BETAS: &[&str] = &["STEAM-035", "STEAM-037", "STEAM-040"];
 pub const UNCOUNTED_BETAS: &[&str] = &["CFG-017"];
 pub const SUMMARY_MODULE: &str = "protections";

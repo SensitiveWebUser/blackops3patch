@@ -39,8 +39,10 @@ crates/blackops3patch/src/net/auth/dedicated.rs LOBBY_MS 600_000 address  # our 
 crates/blackops3patch/src/net/info.rs XUID_INDIVIDUAL 0x0110_0000_0000_0000 address,layout  # Steam ID format
 crates/blackops3patch/src/net/info.rs XUID_TYPE_MASK 0x0FFF_F000_0000_0000 address,layout  # Steam ID format
 crates/blackops3patch/src/paths.rs LONG_PATH_MAX 32_768 compare  # Windows long-path limit
+crates/blackops3patch/src/net/vouch.rs VOUCH_IM_TYPE 0x7C layout  # our vouch's instant-message type
 crates/blackops3patch/src/protections/mod.rs LOG_PERIOD_MS 5_000 compare  # our log rate limit
 crates/blackops3patch/src/protections/mod.rs SUMMARY_PERIOD_MS 60_000 compare  # our summary interval
+crates/blackops3patch/src/steam/route.rs CHECK_MS 10_000 compare  # our log rate limit
 crates/blackops3patch/src/steam/dlc.rs DOWNLOAD_PROGRESS_TTL_MS 300_000 address  # our timeout
 crates/contracts/src/mods_answers.rs HASH_CAP 0x400_0000 address  # our file cap
 crates/contracts/src/mods_answers/io.rs READ_CAP 0x40_0000 address  # our file cap

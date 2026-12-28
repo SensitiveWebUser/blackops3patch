@@ -7,6 +7,7 @@
     allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)
 )]
 
+pub mod admission;
 pub mod agreement_response;
 pub mod auth;
 pub mod carried_member;
@@ -39,6 +40,7 @@ pub mod scratch;
 pub mod scripted;
 pub mod vmt;
 pub mod voice;
+pub mod vouch;
 #[cfg(test)]
 mod walk_golden;
 

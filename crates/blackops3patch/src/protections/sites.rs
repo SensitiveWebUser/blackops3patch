@@ -321,6 +321,15 @@ pub fn read_p2p_packet(i: &P2pInput<'_>, t: &impl Telemetry) -> Decision {
         .and(|| check::<super::steam::ticket_record::TicketRecord>(&registry::STEAM_042, i, t))
 }
 
+pub use super::net::connection_gate::ConnectionInput;
+
+/// A Block leaves the session request unanswered.
+#[inline]
+pub fn accept_p2p_session(i: &ConnectionInput, t: &impl Telemetry) -> Decision {
+    Decision::Continue
+        .and(|| check::<super::net::connection_gate::ConnectionGate>(&registry::NET_057, i, t))
+}
+
 pub struct LobbyChatInput {
     pub result: i32,
     pub entry_type: i32,
@@ -437,6 +446,15 @@ mod tests {
                 &P2pInput {
                     data: &bytes,
                     msg_size: u32::MAX,
+                },
+                t,
+            ),
+            accept_p2p_session(
+                &ConnectionInput {
+                    admitted: true,
+                    player: true,
+                    auth_ready: true,
+                    busy: false,
                 },
                 t,
             ),
