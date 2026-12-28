@@ -53,6 +53,27 @@ sha256_stdin() {
     fi
 }
 
+find_engine() {
+    local c
+    for c in docker podman; do
+        if command -v "$c" >/dev/null 2>&1; then echo "$c"; return; fi
+    done
+    return 1
+}
+
+checkout_id="$(printf '%s' "$root" | sha256_stdin | cut -c1-12)"
+
+# Removes this checkout's build volumes, except the one named $2.
+drop_volumes() {
+    local v all
+    all="$("$1" volume ls -q --filter "label=blackops3patch.checkout=$checkout_id" 2>/dev/null)" \
+        || { note "$1 does not answer, so its build volumes were not removed"; return 0; }
+    printf '%s\n' "$all" | while IFS= read -r v; do
+        [ -n "$v" ] || continue
+        [ "$v" = "$2" ] || "$1" volume rm "$v" >/dev/null 2>&1 || note "could not remove the build volume $v"
+    done
+}
+
 args=("$@")
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -80,6 +101,9 @@ if [ "$want_clean" = 1 ]; then
     if [ "$print_plan" = 1 ]; then echo "clean=1"; exit 0; fi
     rm -rf "${out:?}" "${root:?}/${cache_rel:?}" "$root/target/build-shim" "$root/installer/ui/dist" "$root/dist"
     rm -f "$root/installer/core/assets/"*.dll
+    if engine="$(find_engine)"; then
+        drop_volumes "$engine" ""
+    fi
     echo "cleaned (run 'cargo clean' to remove the host build cache in target/ as well)"
     exit 0
 fi
@@ -124,11 +148,20 @@ dll_out="$out"
 installer_symbols="$out/symbols/installer"
 cmd_dist=(cargo xtask dist)
 cmd_zip=()
+dll_from_dist=0
 if [ "$zip" = 1 ]; then
     if [ "$want_installer" = 1 ]; then cmd_dist+=(--zip)
     else cmd_zip=(cargo xtask dist --no-installer --zip); want_dll=1
     fi
 fi
+# dist builds the release DLLs itself: building them first would link them twice, with other PDB IDs.
+if [ "$want_dll" = 1 ] && [ "$debug" = 0 ] && [ "$devdump" = 0 ] \
+   && [ $((want_installer + zip)) -gt 0 ]; then
+    dll_from_dist=1
+fi
+# On a shared folder, Docker Desktop cuts file times to whole seconds and cargo rebuilds what is fresh.
+target_store=volume
+[ -z "${CI:-}" ] || target_store=folder
 
 update_repo_env=()
 [ -z "${BLACKOPS3PATCH_UPDATE_REPO:-}" ] \
@@ -164,6 +197,7 @@ fi
 if [ "$want_installer" = 1 ]; then
     needs llvm-rc "the win-x64 installer's resources"
     needs pkg-config "finding WebKitGTK"
+    needs strip "removing debug information from the Linux installer"
 fi
 
 if [ "$print_plan" = 1 ]; then
@@ -171,6 +205,7 @@ if [ "$print_plan" = 1 ]; then
         echo "mode=native"
     else
         echo "mode=container"; echo "stage=$stage"; echo "platform=$platform"
+        echo "target=$target_store"
         [ "${#update_repo_env[@]}" = 0 ] || echo "update_repo=${update_repo_env[*]}"
     fi
     echo "shell=$want_shell"
@@ -188,7 +223,7 @@ if [ "$print_plan" = 1 ]; then
     if [ "$want_shell" = 0 ]; then
         [ "$want_check" = 0 ]     || echo "step=${cmd_check[*]}"
         [ "$want_test" = 0 ]      || echo "step=${cmd_test[*]}"
-        [ "$want_dll" = 0 ]       || echo "step=${cmd_dll[*]}"
+        [ "$want_dll" = 0 ] || [ "$dll_from_dist" = 1 ] || echo "step=${cmd_dll[*]}"
         [ "$want_installer" = 0 ] || echo "step=${cmd_dist[*]}"
         [ "${#cmd_zip[@]}" = 0 ]  || echo "step=${cmd_zip[*]}"
     fi
@@ -196,11 +231,7 @@ if [ "$print_plan" = 1 ]; then
 fi
 
 if [ "$native" = 0 ] && [ -z "${BLACKOPS3PATCH_IN_CONTAINER:-}" ]; then
-    engine=""
-    for c in docker podman; do
-        if command -v "$c" >/dev/null 2>&1; then engine="$c"; break; fi
-    done
-    [ -n "$engine" ] || die "neither docker nor podman found. Install one of them, or run
+    engine="$(find_engine)" || die "neither docker nor podman found. Install one of them, or run
        ./build --native with the host toolchain (Rust, LLVM, cargo-xwin, bun; mingw-w64 for --check;
        WebKitGTK for the installer)."
     [ -f "$docker_dir/Dockerfile" ] || die "missing $docker_dir/Dockerfile"
@@ -223,9 +254,17 @@ if [ "$native" = 0 ] && [ -z "${BLACKOPS3PATCH_IN_CONTAINER:-}" ]; then
         cp -R "$docker_dir/." "$ctx/"
         cp "$root/rust-toolchain.toml" "$ctx/"
         rc=0
-        "$engine" build --platform "$platform" --target "$stage" -t "$image" -f "$ctx/Dockerfile" "$ctx" || rc=$?
+        "$engine" build --platform "$platform" --target "$stage" \
+            --label "blackops3patch.checkout=$checkout_id" -t "$image" -f "$ctx/Dockerfile" "$ctx" || rc=$?
         rm -rf "$ctx"
         [ "$rc" = 0 ] || die "image build failed"
+        "$engine" image ls --filter "label=blackops3patch.checkout=$checkout_id" \
+            --format '{{.Repository}}:{{.Tag}}' blackops3patch-build | while IFS= read -r old; do
+            case "$old" in
+                *-"$hash") ;;
+                *) if "$engine" image rm "$old" >/dev/null 2>&1; then note "removed the outdated image $old"; fi ;;
+            esac
+        done || true
     fi
 
     mkdir -p "$out" "$root/$cache_rel/cargo-home" "$root/$cache_rel/bun-cache" "$root/$cache_rel/home"
@@ -238,7 +277,25 @@ if [ "$native" = 0 ] && [ -z "${BLACKOPS3PATCH_IN_CONTAINER:-}" ]; then
         asuser=()
     fi
 
+    store=()
+    if [ "$target_store" = volume ]; then
+        volume="blackops3patch-$checkout_id-$hash"
+        if ! "$engine" volume inspect "$volume" >/dev/null 2>&1; then
+            step "New build cache (the first build with this toolchain compiles everything)"
+            drop_volumes "$engine" "$volume"
+            "$engine" volume create --label "blackops3patch.checkout=$checkout_id" "$volume" >/dev/null
+            rm -rf "${root:?}/${cache_rel:?}/target"
+        fi
+        if [ "${#asuser[@]}" -gt 0 ]; then
+            "$engine" run --rm --platform "$platform" --user 0:0 -v "$volume:/cache" "$image" \
+                chown "$(id -u):$(id -g)" /cache || die "the build volume could not be prepared"
+        fi
+        mkdir -p "$root/$cache_rel/target"
+        store=(-v "$volume:/work/$cache_rel/target")
+    fi
+
     run=("$engine" run --rm --platform "$platform" "${tty[@]}" -v "$root:/work" -w /work
+         ${store[@]+"${store[@]}"}
          ${asuser[@]+"${asuser[@]}"}
          -e HOME="/work/$cache_rel/home"
          -e CARGO_HOME="/work/$cache_rel/cargo-home"
@@ -322,19 +379,38 @@ if [ "$want_test" = 1 ]; then
 fi
 
 mkdir -p "$out"
+started="$(mktemp)"
+trap 'rm -f "$started"' EXIT
 [ "$zip" = 0 ] || rm -f "$root"/dist/BlackOps3Patch-*-dlls.zip "$out"/BlackOps3Patch-*-dlls.zip
 
-if [ "$want_dll" = 1 ]; then
-    step "DLLs ($msvc_triple, profile $profile)"
-    mkdir -p "$dll_out"
-    rm -rf "$dll_out/blackops3patch.dll" "$dll_out/dsound.dll" "$dll_out/symbols"
-    "${cmd_dll[@]}"
+copy_dlls() {
     mkdir -p "$dll_out/symbols"
     for f in blackops3patch dsound; do
         cp "$target_dir/$msvc_triple/$profile/$f.dll" "$dll_out/$f.dll"
         cp "$target_dir/$msvc_triple/$profile/$f.pdb" "$dll_out/symbols/$f.pdb"
     done
     note "symbols/ holds the PDBs of the DLLs beside it"
+}
+
+# Another build in this checkout may have replaced the DLLs since dist embedded them.
+check_dlls() {
+    local f
+    for f in blackops3patch dsound; do
+        cmp -s "$dll_out/$f.dll" "$root/installer/core/assets/$f.dll" && continue
+        rm -rf "$dll_out/blackops3patch.dll" "$dll_out/dsound.dll" "$dll_out/symbols"
+        die "another build changed $f.dll while this one ran; run it again on its own"
+    done
+}
+
+if [ "$want_dll" = 1 ]; then
+    mkdir -p "$dll_out"
+    rm -rf "$dll_out/blackops3patch.dll" "$dll_out/dsound.dll" "$dll_out/symbols"
+fi
+
+if [ "$want_dll" = 1 ] && [ "$dll_from_dist" = 0 ]; then
+    step "DLLs ($msvc_triple, profile $profile)"
+    "${cmd_dll[@]}"
+    copy_dlls
     if [ "$devdump" = 1 ]; then
         printf '\033[33mwarning:\033[0m %s\n' "out/devdump/ holds DEVDUMP DLLs: they dump the game's
          decrypted image. Keep them on this machine; never distribute them." >&2
@@ -345,15 +421,13 @@ if [ "$want_installer" = 1 ]; then
     [ "$debug" = 0 ] || note "--debug applies to the DLLs only: an installer always embeds release DLLs"
     rm -rf "$out/linux-x64" "$out/win-x64" "$installer_symbols"
 
-    step "Payload + linux-x64 and win-x64 installers (cargo xtask dist)"
+    step "DLLs, then the linux-x64 and win-x64 installers (cargo xtask dist)"
     "${cmd_dist[@]}"
 
     mkdir -p "$out/linux-x64" "$out/win-x64" "$installer_symbols"
-    cp "$target_dir/release/BlackOps3Patch" "$out/linux-x64/BlackOps3Patch"
+    cp "$target_dir/release/BlackOps3Patch.stripped" "$out/linux-x64/BlackOps3Patch"
     cp "$target_dir/$msvc_triple/release/BlackOps3Patch.exe" "$out/win-x64/BlackOps3Patch.exe"
     cp "$target_dir/$msvc_triple/release/BlackOps3Patch.pdb" "$installer_symbols/BlackOps3Patch.pdb"
-    strip --strip-all "$out/linux-x64/BlackOps3Patch" 2>/dev/null \
-        || note "no host strip: out/linux-x64/BlackOps3Patch keeps its debug info"
     note "the Linux installer needs WebKitGTK 4.1 at run time; it fails in the loader without it"
 fi
 
@@ -367,11 +441,17 @@ if [ "$zip" = 1 ]; then
     cp "${zips[@]}" "$out/"
 fi
 
+if [ "$dll_from_dist" = 1 ]; then
+    copy_dlls
+    check_dlls
+fi
+
 step "Done (commit $BLACKOPS3PATCH_BUILD_ID)"
 if [ -d "$out" ]; then
     (cd "$out" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
-        printf '    %-28s %10s bytes  %s\n' "${f#./}" "$(wc -c < "$f" | tr -d ' ')" \
-            "$(sha256_stdin < "$f" | cut -c1-16)"
+        age=""; [ "$f" -nt "$started" ] || age="  (from an earlier build)"
+        printf '    %-28s %10s bytes  %s%s\n' "${f#./}" "$(wc -c < "$f" | tr -d ' ')" \
+            "$(sha256_stdin < "$f" | cut -c1-16)" "$age"
     done)
 fi
 if [ "$want_dll" = 1 ] || [ "$want_installer" = 1 ]; then

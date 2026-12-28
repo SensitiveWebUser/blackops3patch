@@ -44,7 +44,7 @@ RUN . /opt/msvc/msvc.env \
       "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/LLVM-${LLVM_VERSION}-Linux-X64.tar.xz" \
  && echo "${LLVM_SHA256}  /tmp/llvm.tar.xz" | sha256sum -c - \
  && mkdir -p /opt/llvm \
- && tar -xJf /tmp/llvm.tar.xz -C /opt/llvm --strip-components=1 --wildcards \
+ && XZ_OPT=-T0 tar -xJf /tmp/llvm.tar.xz -C /opt/llvm --strip-components=1 --wildcards \
       '*/bin/clang' '*/bin/clang-[0-9]*' '*/bin/clang-cl' '*/bin/lld' '*/bin/lld-link' \
       '*/bin/llvm-rc' '*/bin/llvm-ar' '*/bin/llvm-lib' '*/lib/clang/*/include' \
  && rm /tmp/llvm.tar.xz \
