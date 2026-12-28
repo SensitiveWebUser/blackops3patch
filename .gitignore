@@ -2,6 +2,7 @@
 node_modules/
 installer/ui/dist/
 website/dist/
+website/dist-ssr/
 /tools/local/
 /game/
 installer/src-tauri/gen/
