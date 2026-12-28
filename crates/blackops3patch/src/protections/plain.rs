@@ -121,7 +121,7 @@ const GUARDS: &[(&str, &str)] = &[
     ),
     (
         "STEAM-041",
-        "Host messages that hang or crash the text reader",
+        "Broken text codes that hang or crash the text reader",
     ),
     (
         "STEAM-042",
