@@ -41,6 +41,7 @@ Everything else is in [BUILD.md](BUILD.md).
 | [i18n/README.md](../installer/ui/src/i18n/README.md) | Adding an installer language |
 | [SECURITY.md](../SECURITY.md) | Reporting a vulnerability |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | Reporting problems and sending changes |
+| [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | How we treat each other, and how to report abuse |
 | [AGENTS.md](../AGENTS.md) | The rules for AI agents and tools that change the code |
 
 ## Repository layout
