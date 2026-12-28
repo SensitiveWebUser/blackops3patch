@@ -1,61 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { useState } from 'react'
-import {
-  IconBrandGithub,
-  IconBrandWindows,
-  IconBug,
-  IconChevronDown,
-  IconCircleCheck,
-  IconCircleX,
-  IconDeviceGamepad2,
-  IconLock,
-  IconMailOff,
-  IconMessageOff,
-  IconPackageOff,
-  IconShieldCheck,
-  IconSnowflake,
-  IconSpy,
-  IconTerminal2,
-  IconWorldOff,
-} from '@tabler/icons-react'
+import { useEffect, useState } from 'react'
+import { IconArrowUpRight, IconBrandGithub, IconBrandOpenSource, IconChevronDown, IconCircleCheck, IconCircleX, IconEyeOff, IconShieldCheck, IconTrash } from '@tabler/icons-react'
 import appLight from './images/app-light.webp'
 import appDark from './images/app-dark.webp'
-import accessLight from './images/access-light.webp'
-import accessDark from './images/access-dark.webp'
-import DownloadSection from './DownloadSection'
+import { ShareLink } from './CopyCommand'
+import DownloadSection, { SYSTEMS } from './DownloadSection'
+import GroupSteps from './GroupSteps'
 import Themed from './Themed'
-import { LINUX_FILE, REPO, WINDOWS_FILE, doc } from './links'
-import { platformOf, type Platform } from './platform'
+import { RELEASES, REPO, doc } from './links'
+import { canInstall, platformOf, type Platform } from './platform'
 import { QUESTIONS } from './questions'
+import { findDetails, type Details } from './releases'
 
-const THREATS = [
-  { Icon: IconBug, name: 'Crash attacks', text: 'Bad data sent to close your game.' },
-  { Icon: IconSnowflake, name: 'Lobby freezes', text: 'Huge messages sent to freeze the host.' },
-  { Icon: IconSpy, name: 'Fake players', text: 'Someone pretending to be another player in your lobby.' },
-  { Icon: IconLock, name: 'Password guessing', text: 'Too many wrong tries and they get locked out.' },
-  { Icon: IconMailOff, name: 'Random invites', text: 'Invites and joins from people who are not your friends.' },
-  { Icon: IconMessageOff, name: 'Harmful chat messages', text: 'Lobby chat from outsiders, or built to break your game.' },
-  { Icon: IconTerminal2, name: 'Remote commands', text: 'Servers running their own commands on your PC.' },
-  { Icon: IconWorldOff, name: 'Unwanted web pages', text: 'Servers opening your browser.' },
-  { Icon: IconPackageOff, name: 'Surprise mod downloads', text: 'Servers adding Workshop mods without asking you.' },
+const PAIRS = [
+  ['Someone sends bad data and your game crashes or freezes.', 'Bad data is dropped, or cut to a safe size, before the game reads it.'],
+  ['Another player ends your match, or fakes the host leaving.', 'Only the host can end the game.'],
+  ['Someone pretends to be another player in your lobby.', 'Players with the patch prove who they are. Fakes are dropped.'],
+  ['Strangers send invites, join your lobby or guess your password.', 'Only your Steam friends get in, and wrong guesses are locked out.'],
+  ['A server runs commands on your PC, opens your browser or adds mods.', 'All three are blocked. Mods only download if you turn that on.'],
+  ['A known crash closes your game in the middle of a match.', 'Known crashes are recovered and the game goes on.'],
 ]
 
-const PLACES = [
+const PLACES: { Icon: typeof IconCircleCheck; off?: boolean; state: string; name: string; text: string }[] = [
   { Icon: IconCircleCheck, state: 'Works', name: 'Solo, campaign and split-screen', text: 'Nothing changes. Just play.' },
   {
     Icon: IconShieldCheck,
-    state: 'Safer than without the patch',
+    state: 'Not tested yet',
     name: 'Dedicated servers',
-    text: "The patch still blocks known attacks here. It just can't check who the other players are, like it does with friends who have it.",
+    text: "The patch is built to let you join one and still block known attacks. We haven't confirmed that it works.",
   },
   {
     Icon: IconShieldCheck,
     state: 'Safer than without the patch',
     name: 'Modded lobbies and custom maps',
-    text: 'The patch blocks some of what a bad mod or map can do, but not everything. Stick to ones you trust, like you would without it.',
+    text: 'The patch blocks some of what a bad mod or map can do, but not everything. Only use ones you trust.',
   },
-  { Icon: IconCircleX, state: "Doesn't work", name: 'Public matches, or friends without the patch', text: 'Both sides need the patch to connect to each other.' },
+  { Icon: IconCircleX, off: true, state: "Doesn't work", name: 'Public matches, or friends without the patch', text: 'Both sides need the patch to connect to each other.' },
 ]
 
 function Header() {
@@ -66,7 +47,8 @@ function Header() {
           BlackOps3Patch
         </a>
         <nav aria-label="Main">
-          <a href="#blocks">What it does</a>
+          <a href="#setup">How it works</a>
+          <a href="#blocks">What it blocks</a>
           <a href="#play">Who you can play with</a>
           <a href="#questions">Questions</a>
           <a href={REPO} aria-label="GitHub">
@@ -81,31 +63,35 @@ function Header() {
   )
 }
 
-function Hero({ platform, choose }: { platform: Platform; choose: (platform: Platform) => void }) {
-  const start = (chosen: Platform) => () => {
-    choose(chosen)
-    document.getElementById('setup')?.scrollIntoView()
-  }
-  const linuxFirst = platform !== 'windows'
-  const windows = (
-    <a key="windows" className={`button big${linuxFirst ? '' : ' primary'}`} href={WINDOWS_FILE} onClick={start('windows')}>
-      <IconBrandWindows size={22} aria-hidden />
-      {linuxFirst ? 'Windows' : 'Download for Windows'}
-    </a>
-  )
-  const linux = (
-    <a key="linux" className={`button big${linuxFirst ? ' primary' : ''}`} href={LINUX_FILE} onClick={start(platform === 'deck' ? 'deck' : 'linux')}>
-      <IconDeviceGamepad2 size={22} aria-hidden />
-      {linuxFirst ? 'Download for Linux' : 'Steam Deck and Linux'}
-    </a>
-  )
+function Hero({ platform, supported }: { platform: Platform; supported: boolean }) {
+  const { name, Icon, href } = SYSTEMS[platform]
+  const onDeck = platform === 'deck'
   return (
     <section className="hero">
       <div className="wrap hero-grid">
-        <div>
-          <h1>{'Safer Black\u00a0Ops\u00a0III with friends'}</h1>
-          <p className="lead">A free patch for the Steam version. It blocks known attacks that can crash your game or take over your PC.</p>
-          <div className="buttons">{linuxFirst ? [linux, windows] : [windows, linux]}</div>
+        <div className="hero-text">
+          <h1>{'Safer Black Ops\u00a0III'}</h1>
+          <p className="lead">A free patch that blocks known attacks on your game and your PC.</p>
+          <div className="buttons">
+            {supported ? (
+              <a className="button big primary" href={onDeck ? '#setup' : href} onClick={onDeck ? undefined : () => document.getElementById('setup')?.scrollIntoView()}>
+                <Icon size={22} aria-hidden />
+                {onDeck ? 'Set up on Steam Deck' : `Download for ${name}`}
+              </a>
+            ) : (
+              <a className="button big primary" href="#download">
+                See the downloads
+              </a>
+            )}
+            <ShareLink />
+          </div>
+          <p className="other">
+            {supported ? (
+              <a href="#download">{platform === 'windows' ? 'Also for Steam Deck and Linux' : 'Also for Windows'}</a>
+            ) : (
+              'You need a Windows, Steam Deck or Linux PC to install it.'
+            )}
+          </p>
         </div>
         <Themed
           eager
@@ -121,48 +107,68 @@ function Hero({ platform, choose }: { platform: Platform; choose: (platform: Pla
   )
 }
 
+const TRUST = [
+  { Icon: IconBrandOpenSource, name: 'Open source', text: 'Anyone can read all of the code.' },
+  { Icon: IconEyeOff, name: 'Sends us nothing', text: 'No account and no tracking.' },
+  { Icon: IconTrash, name: 'Uninstalls cleanly', text: "It never changes the game's own files." },
+]
+
+function Facts() {
+  return (
+    <section className="facts" aria-label="Who it's for">
+      <div className="wrap facts-grid">
+        <p className="fit">For the Steam version, on Windows, Steam Deck and Linux.</p>
+        <ul>
+          {TRUST.map(({ Icon, name, text }) => (
+            <li key={name}>
+              <Icon size={24} aria-hidden />
+              <div>
+                <strong>{name}</strong>
+                <p>{text}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  )
+}
+
 function Blocks() {
   return (
     <section id="blocks" className="wrap">
-      <h2>Why you need it</h2>
-      <p className="lead">
-        Black Ops III has security holes. Someone online can use them to crash your game, or even run programs on your PC. This patch blocks the ones we know about.
-      </p>
-      <div className="cells">
-        <article className="cell cell-wide cell-accent">
-          <h3>Blocks attacks from other players</h3>
-          <p>The patch checks what other players send to your game and blocks anything fake or harmful.</p>
-        </article>
-        <article className="cell cell-tint">
-          <h3>Fewer crashes</h3>
-          <p>Some known crashes no longer close your game, including one on the Zombies map Zetsubou No Shima.</p>
-        </article>
-        <article className="cell">
-          <h3>No one else can end your match</h3>
-          <p>Only the host can end the game. Other players can't force it to close or fake the host leaving.</p>
-        </article>
-        <article className="cell cell-wide cell-shot">
-          <div>
-            <h3>You choose who can join</h3>
-            <p>By default, only your Steam friends can join your lobby. You can also set a password and share it with your group.</p>
-          </div>
-          <Themed light={accessLight} dark={accessDark} width={1196} height={176} alt="The network password box, and the Friends only switch turned on." />
-        </article>
+      <h2>What it protects you from</h2>
+      <div className="alarm">
+        <h3>The attacks are public</h3>
+        <p>
+          Black Ops III has security holes that let someone online crash your game or run commands on your PC. Using holes like these keeps getting easier, including with AI tools.
+        </p>
       </div>
-      <h3 className="threats-title">What it blocks</h3>
-      <ul className="threats">
-        {THREATS.map(({ Icon, name, text }) => (
-          <li key={name}>
-            <Icon size={24} aria-hidden />
-            <div>
-              <h4>{name}</h4>
-              <p>{text}</p>
-            </div>
-          </li>
-        ))}
-      </ul>
+      <div className="pairs">
+        <p className="pairs-head" aria-hidden>
+          <span>Without the patch</span>
+          <span>With the patch</span>
+        </p>
+        <ul>
+          {PAIRS.map(([risk, answer]) => (
+            <li key={risk}>
+              <p className="risk">
+                <span className="sr">Without the patch: </span>
+                {risk}
+              </p>
+              <p className="answer">
+                <IconShieldCheck size={22} aria-hidden />
+                <span>
+                  <span className="sr">With the patch: </span>
+                  {answer}
+                </span>
+              </p>
+            </li>
+          ))}
+        </ul>
+      </div>
       <p className="more">
-        It doesn't stop cheaters, and you should still only use mods you trust. <a href={doc('docs/PROTECTIONS.md')}>See the full list of what it blocks</a>
+        More than 100 protections are always on. <a href={doc('docs/PROTECTIONS.md')}>See the full list of what it blocks</a>
       </p>
     </section>
   )
@@ -179,13 +185,12 @@ function Play() {
             Friends with the patch
           </h3>
           <p>
-            This is the safest way to play, because the patch can check everyone in the lobby. Send your friends this page, make sure you all install the same version, then invite
-            each other on Steam like you normally would.
+            This is the safest way to play, because the patch can check everyone in the lobby. <a href="#setup">Set up your group</a>
           </p>
         </div>
         <ul className="places">
-          {PLACES.map(({ Icon, state, name, text }) => (
-            <li key={name}>
+          {PLACES.map(({ Icon, off, state, name, text }) => (
+            <li key={name} data-off={off || undefined}>
               <Icon size={26} aria-hidden />
               <div>
                 <h3>{name}</h3>
@@ -197,6 +202,64 @@ function Play() {
           ))}
         </ul>
       </div>
+    </section>
+  )
+}
+
+const SOURCE_LINKS = [
+  { href: REPO, name: 'Read the code', text: 'The patch, the installer and this website.' },
+  { href: doc('docs/PROTECTIONS.md'), name: 'See every protection', text: 'Each one has an ID that you can find in the code and in the logs.' },
+  { href: RELEASES, name: 'See all releases', text: 'Each release comes with checksums, so you can check your download.' },
+  { href: doc('SECURITY.md'), name: 'Report a security problem', text: 'This goes to the maintainers privately, so other players stay safe.' },
+]
+
+const LIMITS = [
+  "It doesn't stop cheaters, such as aimbots and wallhacks.",
+  "It's unofficial and Activision hasn't approved it, so use it at your own risk.",
+  "Public matches don't work with it.",
+  'Mods and maps can still run programs on your PC. Only use ones you trust.',
+  "It's in active development, so you may run into bugs.",
+]
+
+function Source({ details }: { details: Details | null }) {
+  return (
+    <section id="source" className="wrap source">
+      <div>
+        <h2>Open source, so you don't have to trust us</h2>
+        <p className="lead">All of the code is public. Anyone can read it and check what it does.</p>
+        <p className="made">
+          Written in Rust, under the AGPL-3.0 licence.
+          {details && (
+            <>
+              {' '}
+              The newest version is {details.version}
+              {details.published && <>, released {details.published}</>}.
+            </>
+          )}
+        </p>
+        <aside className="limits">
+          <h3>What it can't do</h3>
+          <ul>
+            {LIMITS.map((text) => (
+              <li key={text}>{text}</li>
+            ))}
+          </ul>
+          <a href={`${doc('docs/PROTECTIONS.md')}#known-limits`}>Read the known limits</a>
+        </aside>
+      </div>
+      <ul className="repo">
+        {SOURCE_LINKS.map(({ href, name, text }) => (
+          <li key={name}>
+            <a href={href}>
+              <span>
+                <strong>{name}</strong>
+                <span>{text}</span>
+              </span>
+              <IconArrowUpRight size={22} aria-hidden />
+            </a>
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }
@@ -245,7 +308,30 @@ function Footer() {
 }
 
 export default function App() {
-  const [platform, choose] = useState<Platform>(() => platformOf(navigator.userAgent))
+  const [detected, setDetected] = useState<Platform>('windows')
+  const [platform, choose] = useState<Platform>('windows')
+  const [supported, setSupported] = useState(true)
+  const [details, setDetails] = useState<Details | null>(null)
+  useEffect(() => {
+    const found = platformOf(navigator.userAgent)
+    setSupported(canInstall(navigator.userAgent))
+    if (found === 'windows') return
+    setDetected(found)
+    choose(found)
+  }, [])
+  useEffect(() => {
+    if (detected !== 'windows' && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView()
+  }, [detected])
+  useEffect(() => {
+    let gone = false
+    findDetails().then((found) => {
+      if (!gone) setDetails(found)
+    })
+    return () => {
+      gone = true
+    }
+  }, [])
+  const shared = { detected, platform, choose, details }
   return (
     <div id="top">
       <a className="skip" href="#main">
@@ -253,10 +339,13 @@ export default function App() {
       </a>
       <Header />
       <main id="main">
-        <Hero platform={platform} choose={choose} />
+        <Hero platform={platform} supported={supported} />
+        <Facts />
+        <GroupSteps {...shared} />
         <Blocks />
         <Play />
-        <DownloadSection platform={platform} choose={choose} />
+        <DownloadSection {...shared} />
+        <Source details={details} />
         <Questions />
       </main>
       <Footer />

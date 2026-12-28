@@ -21,8 +21,9 @@ test('the download links name the files a release holds', () => {
 })
 
 test('a stable release gives its version, sizes and zip', () => {
-  expect(readDetails(release('v0.1.0'))).toEqual({
+  expect(readDetails(release('v0.1.0', { published_at: '2026-12-05T18:30:00Z' }))).toEqual({
     version: '0.1.0',
+    published: '5 December 2026',
     windowsSize: '7.8 MB',
     linuxSize: '10.3 MB',
     zip: `${RELEASES}/download/v0.1.0/BlackOps3Patch-0.1.0-dlls.zip`,
@@ -35,7 +36,7 @@ test('betas, drafts and unexpected answers give no details', () => {
 })
 
 test('missing files and files from elsewhere are left out', () => {
-  const none = { version: '1.0.0', windowsSize: null, linuxSize: null, zip: null }
+  const none = { version: '1.0.0', published: null, windowsSize: null, linuxSize: null, zip: null }
   expect(readDetails(release('v1.0.0', { assets: null }))).toEqual(none)
   const elsewhere = [null, { name: 'BlackOps3Patch-1.0.0-dlls.zip', browser_download_url: 'https://example.invalid/a.zip' }]
   expect(readDetails(release('v1.0.0', { assets: elsewhere }))).toEqual(none)

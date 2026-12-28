@@ -2,12 +2,14 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { LATEST_API, RELEASES } from './links'
 
-export type Details = { version: string; windowsSize: string | null; linuxSize: string | null; zip: string | null }
+export type Details = { version: string; published: string | null; windowsSize: string | null; linuxSize: string | null; zip: string | null }
 
 type Asset = { name?: unknown; size?: unknown; browser_download_url?: unknown } | null
-type Release = { tag_name?: unknown; prerelease?: unknown; draft?: unknown; assets?: unknown } | null
+type Release = { tag_name?: unknown; published_at?: unknown; prerelease?: unknown; draft?: unknown; assets?: unknown } | null
 
 const TIMEOUT_MS = 10_000
+
+const DAY = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' })
 
 const megabytes = (size: unknown) => (typeof size === 'number' && size > 0 ? `${(size / 1e6).toFixed(1)} MB` : null)
 
@@ -20,8 +22,10 @@ export function readDetails(answer: unknown): Details | null {
   const assets = Array.isArray(release.assets) ? (release.assets as Asset[]) : []
   const find = (name: string) => assets.find((a) => a?.name === name)
   const zip = find(`BlackOps3Patch-${version}-dlls.zip`)?.browser_download_url
+  const at = typeof release.published_at === 'string' ? new Date(release.published_at) : null
   return {
     version,
+    published: at && !Number.isNaN(at.getTime()) ? DAY.format(at) : null,
     windowsSize: megabytes(find('BlackOps3Patch.exe')?.size),
     linuxSize: megabytes(find('BlackOps3Patch')?.size),
     zip: typeof zip === 'string' && zip.startsWith(`${RELEASES}/`) ? zip : null,
