@@ -279,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "blackops3patch"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "blackops3patch-contracts",
  "blackops3patch-game-data",
@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "blackops3patch-contracts"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "proptest",
  "zeroize",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "blackops3patch-dsound"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "blackops3patch-contracts",
  "windows-sys 0.101.0",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "blackops3patch-fuzz"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "blackops3patch",
  "blackops3patch-contracts",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "blackops3patch-game-data"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "blackops3patch-contracts",
  "blackops3patch-pe",
@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "blackops3patch-installer"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "blackops3patch-installer-core",
  "specta",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "blackops3patch-installer-core"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "blackops3patch-contracts",
  "blackops3patch-logging",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "blackops3patch-logging"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "proptest",
  "windows-sys 0.101.0",
@@ -374,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "blackops3patch-netauth"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "blackops3patch-game-data",
  "blake2",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "blackops3patch-netauth-engine"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "blackops3patch-contracts",
  "blackops3patch-game-data",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "blackops3patch-pe"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "proptest",
 ]
@@ -5136,7 +5136,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "anyhow",
  "blackops3patch-contracts",
