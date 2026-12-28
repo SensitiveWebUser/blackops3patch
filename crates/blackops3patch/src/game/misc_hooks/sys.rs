@@ -189,7 +189,7 @@ unsafe fn with_clean_text<R>(
     original(clean.as_ref().map_or(text, |c| c.as_ptr().cast()))
 }
 
-// STEAM-041: Host messages that hang or crash the text reader.
+// STEAM-041: Broken text codes that hang or crash the text reader.
 pub unsafe extern "system" fn hk_con_print_text(
     lc: i32,
     channel: i32,
@@ -210,7 +210,7 @@ pub unsafe extern "system" fn hk_con_print_text(
     }
 }
 
-// STEAM-041: Host messages that hang or crash the text reader.
+// STEAM-041: Broken text codes that hang or crash the text reader.
 pub unsafe extern "system" fn hk_count_text_lines(
     lc: i32,
     text: *const c_char,

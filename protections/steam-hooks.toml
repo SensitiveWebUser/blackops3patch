@@ -1047,7 +1047,7 @@ activity = "summary"
 [[protection]]
 id = "STEAM-041"
 title = "Broken ^ escapes neutralised in console text and in text whose lines are counted"
-guards = "Host messages that hang or crash the text reader"
+guards = "Broken text codes that hang or crash the text reader"
 rust = [
   "crates/blackops3patch/src/game/misc_hooks/strings.rs#clean_wrapped_text",
   "crates/blackops3patch/src/game/misc_hooks/strings.rs#icon_pass",

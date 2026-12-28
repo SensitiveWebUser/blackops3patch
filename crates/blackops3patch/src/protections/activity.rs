@@ -13,7 +13,10 @@ use super::Telemetry;
 
 static ACTED: AtomicU64 = AtomicU64::new(0);
 
-/// How often the patch blocked, fixed or recovered something while the log was on.
+/// These switch a feature of the game off, or set a lobby up, each time the game itself asks.
+const ROUTINE: [&str; 3] = ["NET-027", "STEAM-005", "STEAM-024"];
+
+/// How often the patch blocked, fixed or recovered from bad input while the log was on.
 pub fn acted_total() -> u64 {
     ACTED.load(Relaxed)
 }
@@ -213,7 +216,7 @@ impl Activity {
 
     #[inline]
     pub fn acted(&self, code: u8, t: &impl Telemetry) {
-        if t.may_log() {
+        if t.may_log() && !ROUTINE.contains(&self.id) {
             let _ = ACTED.fetch_add(1, Relaxed);
         }
         self.flagged(&self.acted, code, self.blocks(code), t);
@@ -1875,6 +1878,24 @@ mod tests {
             out,
             "protect: NET-036 last 5s: checked 1, passed 0, recovered 1"
         );
+    }
+
+    #[test]
+    fn a_feature_that_stays_off_is_not_bad_input() {
+        for id in ROUTINE {
+            assert!(TABLE.iter().any(|a| a.id == id), "{id}");
+        }
+        let count = |id| {
+            let a = Activity::new(id, ActKind::Gate, no_class);
+            let t = fake(true);
+            a.acted(0, &t);
+            assert_eq!(a.take().acted, 1, "its own summary still has it");
+        };
+        let _one = crate::protections::recording::serial();
+        let before = acted_total();
+        ROUTINE.into_iter().for_each(count);
+        count("TST-902");
+        assert!(acted_total() > before);
     }
 
     #[test]

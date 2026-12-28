@@ -80,11 +80,13 @@ impl Timeline {
             }
             (Some(false), true) => {
                 if let Some((at, then)) = self.left_menus.take() {
-                    let line = format!(
-                        "back at the menus after {}, {} bad inputs stopped",
-                        duration(now_ms.saturating_sub(at)),
-                        acted.saturating_sub(then)
-                    );
+                    let stopped = match acted.saturating_sub(then) {
+                        0 => String::from("nothing bad stopped"),
+                        1 => String::from("1 bad input stopped"),
+                        n => format!("{n} bad inputs stopped"),
+                    };
+                    let time = duration(now_ms.saturating_sub(at));
+                    let line = format!("back at the menus after {time}, {stopped}");
                     out.push((MATCH, line));
                 }
                 true
@@ -400,6 +402,20 @@ mod tests {
                 true
             )
         );
+    }
+
+    #[test]
+    fn a_quiet_match_says_so() {
+        for (acted, want) in [(5, "nothing bad stopped"), (6, "1 bad input stopped")] {
+            let mut t = Timeline::new();
+            run(&mut t, &look(true, Host::None, &[]), 0, 5);
+            run(&mut t, &look(false, Host::None, &[]), 0, 5);
+            let (lines, _) = run(&mut t, &look(true, Host::None, &[]), 76_000, acted);
+            assert_eq!(
+                lines,
+                [format!("MATCH back at the menus after 1 min, {want}")]
+            );
+        }
     }
 
     #[test]

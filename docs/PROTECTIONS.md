@@ -155,7 +155,7 @@ it.
 | STEAM-038 | Scripts changing the patch's files or reading its settings | The file looks missing to the script |
 | STEAM-039 | Map file chunks larger than their buffers | Cut to fit |
 | STEAM-040 | Map files that point outside the memory they loaded | [Beta](#betas). Records only |
-| STEAM-041 | Host messages that hang or crash the text reader | The broken part becomes a full stop |
+| STEAM-041 | Broken text codes that hang or crash the text reader | The broken part becomes a full stop |
 | STEAM-042 | Malformed Steam ticket messages between players | Dropped |
 
 ## Crashes and install
