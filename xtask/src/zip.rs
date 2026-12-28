@@ -4,6 +4,16 @@
 const DOS_TIME: u16 = 0;
 const DOS_DATE: u16 = 0x0021;
 
+const DEFLATE: u16 = 8;
+
+fn deflate(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use std::io::Write as _;
+    let mut out = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    out.write_all(bytes)
+        .and_then(|()| out.finish())
+        .map_err(|e| format!("zip: {e}"))
+}
+
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = u32::MAX;
     for &b in bytes {
@@ -27,7 +37,8 @@ fn u32le(v: &mut Vec<u8>, n: u32) {
     v.extend_from_slice(&n.to_le_bytes());
 }
 
-pub fn stored_zip(files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
+/// The same files always give the same bytes: no times, and one pinned compressor.
+pub fn deflated_zip(files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
     let too_big = |what: &str| format!("zip: {what} does not fit a non-zip64 archive");
     let mut out = Vec::new();
     let mut central = Vec::new();
@@ -36,28 +47,30 @@ pub fn stored_zip(files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
         let len = u32::try_from(data.len()).map_err(|_| too_big("file"))?;
         let name_len = u16::try_from(name.len()).map_err(|_| too_big("name"))?;
         let crc = crc32(data);
+        let packed = deflate(data)?;
+        let packed_len = u32::try_from(packed.len()).map_err(|_| too_big("file"))?;
         u32le(&mut out, 0x0403_4B50);
         u16le(&mut out, 20);
         u16le(&mut out, 0x0800);
-        u16le(&mut out, 0);
+        u16le(&mut out, DEFLATE);
         u16le(&mut out, DOS_TIME);
         u16le(&mut out, DOS_DATE);
         u32le(&mut out, crc);
-        u32le(&mut out, len);
+        u32le(&mut out, packed_len);
         u32le(&mut out, len);
         u16le(&mut out, name_len);
         u16le(&mut out, 0);
         out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(data);
+        out.extend_from_slice(&packed);
         u32le(&mut central, 0x0201_4B50);
         u16le(&mut central, 20);
         u16le(&mut central, 20);
         u16le(&mut central, 0x0800);
-        u16le(&mut central, 0);
+        u16le(&mut central, DEFLATE);
         u16le(&mut central, DOS_TIME);
         u16le(&mut central, DOS_DATE);
         u32le(&mut central, crc);
-        u32le(&mut central, len);
+        u32le(&mut central, packed_len);
         u32le(&mut central, len);
         u16le(&mut central, name_len);
         u16le(&mut central, 0);
@@ -86,6 +99,7 @@ pub fn stored_zip(files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read as _;
 
     fn le16(b: &[u8], at: usize) -> usize {
         usize::from(u16::from_le_bytes([b[at], b[at + 1]]))
@@ -102,13 +116,19 @@ mod tests {
         let mut out = Vec::new();
         for _ in 0..count {
             assert_eq!(le32(zip, at), 0x0201_4B50);
-            let (crc, len) = (le32(zip, at + 16), le32(zip, at + 24));
+            let (crc, packed) = (le32(zip, at + 16), le32(zip, at + 20));
+            let len = le32(zip, at + 24);
+            assert_eq!(le16(zip, at + 10), usize::from(DEFLATE));
             let (nlen, xlen, clen) = (le16(zip, at + 28), le16(zip, at + 30), le16(zip, at + 32));
             let local = le32(zip, at + 42);
             let name = String::from_utf8(zip[at + 46..at + 46 + nlen].to_vec()).unwrap();
             assert_eq!(le32(zip, local), 0x0403_4B50);
             let data_at = local + 30 + le16(zip, local + 26) + le16(zip, local + 28);
-            let data = zip[data_at..data_at + len].to_vec();
+            let mut data = Vec::new();
+            flate2::read::DeflateDecoder::new(&zip[data_at..data_at + packed])
+                .read_to_end(&mut data)
+                .unwrap();
+            assert_eq!(data.len(), len, "{name}");
             assert_eq!(crc32(&data) as usize, crc, "{name}");
             out.push((name, data));
             at += 46 + nlen + xlen + clen;
@@ -123,14 +143,14 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_zip_reads_back_and_is_reproducible() {
+    fn a_zip_reads_back_and_is_reproducible() {
         let files: [(&str, &[u8]); 2] = [("a.dll", b"abc"), ("b.dll", b"")];
-        let z = stored_zip(&files).unwrap();
+        let z = deflated_zip(&files).unwrap();
         assert_eq!(
             read_back(&z),
             vec![("a.dll".into(), b"abc".to_vec()), ("b.dll".into(), vec![])]
         );
-        assert_eq!(z, stored_zip(&files).unwrap());
+        assert_eq!(z, deflated_zip(&files).unwrap());
     }
 
     #[test]
@@ -151,7 +171,7 @@ mod tests {
             .iter()
             .map(|(n, b)| (n.as_str(), b.as_slice()))
             .collect();
-        let z = stored_zip(&files).unwrap();
+        let z = deflated_zip(&files).unwrap();
         let back = read_back(&z);
         let names: Vec<&str> = back.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(

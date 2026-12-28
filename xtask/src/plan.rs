@@ -319,6 +319,10 @@ pub fn tree_args(package: &str, locked: bool) -> Vec<String> {
     tree(package, "normal,build", MSVC_TRIPLE, locked)
 }
 
+/// The installer is a window with a few buttons: size matters, speed does not. Set here and not in
+/// the profile, which the DLLs share.
+const FOR_SIZE: [&str; 2] = ["--config", "profile.release.opt-level=\"z\""];
+
 pub fn installer_build_args(target: Option<&str>, locked: bool) -> Vec<String> {
     let mut v = cargo("build", locked);
     v.push("--release".to_owned());
@@ -326,6 +330,7 @@ pub fn installer_build_args(target: Option<&str>, locked: bool) -> Vec<String> {
         v.extend(owned(&["--target", t]));
     }
     v.extend(owned(&["-p", INSTALLER_PACKAGE]));
+    v.extend(owned(&FOR_SIZE));
     v
 }
 
@@ -629,12 +634,26 @@ mod tests {
     fn installer_builds_for_the_host_or_cross_builds_msvc() {
         assert_eq!(
             installer_build_args(None, false),
-            s(&["build", "--release", "-p", "blackops3patch-installer"])
+            s(&[
+                "build",
+                "--release",
+                "-p",
+                "blackops3patch-installer",
+                "--config",
+                "profile.release.opt-level=\"z\"",
+            ])
         );
         let cross = installer_build_args(Some(MSVC_TRIPLE), true);
         assert!(locked_ok(&cross, true));
         assert!(has(&cross, ["--target", "x86_64-pc-windows-msvc"]));
         assert!(has(&cross, ["-p", "blackops3patch-installer"]));
+        assert!(has(&cross, FOR_SIZE));
+        for dll in dll_build_args(Profile::Release, false, true) {
+            assert!(
+                !dll.contains(&"--config".to_owned()),
+                "a DLL built for size"
+            );
+        }
         let t = Path::new("t");
         assert_eq!(
             installer_path(t, None, true),

@@ -94,7 +94,7 @@ impl Workspace {
             .iter()
             .map(|(n, b)| (n.as_str(), b.as_slice()))
             .collect();
-        let bytes = zip::stored_zip(&files).map_err(anyhow::Error::msg)?;
+        let bytes = zip::deflated_zip(&files).map_err(anyhow::Error::msg)?;
         let dir = self.root.join(plan::DIST_DIR);
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let path = dir.join(plan::dll_zip_name(version));
