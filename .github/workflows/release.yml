@@ -181,7 +181,7 @@ jobs:
           if [[ "$TAG" == *-beta.* ]]; then
             title+=" (beta)"
             flags+=(--prerelease)
-            intro=$'**This is a test build.** Install it only if you want to help test.\n\n'
+            intro=$'**This is a beta.** Install it to try the latest changes early. It has a higher risk of bugs and crashes than the latest main release.\n\n'
           fi
           previous="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
           changes="$(gh api "repos/$GH_REPO/releases/generate-notes" \
