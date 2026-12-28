@@ -842,6 +842,44 @@ fn exempt_dedicated_server_messages_pass_unsealed() {
 }
 
 #[test]
+fn the_bound_server_passes_the_read_filter_and_then_opens() {
+    let g = global_dedicated();
+    let a = Side::new(test_engine!(), A);
+    let response = [IM_MARKER, LOBBY_IM, 5, 6, 7];
+    let admitted = |sender| {
+        crate::net::p2p::lobby_sender_admitted(
+            sender,
+            |_| false,
+            |_| false,
+            |s| dedicated::im_bound_server(s, |x| a.e.knows_peer_patient(x)),
+        )
+    };
+    g.retry(|| {
+        a.take_out();
+        if !g.arm(SERVER_TEXT, T0) {
+            return false;
+        }
+        let unbound = admitted(SERVER);
+        mark_info_request(SERVER);
+        a.send(SERVER, LOBBY_IM, b"info request", T0);
+        resolve::reset_writing();
+        let _scope = dedicated::DispatchScope::new();
+        raw_to(&a, SERVER) == [b"info request".to_vec()]
+            && !unbound
+            && admitted(SERVER)
+            && !admitted(SERVER + 1)
+            && dedicated::read_allowed(0x10)
+            && a.open(SERVER, &response, T0)
+                == (ImOpen::Deliver {
+                    len: response.len(),
+                })
+            && !dedicated::read_allowed(0x10)
+    });
+    dedicated::set_enabled(false);
+    assert!(!admitted(SERVER));
+}
+
+#[test]
 fn a_dedicated_server_hosting_the_lobby_stays_exempt() {
     let g = global_dedicated();
     let a = Side::new(test_engine!(), A);

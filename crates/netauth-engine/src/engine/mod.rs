@@ -306,16 +306,30 @@ impl Engine {
         .unwrap_or(Ensure::Refused(Refusal::LockBusy))
     }
 
+    const KNOWS_PEER_ROUNDS: usize = 16;
+
+    /// `None` while a table is busy.
+    fn peer_known(&self, xuid: u64) -> Option<bool> {
+        if self.sessions.try_lock_bounded(LOCK_TRY_MAX)?.has_peer(xuid) {
+            return Some(true);
+        }
+        Some(self.addr.try_lock_bounded(LOCK_TRY_MAX)?.knows_xuid(xuid))
+    }
+
+    /// A busy table reads as known.
     pub fn knows_peer(&self, xuid: u64) -> bool {
-        let session = self
-            .sessions
-            .try_lock_bounded(LOCK_TRY_MAX)
-            .is_none_or(|t| t.has_peer(xuid));
-        session
-            || self
-                .addr
-                .try_lock_bounded(LOCK_TRY_MAX)
-                .is_none_or(|a| a.knows_xuid(xuid))
+        self.peer_known(xuid).unwrap_or(true)
+    }
+
+    /// As [`Self::knows_peer`], yielding a few times to a table's holder before giving up.
+    pub fn knows_peer_patient(&self, xuid: u64) -> bool {
+        for _ in 0..Self::KNOWS_PEER_ROUNDS {
+            if let Some(known) = self.peer_known(xuid) {
+                return known;
+            }
+            std::thread::yield_now();
+        }
+        true
     }
 
     /// Its sessions (open query one included) become a member's, at the next flush if the

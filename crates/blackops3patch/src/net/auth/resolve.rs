@@ -156,10 +156,20 @@ impl DgGame for TableSnapshot {
 }
 
 pub const ASKED_MAX: usize = 8;
+/// An info request from the target or a retry may arrive before its answer.
+pub const ANSWER_ADMITS: u8 = 4;
 
 struct HintState {
-    asked: [Option<(u64, u64)>; ASKED_MAX],
+    asked: [Option<Asked>; ASKED_MAX],
     answers: [Option<Answer>; ASKED_MAX],
+}
+
+#[derive(Clone, Copy)]
+struct Asked {
+    target: u64,
+    at_ms: u64,
+    /// Packets the friends gate may still let through from this target.
+    admits_left: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -207,19 +217,41 @@ impl JoinHint {
             return;
         }
         if let Some(mut s) = self.state() {
-            put_for(&mut s.asked, (target, now_ms), |a| *a);
+            let asked = Asked {
+                target,
+                at_ms: now_ms,
+                admits_left: ANSWER_ADMITS,
+            };
+            put_for(&mut s.asked, asked, |a| (a.target, a.at_ms));
         }
+    }
+
+    /// Whether an info request to `target` is still owed its answer; true for a few packets per
+    /// request.
+    pub fn admit_answer(&self, target: u64, now_ms: u64) -> bool {
+        let Some(mut s) = self.state() else {
+            return false;
+        };
+        s.asked
+            .iter_mut()
+            .flatten()
+            .find(|a| a.target == target && a.admits_left > 0 && fresh(a.at_ms, now_ms))
+            .is_some_and(|a| {
+                a.admits_left = a.admits_left.saturating_sub(1);
+                target != 0
+            })
     }
 
     pub fn note_response(&self, sender: u64, hosts: LobbyHosts, now_ms: u64) {
         let Some(mut s) = self.state() else {
             return;
         };
-        let Some((_, asked_ms)) = s
+        let Some(asked_ms) = s
             .asked
             .iter_mut()
-            .find(|a| a.is_some_and(|(t, at)| t == sender && fresh(at, now_ms)))
+            .find(|a| a.is_some_and(|a| a.target == sender && fresh(a.at_ms, now_ms)))
             .and_then(Option::take)
+            .map(|a| a.at_ms)
         else {
             return;
         };
@@ -405,6 +437,10 @@ pub fn on_p2p_lobby_im_live(target: u64, im_type: u8) {
     }
 }
 
+pub fn admit_answer_live(target: u64) -> bool {
+    super::mode() == super::AuthMode::Ready && JOIN_HINT.admit_answer(target, tick_ms())
+}
+
 pub fn note_info_response_live(sender: u64, hosts: LobbyHosts) {
     if super::mode() == super::AuthMode::Ready {
         JOIN_HINT.note_response(sender, hosts, tick_ms());
@@ -529,6 +565,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_owed_answer_is_admitted_a_few_times_within_the_window() {
+        const HOST: u64 = 0x0110_0001_0000_0007;
+        let hint = JoinHint::new();
+        assert!(!hint.admit_answer(HOST, 0));
+        hint.note_request(HOST, 100);
+        assert!(!hint.admit_answer(HOST + 1, 100));
+        assert!(!hint.admit_answer(0, 100));
+        for _ in 0..ANSWER_ADMITS {
+            assert!(hint.admit_answer(HOST, 100 + JOIN_HINT_MS));
+        }
+        assert!(!hint.admit_answer(HOST, 100), "a few packets a request");
+        hint.note_response(HOST, [0; 2], 200);
+        assert!(
+            hint.target(HOST, 200).is_some(),
+            "the admitted answer still sets the hint"
+        );
+
+        hint.note_request(HOST, 300);
+        assert!(!hint.admit_answer(HOST, 301 + JOIN_HINT_MS), "window over");
+        hint.note_request(HOST, 400);
+        hint.clear();
+        assert!(!hint.admit_answer(HOST, 400));
     }
 
     #[test]

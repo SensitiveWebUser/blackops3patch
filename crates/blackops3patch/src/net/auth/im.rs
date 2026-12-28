@@ -124,7 +124,7 @@ pub fn send_p2p_instant(
     if target == 0 || im_type == HS_IM_TYPE {
         return false;
     }
-    if super::dedicated::im_send_exempt(target, |x| e.knows_peer(x)) {
+    if super::dedicated::im_send_exempt(target, |x| e.knows_peer_patient(x)) {
         return env.send_im(target, im_type, data);
     }
     match e.send_im(local, target, im_type, data, now_ms, env) {
@@ -201,7 +201,7 @@ pub fn open_im(
     let Some((im_type, data)) = framed else {
         return fired(env, PeerAuthClass::ImTrailerMissing, now_ms);
     };
-    if super::dedicated::im_recv_exempt(sender, |x| e.knows_peer(x)) {
+    if super::dedicated::im_recv_exempt(sender, |x| e.knows_peer_patient(x)) {
         return ImOpen::Deliver { len: message.len() };
     }
     let who = core::cell::Cell::new(Nick::UNKNOWN);

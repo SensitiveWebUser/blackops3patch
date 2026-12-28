@@ -50,6 +50,9 @@ impl InfoGame for Peer {
     fn is_friend(&mut self, _: u64) -> bool {
         self.friend
     }
+    fn is_bound_server(&mut self, _: u64) -> bool {
+        false
+    }
 }
 
 const STRANGER: i64 = 0x0110_0001_0000_0009;
@@ -149,6 +152,24 @@ fn net_012_lobby_message_from_a_stranger_is_dropped() {
     let r = fixtures::p2p_record(IM_LOBBY_MESSAGE, &[0; 32]);
     assert_eq!(p2p(&r, r.len() as u32, false), P2pVerdict::Drop);
     assert_eq!(p2p(&r, r.len() as u32, true), P2pVerdict::Pass);
+}
+
+#[test]
+fn net_012_lobby_message_from_an_unbound_game_server_is_dropped() {
+    const SERVER: u64 = 0x0130_0001_0000_0001;
+    let r = fixtures::p2p_record(IM_LOBBY_MESSAGE, &[0; 32]);
+    let from_server = |bound: bool| {
+        crate::net::p2p::classify_and_report_p2p(
+            &r,
+            r.len() as u32,
+            true,
+            || crate::net::p2p::lobby_sender_admitted(SERVER, |_| true, |_| true, |_| bound),
+            |_| crate::protections::Decision::Continue,
+            &crate::protections::CountOnly,
+        )
+    };
+    assert_eq!(from_server(false), P2pVerdict::Drop);
+    assert_eq!(from_server(true), P2pVerdict::Pass);
 }
 
 proptest! {

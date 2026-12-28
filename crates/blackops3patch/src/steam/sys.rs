@@ -323,6 +323,7 @@ type ChatEntryFn =
     unsafe extern "system" fn(usize, u64, i32, *mut u64, *mut u8, i32, *mut i32) -> i32;
 type CreateLobbyFn = unsafe extern "system" fn(usize, i32, i32) -> u64;
 type ReadP2PFn = unsafe extern "system" fn(usize, *mut u8, u32, *mut u32, *mut u64, i32) -> u8;
+type IsP2PAvailableFn = unsafe extern "system" fn(usize, *mut u32, i32) -> u8;
 
 unsafe extern "system" fn get_persona_name(_this: usize) -> *const c_char {
     custom_name()
@@ -490,27 +491,77 @@ unsafe extern "system" fn read_p2p_packet(
     remote: *mut u64,
     channel: i32,
 ) -> u8 {
-    let Some(f) = original::<ReadP2PFn>(Replacement::ReadP2PPacket) else {
+    let Some(read) = original::<ReadP2PFn>(Replacement::ReadP2PPacket) else {
         return 0;
     };
-    // SAFETY: Steam's ReadP2PPacket with the caller's own arguments; it dequeues the packet.
-    let result = unsafe { f(this, dest, cap, msg_size, remote, channel) };
-    if result == 0 {
-        return result;
-    }
-    // SAFETY: null, or the out-parameter Steam just wrote.
-    let size = unsafe { read_or_zero(msg_size) };
-    let data: &[u8] = if dest.is_null() {
-        &[]
-    } else {
-        // SAFETY: the caller's `cubDest`-byte buffer, of which Steam wrote `*msgSize`.
-        unsafe { core::slice::from_raw_parts(dest, cap.min(size) as usize) }
+    let mut q = LivePeerQueue {
+        read,
+        this,
+        dest,
+        cap,
+        msg_size,
+        remote,
+        channel,
     };
-    // SAFETY: null, or the out-parameter Steam just wrote.
-    let xuid = unsafe { read_or_zero(remote) };
-    match classify_peer_packet(data, size, xuid) {
-        net::P2pVerdict::Pass => result,
-        net::P2pVerdict::Drop => 0,
+    u8::from(net::p2p::read_admitted(&mut q, cap))
+}
+
+struct LivePeerQueue {
+    read: ReadP2PFn,
+    this: usize,
+    dest: *mut u8,
+    cap: u32,
+    msg_size: *mut u32,
+    remote: *mut u64,
+    channel: i32,
+}
+
+impl net::p2p::PeerQueue for LivePeerQueue {
+    fn read(&mut self) -> Option<u32> {
+        // SAFETY: Steam's ReadP2PPacket with the caller's own arguments; it dequeues the packet.
+        let read = unsafe {
+            (self.read)(
+                self.this,
+                self.dest,
+                self.cap,
+                self.msg_size,
+                self.remote,
+                self.channel,
+            )
+        };
+        if read == 0 {
+            return None;
+        }
+        // SAFETY: null, or the out-parameter Steam just wrote.
+        Some(unsafe { self.msg_size.as_ref() }.map_or(u32::MAX, |size| *size))
+    }
+
+    fn verdict(&mut self) -> net::P2pVerdict {
+        // SAFETY: null, or the out-parameter Steam just wrote.
+        let size = unsafe { read_or_zero(self.msg_size) };
+        let data: &[u8] = if self.dest.is_null() {
+            &[]
+        } else {
+            // SAFETY: the caller's `cubDest`-byte buffer, of which Steam wrote `*msgSize`.
+            unsafe { core::slice::from_raw_parts(self.dest, self.cap.min(size) as usize) }
+        };
+        // SAFETY: null, or the out-parameter Steam just wrote.
+        let xuid = unsafe { read_or_zero(self.remote) };
+        classify_peer_packet(data, size, xuid)
+    }
+
+    fn next_size(&mut self) -> Option<u32> {
+        if self.this == 0 {
+            return None;
+        }
+        // SAFETY: word 0 of the live `ISteamNetworking*` the game called through is its vtable.
+        let vtable = unsafe { (self.this as *const usize).read() };
+        let slot = slot_addr(vtable, game_data::steam::NETWORKING_IS_P2P_PACKET_AVAILABLE)?;
+        // SAFETY: slot 1 of that vtable is IsP2PPacketAvailable.
+        let f = unsafe { fn_from_addr::<IsP2PAvailableFn>((slot as *const usize).read()) }?;
+        let mut size = 0u32;
+        // SAFETY: a local out-parameter and the caller's channel.
+        (unsafe { f(self.this, &mut size, self.channel) } != 0).then_some(size)
     }
 }
 
@@ -525,7 +576,14 @@ pub fn classify_peer_packet(data: &[u8], size: u32, xuid: u64) -> net::P2pVerdic
         data,
         size,
         friends_only,
-        || is_friend(xuid),
+        || {
+            net::p2p::lobby_sender_admitted(
+                xuid,
+                is_friend,
+                net::auth::resolve::admit_answer_live,
+                net::live::is_bound_server,
+            )
+        },
         |i| sites::read_p2p_packet(i, &LiveTelemetry),
         &LiveTelemetry,
     )
