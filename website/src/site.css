@@ -593,6 +593,9 @@ main > section.facts {
   border-radius: var(--panel);
   background: var(--surface);
 }
+.system-name {
+  margin-top: 28px;
+}
 .picker button {
   min-height: 42px;
   padding: 0 16px;
@@ -1015,5 +1018,11 @@ footer {
   *,
   *::before {
     transition: none !important;
+  }
+}
+@media (scripting: none) {
+  .picker,
+  button.button {
+    display: none;
   }
 }

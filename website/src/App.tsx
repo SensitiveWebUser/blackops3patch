@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { IconArrowUpRight, IconBrandGithub, IconBrandOpenSource, IconChevronDown, IconCircleCheck, IconCircleX, IconEyeOff, IconShieldCheck, IconTrash } from '@tabler/icons-react'
 import appLight from './images/app-light.webp'
 import appDark from './images/app-dark.webp'
@@ -300,7 +300,7 @@ function Footer() {
           <a href={REPO}>GitHub</a>
           <a href={doc('SECURITY.md')}>Report a security problem</a>
           <a href={doc('LICENSE')}>AGPL-3.0 licence</a>
-          <a href="./licences.md">Third-party licences</a>
+          <a href="./licences.txt">Third-party licences</a>
         </nav>
       </div>
     </footer>
@@ -319,9 +319,22 @@ export default function App() {
     setDetected(found)
     choose(found)
   }, [])
+  const [fonts, setFonts] = useState(false)
+  const moved = useRef(false)
   useEffect(() => {
-    if (detected !== 'windows' && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView()
-  }, [detected])
+    const stop = () => {
+      moved.current = true
+    }
+    const inputs = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const
+    for (const input of inputs) addEventListener(input, stop, { passive: true })
+    document.fonts.ready.then(() => setFonts(true))
+    return () => {
+      for (const input of inputs) removeEventListener(input, stop)
+    }
+  }, [])
+  useEffect(() => {
+    if (!moved.current && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView()
+  }, [detected, details, fonts])
   useEffect(() => {
     let gone = false
     findDetails().then((found) => {

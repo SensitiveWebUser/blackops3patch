@@ -12,7 +12,7 @@ export const QUESTIONS: { topic: string; items: [question: string, answer: React
         "You both need the newest patch, the same game version, and to be friends on Steam. If you use a network password, it must match exactly. If you don't, both leave it empty.",
       ],
       ['Can I play public matches?', "No. Most players there don't have the patch, so your game won't connect to them."],
-      ['Can I join a dedicated server?', "We haven't tested it yet. The patch is built to allow it with the connect command. If you try it, tell us what happens."],
+      ['Can I join a dedicated server?', "We haven't tested it yet. The patch is built to allow it with the connect command."],
       ["Why can't I hear anyone?", 'Hearing other players starts switched off. Open the installer, go to the Advanced tab, switch on Hear voice chat and restart the game.'],
       [
         'Can I use mods and custom maps?',

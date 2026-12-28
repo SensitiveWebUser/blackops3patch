@@ -8,6 +8,7 @@ import CopyCommand, { ShareLink } from './CopyCommand'
 import { SYSTEMS, sizeOf, type Props } from './DownloadSection'
 import Themed from './Themed'
 import { startingWith, type Platform } from './platform'
+import type { Details } from './releases'
 
 const LAUNCH_OPTION = 'WINEDLLOVERRIDES="dsound=n,b" %command%'
 
@@ -54,7 +55,7 @@ const STEPS: Record<Platform, Step[]> = {
   ],
 }
 
-export default function GroupSteps({ detected, platform, choose, details }: Props) {
+const stepsFor = (platform: Platform, details: Details | null): Step[] => {
   const { name, href } = SYSTEMS[platform]
   const size = sizeOf(platform, details)
   const download: Step = [
@@ -66,7 +67,23 @@ export default function GroupSteps({ detected, platform, choose, details }: Prop
     </a>,
   ]
   const at = platform === 'deck' ? 1 : 0
-  const steps = [...STEPS[platform].slice(0, at), download, ...STEPS[platform].slice(at)]
+  return [...STEPS[platform].slice(0, at), download, ...STEPS[platform].slice(at)]
+}
+
+function Steps({ platform, details }: { platform: Platform; details: Details | null }) {
+  return (
+    <ol className="steps">
+      {stepsFor(platform, details).map(([title, body]) => (
+        <li key={title}>
+          <strong>{title}</strong>
+          <div>{body}</div>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+export default function GroupSteps({ detected, platform, choose, details }: Props) {
   return (
     <section id="setup" className="flow">
       <div className="wrap">
@@ -88,14 +105,18 @@ export default function GroupSteps({ detected, platform, choose, details }: Prop
                     </button>
                   ))}
                 </div>
-                <ol key={platform} className="steps">
-                  {steps.map(([title, body]) => (
-                    <li key={title}>
-                      <strong>{title}</strong>
-                      <div>{body}</div>
-                    </li>
+                <noscript>
+                  <h4 className="system-name">{SYSTEMS.windows.name}</h4>
+                </noscript>
+                <Steps key={platform} platform={platform} details={details} />
+                <noscript>
+                  {(['deck', 'linux'] as const).map((id) => (
+                    <div key={id}>
+                      <h4 className="system-name">{SYSTEMS[id].name}</h4>
+                      <Steps platform={id} details={null} />
+                    </div>
                   ))}
-                </ol>
+                </noscript>
               </div>
               <Themed
                 className="shot"
