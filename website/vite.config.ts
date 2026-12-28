@@ -23,5 +23,5 @@ const csp: Plugin = {
 export default defineConfig({
   plugins: [react(), csp],
   base: './',
-  build: { assetsInlineLimit: 0, license: { fileName: 'licences.md' } },
+  build: { assetsInlineLimit: 0, license: { fileName: 'licences.txt' } },
 })
