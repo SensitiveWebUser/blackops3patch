@@ -82,4 +82,4 @@ licence, or with one that AGPL-3.0-or-later does not allow.
 
 ## Conduct
 
-Be civil and keep to the subject. To report abuse, use GitHub's report link on the comment or profile.
+Everyone follows the [code of conduct](CODE_OF_CONDUCT.md). It also says how to report abuse.
