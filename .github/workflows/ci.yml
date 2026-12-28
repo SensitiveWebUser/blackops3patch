@@ -12,29 +12,21 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+cache-mode: none
 
 env:
   CARGO_TERM_COLOR: always
   CI: "true"
 
 jobs:
-  linux:
-    name: ${{ matrix.name }}
+  check:
+    name: Source checks
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Source checks
-            task: check
-            packages: pkg-config gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64 libwebkit2gtk-4.1-dev libgtk-3-dev
-          - name: Tests on Linux
-            task: test
-            packages: ""
     defaults:
       run:
         shell: bash
@@ -42,8 +34,6 @@ jobs:
       CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-posix
       CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc-posix
       AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
-      PACKAGES: ${{ matrix.packages }}
-      TASK: ${{ matrix.task }}
     steps:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -52,19 +42,42 @@ jobs:
         with:
           persist-credentials: false
       - name: Install system packages
-        if: matrix.packages != ''
         run: |
-          read -ra packages <<< "$PACKAGES"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64 \
+            libwebkit2gtk-4.1-dev libgtk-3-dev
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
           no-cache: true
-      - name: Run the xtask
-        run: cargo xtask "$TASK"
+      - name: cargo xtask check
+        run: cargo xtask check
+
+  test:
+    name: Tests on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: cargo xtask test
+        run: cargo xtask test
 
   build:
     name: Release build in the container (./build)
@@ -81,12 +94,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: ./build --check --test --all
-        run: ./build --check --test --all
+      - name: ./build --all
+        run: ./build --all
       - name: The DLL names this commit
         run: grep -aqF "(commit $(git rev-parse HEAD | cut -c1-12))" out/blackops3patch.dll
-      - name: Lint the installer shell (./build --check)
-        run: ./build --check
+      - name: Source checks, with the installer shell and IPC types (./build --check --installer)
+        run: ./build --check --installer
       - name: Upload the build (DLLs, PDBs, installers)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -98,6 +111,7 @@ jobs:
             out/linux-x64/BlackOps3Patch
             out/win-x64/BlackOps3Patch.exe
           if-no-files-found: error
+          retention-days: 7
 
   windows-tests:
     name: Host tests on Windows

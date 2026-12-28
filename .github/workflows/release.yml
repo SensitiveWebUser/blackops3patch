@@ -14,6 +14,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+cache-mode: none
+
 jobs:
   ci-green:
     name: CI is green for the tagged commit
@@ -82,7 +84,7 @@ jobs:
 
   build:
     name: Build the assets in the release container
-    needs: [ci-green, gate]
+    needs: ci-green
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     defaults:
@@ -134,7 +136,7 @@ jobs:
 
   attest:
     name: Sign the build provenance
-    needs: build
+    needs: [gate, build]
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -158,8 +160,8 @@ jobs:
 
   draft:
     name: Create the draft release
-    needs: [build, attest]
-    if: ${{ !cancelled() && needs.build.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.attest.result) }}
+    needs: [gate, build, attest]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.build.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.attest.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
