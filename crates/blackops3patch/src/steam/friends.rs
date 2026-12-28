@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::HashSet;
 use std::sync::{PoisonError, RwLock};
 
 pub const REFRESH_INTERVAL_MS: u64 = 30_000;
+pub const RETRY_INTERVAL_MS: u64 = 5_000;
 pub use game_data::steam::FRIEND_FLAG_IMMEDIATE;
 
 pub trait FriendsApi {
+    /// Negative when Steam has no answer, such as while it is offline.
     fn count(&self) -> i32;
     fn by_index(&self, i: i32) -> u64;
 }
@@ -23,6 +25,8 @@ pub trait FriendsEnv {
 pub struct FriendsCache {
     set: RwLock<Option<HashSet<u64>>>,
     next_refresh_ms: AtomicU64,
+    /// Steam said "no friends" once while the list had some.
+    emptied: AtomicBool,
 }
 
 impl FriendsCache {
@@ -30,6 +34,7 @@ impl FriendsCache {
         Self {
             set: RwLock::new(None),
             next_refresh_ms: AtomicU64::new(0),
+            emptied: AtomicBool::new(false),
         }
     }
 
@@ -45,7 +50,7 @@ impl FriendsCache {
 
     // STEAM-003: An out-of-date friends list.
     /// The first fill happens wherever it is first needed; later ones only at the menus.
-    /// Steam is called with no lock held.
+    /// Steam is called with no lock held. A failed read keeps the list and is tried again soon.
     pub fn is_friend(&self, xuid: u64, env: &impl FriendsEnv) -> bool {
         let now = env.tick_ms();
         let due = now >= self.next_refresh_ms.load(Ordering::Relaxed);
@@ -64,10 +69,18 @@ impl FriendsCache {
                 refreshed.insert(id);
             }
         }
-        self.next_refresh_ms.store(
-            env.tick_ms().saturating_add(REFRESH_INTERVAL_MS),
-            Ordering::Relaxed,
-        );
+        let failed = n < 0 || (n > 0 && refreshed.is_empty());
+        let keep = failed || self.empty_for_the_first_time(refreshed.is_empty());
+        let wait = if keep {
+            RETRY_INTERVAL_MS
+        } else {
+            REFRESH_INTERVAL_MS
+        };
+        self.next_refresh_ms
+            .store(env.tick_ms().saturating_add(wait), Ordering::Relaxed);
+        if keep {
+            return self.contains(xuid);
+        }
 
         let (found, old) = {
             let mut guard = self.set.write().unwrap_or_else(PoisonError::into_inner);
@@ -76,6 +89,16 @@ impl FriendsCache {
         };
         drop(old);
         found
+    }
+
+    /// An empty answer replaces a list with friends in it only when it comes twice in a row.
+    fn empty_for_the_first_time(&self, empty: bool) -> bool {
+        let had_some = {
+            let guard = self.set.read().unwrap_or_else(PoisonError::into_inner);
+            guard.as_ref().is_some_and(|s| !s.is_empty())
+        };
+        let doubt = empty && had_some;
+        !self.emptied.swap(doubt, Ordering::Relaxed) && doubt
     }
 
     #[cfg(test)]
@@ -206,14 +229,56 @@ mod tests {
     }
 
     #[test]
-    fn negative_count_is_an_empty_successful_refresh() {
+    fn a_failed_read_keeps_the_friends_and_is_tried_again_soon() {
+        for broken in [List(vec![], -1), List(vec![0, 0], 2)] {
+            let c = FriendsCache::new();
+            let env = Env::new(&[A]);
+            assert!(c.is_friend(A, &env));
+            env.now.set(40_000);
+            *env.list.borrow_mut() = Some(broken);
+            assert!(c.is_friend(A, &env));
+            assert!(!c.is_friend(B, &env), "a failed read admits nobody new");
+            assert_eq!(c.next_refresh(), 40_000 + RETRY_INTERVAL_MS);
+            env.now.set(45_000);
+            env.set_list(&[B]);
+            assert!(c.is_friend(B, &env));
+            assert!(!c.is_friend(A, &env));
+        }
+    }
+
+    #[test]
+    fn a_failed_first_read_leaves_the_first_fill_owed() {
+        let c = FriendsCache::new();
+        let env = Env::new(&[A]);
+        env.ui.set(false);
+        *env.list.borrow_mut() = Some(List(vec![], -1));
+        assert!(!c.is_friend(A, &env));
+        env.set_list(&[A]);
+        assert!(!c.is_friend(A, &env), "not before the retry is due");
+        env.now.set(RETRY_INTERVAL_MS);
+        assert!(c.is_friend(A, &env));
+    }
+
+    #[test]
+    fn the_last_friend_removed_is_dropped_on_the_second_empty_answer() {
         let c = FriendsCache::new();
         let env = Env::new(&[A]);
         assert!(c.is_friend(A, &env));
-        env.now.set(40_000);
-        *env.list.borrow_mut() = Some(List(vec![], -1));
+        env.set_list(&[]);
+        env.now.set(30_000);
+        assert!(c.is_friend(A, &env));
+        env.now.set(35_000);
         assert!(!c.is_friend(A, &env));
-        assert_eq!(c.next_refresh(), 70_000);
+        assert_eq!(c.next_refresh(), 35_000 + REFRESH_INTERVAL_MS);
+    }
+
+    #[test]
+    fn a_player_with_no_friends_gets_a_filled_empty_list() {
+        let c = FriendsCache::new();
+        let env = Env::new(&[]);
+        assert!(!c.is_friend(A, &env));
+        assert!(!c.unfilled());
+        assert_eq!(c.next_refresh(), REFRESH_INTERVAL_MS);
     }
 
     #[test]

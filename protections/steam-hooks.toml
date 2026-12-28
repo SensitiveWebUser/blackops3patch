@@ -59,7 +59,10 @@ tests = [
   "crates/blackops3patch/src/steam/friends.rs#refresh_schedule_ui_gate_and_null_interface",
   "crates/blackops3patch/src/steam/friends.rs#the_first_fill_does_not_wait_for_the_ui",
   "crates/blackops3patch/src/steam/friends.rs#a_missing_interface_leaves_the_first_fill_owed",
-  "crates/blackops3patch/src/steam/friends.rs#negative_count_is_an_empty_successful_refresh",
+  "crates/blackops3patch/src/steam/friends.rs#a_failed_read_keeps_the_friends_and_is_tried_again_soon",
+  "crates/blackops3patch/src/steam/friends.rs#a_failed_first_read_leaves_the_first_fill_owed",
+  "crates/blackops3patch/src/steam/friends.rs#the_last_friend_removed_is_dropped_on_the_second_empty_answer",
+  "crates/blackops3patch/src/steam/friends.rs#a_player_with_no_friends_gets_a_filled_empty_list",
   "crates/blackops3patch/src/steam/friends.rs#next_refresh_is_scheduled_from_the_tick_after_steam_returns",
 ]
 attack = "crates/blackops3patch/src/steam/friends.rs#a_missing_interface_leaves_the_first_fill_owed"

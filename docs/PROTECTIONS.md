@@ -106,7 +106,7 @@ it.
 | --- | --- | --- |
 | STEAM-001 | Steam filters that are missing or misplaced | Groundwork for the other Steam protections |
 | STEAM-002 | Raw P2P packets of refused kinds, read through Steam | Also when you host |
-| STEAM-003 | An out-of-date friends list | Groundwork for friends-only mode |
+| STEAM-003 | An out-of-date friends list | Groundwork for friends-only mode. If Steam gives no answer, the last list stays |
 | STEAM-004 | Lobby chat from outsiders, or with hostile text |  |
 | STEAM-005 | Lobbies open to the public | Always created friends only |
 | STEAM-006 | Bad input ending the game without a crash record | Goes to the crash handler instead |
