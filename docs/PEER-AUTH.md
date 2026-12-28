@@ -233,6 +233,7 @@ server address the player typed in a `connect` or `reconnect` command is exempt:
 - An address or Steam ID known to belong to a player is never exempt.
 - Instant messages are exempt only for the one game-server Steam ID the join asks. Until the client
   reaches the server, only its info response is accepted.
+- That server's lobby messages pass friends-only and privacy mode. No other game-server ID's do.
 - Its out-of-band commands are limited to the ones a server needs. Every other protection still applies.
 - It ends when the client disconnects, connects elsewhere or joins another lobby, when the setting is
   turned off, or 30 seconds after a `connect` that leads nowhere.

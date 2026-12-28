@@ -24,6 +24,7 @@ pub trait InfoGame {
     fn local_xuid(&self) -> Option<u64>;
     fn friends_only(&self) -> bool;
     fn is_friend(&mut self, xuid: u64) -> bool;
+    fn is_bound_server(&mut self, xuid: u64) -> bool;
 }
 
 // NET-016: Lobby messages the game's own reader refuses.
@@ -71,13 +72,17 @@ fn unanswered_request(
     if xuid == 0 || g.local_xuid() == Some(xuid.cast_unsigned()) || !g.friends_only() {
         return false;
     }
-    if !is_individual_xuid(xuid.cast_unsigned()) {
+    let sender = xuid.cast_unsigned();
+    let unanswered = if is_individual_xuid(sender) {
+        !g.is_friend(sender)
+    } else if crate::net::auth::dedicated::is_game_server_id(sender) {
+        !g.is_bound_server(sender)
+    } else {
         if counting {
             activity::NET_017.passed(t);
         }
         return false;
-    }
-    let unanswered = !g.is_friend(xuid.cast_unsigned());
+    };
     if counting {
         activity::NET_017.count(activity::verdict(!unanswered, 0), t);
     }
@@ -131,6 +136,9 @@ mod sys {
         fn is_friend(&mut self, xuid: u64) -> bool {
             crate::net::live::is_friend(xuid)
         }
+        fn is_bound_server(&mut self, xuid: u64) -> bool {
+            crate::net::live::is_bound_server(xuid)
+        }
     }
 
     #[repr(C, align(8))]
@@ -157,6 +165,7 @@ mod tests {
         local: Option<u64>,
         fo: bool,
         friend: bool,
+        bound: bool,
         events: Vec<String>,
     }
 
@@ -182,6 +191,10 @@ mod tests {
         fn is_friend(&mut self, x: u64) -> bool {
             self.events.push(format!("friend({x:#x})"));
             self.friend
+        }
+        fn is_bound_server(&mut self, x: u64) -> bool {
+            self.events.push(format!("bound({x:#x})"));
+            self.bound
         }
     }
 
@@ -283,11 +296,31 @@ mod tests {
             "local"
         );
         assert!(!run(STRANGER, None, false, false).0, "friends-only off");
-        assert!(!run(0x0120_0001_0000_0001, None, true, false).0, "server");
+        assert!(!run(0x0170_0000_0000_0001, None, true, false).0, "clan ID");
         let (r, ev) = run(STRANGER, Some(1), true, false);
         assert!(r, "non-friend unanswered");
         assert_eq!(ev, vec!["prep(64)", "friend(0x110000100000001)"]);
         assert!(!run(STRANGER, None, true, true).0, "friend answered");
+    }
+
+    #[test]
+    fn a_game_server_is_answered_only_when_it_is_the_bound_one() {
+        for server in [0x0130_0001_0000_0001i64, 0x0140_0001_0000_0001] {
+            for bound in [false, true] {
+                let mut g = Fake {
+                    bound,
+                    ..request(true, true)
+                };
+                assert_eq!(gate(server, &mut g), !bound, "{server:#x} bound={bound}");
+                assert_eq!(
+                    g.events,
+                    vec!["prep(64)".into(), format!("bound({server:#x})")]
+                );
+            }
+            let mut g = request(false, false);
+            assert!(!gate(server, &mut g), "friends-only off");
+            assert_eq!(g.events, vec!["prep(64)"]);
+        }
     }
 
     #[test]

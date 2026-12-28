@@ -612,6 +612,15 @@ std::thread_local! {
     static INFO_RESPONSE_ONLY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
+/// Whether `sender` is the game server the live record bound. Sets no read scope.
+pub fn im_bound_server(sender: u64, known: impl Fn(u64) -> bool) -> bool {
+    if !DEDICATED.active() {
+        return false;
+    }
+    poll();
+    DEDICATED.im_recv_exempt(sender, known).is_some()
+}
+
 pub fn im_recv_exempt(sender: u64, known: impl Fn(u64) -> bool) -> bool {
     let scope = if DEDICATED.active() {
         poll();
@@ -1648,6 +1657,7 @@ mod tests {
             b"relay",
             b"ping",
             b"statresponse",
+            b"loadoutResponse",
             b"connectresponse",
             b"print ",
             b"",

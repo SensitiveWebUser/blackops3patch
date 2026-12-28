@@ -124,12 +124,18 @@ title = "Steam P2P lobby messages from non-friends dropped while friends-only or
 guards = "Lobby messages from non-friends in friends-only mode"
 rust = [
   "crates/blackops3patch/src/net/p2p.rs#classify_and_report_p2p",
+  "crates/blackops3patch/src/net/p2p.rs#lobby_sender_admitted",
+  "crates/blackops3patch/src/net/auth/resolve.rs#admit_answer",
   "crates/blackops3patch/src/steam/sys.rs#read_p2p_packet",
 ]
 tests = [
   "crates/blackops3patch/src/net/p2p.rs#p2p_record_rows",
   "crates/blackops3patch/src/net/p2p.rs#friends_are_consulted_only_for_lobby_messages_with_friends_only",
+  "crates/blackops3patch/src/net/p2p.rs#lobby_sender_rows",
+  "crates/blackops3patch/src/net/auth/resolve.rs#an_owed_answer_is_admitted_a_few_times_within_the_window",
+  "crates/blackops3patch/src/net/p2p.rs#a_bound_server_passes_the_friends_gate",
   "crates/blackops3patch/src/attacks/net.rs#net_012_lobby_message_from_a_stranger_is_dropped",
+  "crates/blackops3patch/src/attacks/net.rs#net_012_lobby_message_from_an_unbound_game_server_is_dropped",
 ]
 activity = "summary"
 
@@ -202,6 +208,7 @@ rust = [
 ]
 tests = [
   "crates/blackops3patch/src/net/info.rs#info_request_friends_only_paths",
+  "crates/blackops3patch/src/net/info.rs#a_game_server_is_answered_only_when_it_is_the_bound_one",
   "crates/blackops3patch/src/net/info.rs#info_xuid_rows",
   "crates/blackops3patch/src/net/info.rs#info_reports_activity",
   "crates/blackops3patch/src/attacks/net.rs#net_017_probe_real_shaped_info_request_from_a_stranger_is_unanswered",

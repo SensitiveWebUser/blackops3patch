@@ -25,10 +25,17 @@ title = "ReadP2PPacket drops join-request and cbuf packets, and lobby messages f
 guards = "Raw P2P packets of refused kinds, read through Steam"
 rust = [
   "crates/blackops3patch/src/net/p2p.rs#classify_and_report_p2p",
+  "crates/blackops3patch/src/net/p2p.rs#read_admitted",
   "crates/blackops3patch/src/steam/sys.rs#read_p2p_packet",
 ]
 tests = [
   "crates/blackops3patch/src/net/p2p.rs#p2p_record_rows",
+  "crates/blackops3patch/src/net/p2p.rs#a_read_skips_dropped_packets",
+  "crates/blackops3patch/src/net/p2p.rs#the_callers_own_oversize_read_takes_nothing_else",
+  "crates/blackops3patch/src/net/p2p.rs#the_callers_oversize_read_is_single_when_steam_reports_the_cut_size",
+  "crates/blackops3patch/src/net/p2p.rs#a_read_stops_before_a_packet_larger_than_the_buffer",
+  "crates/blackops3patch/src/net/p2p.rs#a_packet_that_grew_past_the_buffer_after_the_peek_is_not_returned",
+  "crates/blackops3patch/src/net/p2p.rs#a_read_is_bounded_under_a_flood",
   "crates/blackops3patch/src/net/p2p.rs#friends_are_consulted_only_for_lobby_messages_with_friends_only",
   "crates/blackops3patch/src/net/p2p.rs#never_panics",
   "crates/blackops3patch/src/net/p2p.rs#p2p_reports_activity",
@@ -48,7 +55,8 @@ rust = [
 ]
 tests = [
   "crates/blackops3patch/src/steam/friends.rs#refresh_schedule_ui_gate_and_null_interface",
-  "crates/blackops3patch/src/steam/friends.rs#first_call_outside_the_ui_rejects_everyone",
+  "crates/blackops3patch/src/steam/friends.rs#the_first_fill_does_not_wait_for_the_ui",
+  "crates/blackops3patch/src/steam/friends.rs#a_missing_interface_leaves_the_first_fill_owed",
   "crates/blackops3patch/src/steam/friends.rs#negative_count_is_an_empty_successful_refresh",
   "crates/blackops3patch/src/steam/friends.rs#next_refresh_is_scheduled_from_the_tick_after_steam_returns",
 ]

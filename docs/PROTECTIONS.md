@@ -60,7 +60,7 @@ it.
 | NET-009 | Lobby debug printers that walk peer messages | They do nothing |
 | NET-010 | Message type past the end of the name table |  |
 | NET-011 | Raw P2P join and command packets | Dropped, as is any packet too short to carry a type |
-| NET-012 | Lobby messages from non-friends in friends-only mode |  |
+| NET-012 | Lobby messages from non-friends in friends-only mode | A host you just asked for lobby details may answer. A dedicated server you joined by `connect` still passes |
 | NET-013 | Instant messages other than lobby messages | Includes join requests |
 | NET-015 | Oversized instant messages |  |
 | NET-016 | Lobby messages the game's own reader refuses | Checked before the game sees them |

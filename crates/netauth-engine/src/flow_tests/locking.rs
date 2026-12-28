@@ -466,8 +466,11 @@ fn known_peer_by_session_or_book_and_busy_counts_as_known() {
     let held = hold(move || e.addr.lock_for_test());
     assert!(within_1ms(|| e.knows_peer(c)));
     assert!(within_1ms(|| e.knows_peer(B)), "the session alone answers");
+    assert!(e.knows_peer_patient(c), "still busy after every round");
     drop(held);
     assert!(!e.knows_peer(c));
+    assert!(!e.knows_peer_patient(c));
+    assert!(e.knows_peer_patient(B));
 }
 
 fn busy_drop_recovers(a: &Side, b: &Side, kind: u8) {

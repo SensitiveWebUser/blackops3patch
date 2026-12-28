@@ -66,6 +66,13 @@ pub fn is_friend(xuid: u64) -> bool {
     crate::steam::is_friend(xuid)
 }
 
+/// Whether `xuid` is the dedicated server the player's `connect` bound.
+pub fn is_bound_server(xuid: u64) -> bool {
+    crate::net::auth::dedicated::im_bound_server(xuid, |p| {
+        crate::net::auth::ENGINE.knows_peer_patient(p)
+    })
+}
+
 pub fn datamask_state() -> i32 {
     read_game_i32(addr::DATAMASK_STATE)
 }

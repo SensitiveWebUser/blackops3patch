@@ -38,11 +38,18 @@ impl FriendsCache {
         guard.as_ref().is_some_and(|s| s.contains(&x))
     }
 
+    fn unfilled(&self) -> bool {
+        let guard = self.set.read().unwrap_or_else(PoisonError::into_inner);
+        guard.is_none()
+    }
+
     // STEAM-003: An out-of-date friends list.
+    /// The first fill happens wherever it is first needed; later ones only at the menus.
     /// Steam is called with no lock held.
     pub fn is_friend(&self, xuid: u64, env: &impl FriendsEnv) -> bool {
         let now = env.tick_ms();
-        if now < self.next_refresh_ms.load(Ordering::Relaxed) || !env.ui_level_running() {
+        let due = now >= self.next_refresh_ms.load(Ordering::Relaxed);
+        if !due || !(env.ui_level_running() || self.unfilled()) {
             return self.contains(xuid);
         }
         let Some(api) = env.api() else {
@@ -173,12 +180,29 @@ mod tests {
     }
 
     #[test]
-    fn first_call_outside_the_ui_rejects_everyone() {
+    fn the_first_fill_does_not_wait_for_the_ui() {
         let c = FriendsCache::new();
         let env = Env::new(&[A]);
         env.ui.set(false);
+        assert!(c.is_friend(A, &env));
+        assert_eq!(env.api_calls.get(), 1);
+
+        env.now.set(REFRESH_INTERVAL_MS);
+        env.set_list(&[B]);
+        assert!(c.is_friend(A, &env));
+        assert!(!c.is_friend(B, &env));
+        assert_eq!(env.api_calls.get(), 1);
+    }
+
+    #[test]
+    fn a_missing_interface_leaves_the_first_fill_owed() {
+        let c = FriendsCache::new();
+        let env = Env::new(&[A]);
+        env.ui.set(false);
+        let list = env.list.borrow_mut().take();
         assert!(!c.is_friend(A, &env));
-        assert_eq!(env.api_calls.get(), 0);
+        *env.list.borrow_mut() = list;
+        assert!(c.is_friend(A, &env));
     }
 
     #[test]
