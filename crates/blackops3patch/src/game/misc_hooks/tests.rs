@@ -805,6 +805,24 @@ fn console_text_never_steps_back_or_past_its_end() {
     ]
     .concat();
     assert_eq!(clean_wrapped_text(&good, Console), None);
+    for ends in [&b"score ^"[..], b"^"] {
+        assert_eq!(clean_wrapped_text(ends, Console), None, "nothing to change");
+    }
+}
+
+#[test]
+fn an_empty_model_name_that_closes_is_left_alone() {
+    let mut input = [0u8; INPUT_CAP];
+    for (text, whole) in [
+        (&b"$()"[..], true),
+        (b"a$()b", true),
+        (b"$(", false),
+        (b")$(", false),
+    ] {
+        let m = model_string_replacement(text, &mut input);
+        let forwarded = matches!(m, ModelString::Forward { .. });
+        assert_eq!(forwarded, whole, "{text:?}");
+    }
 }
 
 #[test]
@@ -1313,4 +1331,45 @@ fn user_name_len_caps_like_the_game() {
     ] {
         assert_eq!(user_name_len(size), want, "{size}");
     }
+}
+
+#[test]
+fn cleaned_console_and_counted_text_is_counted_by_kind() {
+    use crate::protections::activity::STEAM_041;
+    use crate::protections::recording::Recording;
+    let t = Recording::new();
+    let _ = STEAM_041.take();
+    for (class, cleaned) in [
+        (WrappedTextClass::Console, false),
+        (WrappedTextClass::Console, true),
+        (WrappedTextClass::CountedLines, true),
+        (WrappedTextClass::CountedLines, true),
+    ] {
+        report_wrapped_text(class, cleaned, &t);
+    }
+    let s = STEAM_041.take();
+    assert_eq!((s.checked, s.passed, s.acted), (4, 1, 3));
+    assert_eq!((s.reasons[0], s.reasons[1]), (1, 2));
+}
+
+#[test]
+fn text_the_game_expanded_into_a_broken_escape_is_counted() {
+    use crate::protections::activity::{STEAM_007, STEAM_008};
+    use crate::protections::recording::{Recording, counts};
+    let t = Recording::new();
+    let _ = (STEAM_007.take(), STEAM_008.take());
+    for (source, expanded) in [
+        (&b"plain"[..], &b"plain"[..]),
+        (b"plain", b"^Bopen"),
+        (b"^Bopen", b"plain"),
+    ] {
+        let mut call = FakeText::new(Some(expanded));
+        assert!(replace_directive_text(source, &mut call, &t));
+    }
+    assert_eq!(counts(&STEAM_007), (3, 1, 2, 0));
+    for expanded in [&b"plain"[..], b"^Bopen", b"^Bopen"] {
+        let mut call = FakeText::new(Some(expanded));
+        assert!(model_string_text(b"plain", &mut call, &t));
+    }
+    assert_eq!(counts(&STEAM_008), (3, 1, 2, 0));
 }

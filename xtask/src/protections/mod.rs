@@ -34,6 +34,8 @@ pub struct Entry {
     pub rust: Vec<String>,
     #[serde(default)]
     pub tests: Vec<String>,
+    pub attack: Option<String>,
+    pub no_attack: Option<String>,
     pub stage: Option<String>,
     pub default_mode: Option<String>,
     pub lock: Option<String>,

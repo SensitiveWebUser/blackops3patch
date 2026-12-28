@@ -6,6 +6,10 @@ mod fixtures;
 #[cfg(test)]
 mod game;
 #[cfg(test)]
+mod modes;
+#[cfg(test)]
 mod net;
+#[cfg(test)]
+mod startup;
 #[cfg(test)]
 mod steam;

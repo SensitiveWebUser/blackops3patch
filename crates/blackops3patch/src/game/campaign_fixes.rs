@@ -705,11 +705,13 @@ mod tests {
         let t = Recording::new();
         let lock = Mutex::new(());
         let _ = CFG_015.take();
-        let mut c = code(&fixture(P1B));
-        assert_eq!(
-            on_link(&mut c, &lock, BASE, || 0, &t).1,
-            PatchOutcome::Patched
-        );
+        for _ in 0..2 {
+            let mut c = code(&fixture(P1B));
+            assert_eq!(
+                on_link(&mut c, &lock, BASE, || 0, &t).1,
+                PatchOutcome::Patched
+            );
+        }
         let mut c = code(&fixture(P1B));
         c.region = Some(0x80);
         assert_eq!(
@@ -729,7 +731,7 @@ mod tests {
             on_link(&mut c, &lock, BASE, || 0, &t).1,
             PatchOutcome::NotApplicable
         );
-        assert_eq!(counts(&CFG_015), (2, 1, 1, 0));
+        assert_eq!(counts(&CFG_015), (3, 2, 1, 0));
         assert_eq!(gsc_class(0), Some("gsc-header-outside-buffer"));
     }
 

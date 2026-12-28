@@ -12,6 +12,7 @@ title = "Refuse an oversized or negative lobby count or size on the package read
 guards = "Lobby counts that are too large or negative"
 rust = ["crates/blackops3patch/src/protections/net/member_count.rs#inspect"]
 tests = ["crates/blackops3patch/src/protections/net/member_count.rs#member_count_19_flagged"]
+attack = "crates/blackops3patch/src/attacks/net.rs#net_034_043_005_006_lying_counts_and_lobby_indices_fail_the_read"
 stage = "stable"                     # stable | beta
 default_mode = "enforce"             # off | observe | enforce
 lock = "enforce"                     # enforce | free
@@ -19,6 +20,8 @@ activity = "summary"                 # startup | summary | each | none
 ```
 
 - `rust` and `tests` are `path#item`, relative to the repository root.
+- `attack` is the listed test that sends the hostile input and shows it stopped, and a normal one let
+  through. Protections that take no input give `no_attack = "why"` instead.
 - `stage`, `default_mode` and `lock` go together, and only on a protection with a row in `registry.rs`,
   which must match. `off` is only for a beta.
 - Describe the kind of input, never how to build it. Addresses do not belong here.

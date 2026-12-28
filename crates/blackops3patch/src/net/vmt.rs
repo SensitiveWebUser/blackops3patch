@@ -322,6 +322,22 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_put_back_before_a_copy_exists() {
+        let mut m = world();
+        m.write(SLOT, &VMT.to_le_bytes());
+        for (original, copy) in [(VMT, 0), (0, COPY)] {
+            let r = Records::new();
+            r.original.store(original, Ordering::Relaxed);
+            r.copy.store(copy as *mut c_void, Ordering::Relaxed);
+            let mut w = W::default();
+            for _ in 0..3 {
+                assert_eq!(check(&r, &m, &mut w), Recheck::Unchanged);
+            }
+            assert!(w.writes.is_empty());
+        }
+    }
+
+    #[test]
     fn a_single_sighting_of_the_games_table_does_not_write() {
         let (r, mut m) = applied();
         m.write(SLOT, &VMT.to_le_bytes());

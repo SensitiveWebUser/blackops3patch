@@ -17,6 +17,7 @@ tests = [
   "crates/blackops3patch/src/steam/swap.rs#null_interface_stops_install_before_any_write",
   "crates/blackops3patch/src/steam/swap.rs#the_real_swap_order_matches_the_replacements",
 ]
+no_attack = "Groundwork: it takes no input"
 activity = "startup"
 
 [[protection]]
@@ -42,6 +43,7 @@ tests = [
   "crates/blackops3patch/src/attacks/net.rs#net_011_p2p_command_and_join_records_are_dropped",
   "crates/blackops3patch/src/attacks/net.rs#net_012_lobby_message_from_a_stranger_is_dropped",
 ]
+attack = "crates/blackops3patch/src/attacks/net.rs#net_011_p2p_command_and_join_records_are_dropped"
 activity = "summary"
 
 [[protection]]
@@ -60,6 +62,7 @@ tests = [
   "crates/blackops3patch/src/steam/friends.rs#negative_count_is_an_empty_successful_refresh",
   "crates/blackops3patch/src/steam/friends.rs#next_refresh_is_scheduled_from_the_tick_after_steam_returns",
 ]
+attack = "crates/blackops3patch/src/steam/friends.rs#a_missing_interface_leaves_the_first_fill_owed"
 activity = "none"
 activity_reason = "a friends-list lookup with no verdict of its own; the friends-only gates that ask it count the answer"
 
@@ -91,6 +94,7 @@ tests = [
   "crates/blackops3patch/src/attacks/steam.rs#steam_004_chat_from_outside_the_lobby_is_dropped",
   "crates/blackops3patch/src/attacks/steam.rs#steam_004_lying_chat_lengths_stay_in_the_buffer",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_004_chat_from_outside_the_lobby_is_dropped"
 activity = "each"
 
 [[protection]]
@@ -101,7 +105,8 @@ rust = [
   "crates/blackops3patch/src/steam/replace.rs#create_lobby_type",
   "crates/blackops3patch/src/steam/sys.rs#create_lobby",
 ]
-tests = ["crates/blackops3patch/src/steam/replace.rs#create_lobby_is_always_friends_only"]
+tests = ["crates/blackops3patch/src/steam/replace.rs#create_lobby_is_always_friends_only", "crates/blackops3patch/src/attacks/steam.rs#steam_005_every_lobby_is_friends_only"]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_005_every_lobby_is_friends_only"
 activity = "each"
 
 [[protection]]
@@ -124,7 +129,9 @@ tests = [
   "crates/blackops3patch/src/mem.rs#raise_av_decision_aborts_when_no_handler",
   "crates/pe/src/tests.rs#iat_slot_is_the_first_matching_name_in_any_dll",
   "crates/pe/src/tests.rs#iat_slot_skips_a_descriptor_without_an_int",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_006_a_silent_exit_becomes_a_recorded_crash",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_006_a_silent_exit_becomes_a_recorded_crash"
 activity = "startup"
 
 [[protection]]
@@ -152,6 +159,7 @@ tests = [
   "crates/blackops3patch/src/attacks/steam.rs#steam_007_over_long_and_deeply_nested_strings",
   "crates/blackops3patch/src/attacks/steam.rs#steam_007_any_string_is_bounded",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_007_over_long_and_deeply_nested_strings"
 activity = "summary"
 
 [[protection]]
@@ -175,6 +183,7 @@ tests = [
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#model_string_matches_the_reference",
   "crates/blackops3patch/src/attacks/steam.rs#steam_008_over_long_and_unterminated_model_strings",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_008_over_long_and_unterminated_model_strings"
 activity = "summary"
 
 [[protection]]
@@ -189,6 +198,7 @@ tests = [
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#model_path_vectors",
   "crates/blackops3patch/src/attacks/steam.rs#steam_009_010_over_long_model_paths_are_refused",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_009_010_over_long_model_paths_are_refused"
 activity = "summary"
 
 [[protection]]
@@ -205,6 +215,7 @@ tests = [
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#model_pool_exhausted_at_zero_and_past_the_pool",
   "crates/blackops3patch/src/attacks/steam.rs#steam_009_010_over_long_model_paths_are_refused",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_009_010_over_long_model_paths_are_refused"
 activity = "summary"
 
 [[protection]]
@@ -222,6 +233,7 @@ tests = [
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#character_index_slot_unreadable_after_the_probe_is_rejected",
   "crates/blackops3patch/src/attacks/steam.rs#steam_011_hostile_character_indices_get_the_hooks_refusal",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_011_hostile_character_indices_get_the_hooks_refusal"
 activity = "summary"
 
 [[protection]]
@@ -237,7 +249,9 @@ tests = [
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#qmemcpy_rejects_sizes_outside_an_int",
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#qmemcpy_action_faults_only_on_a_null_destination",
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#qmemcpy_refusal_zeroes_only_the_first_destination_byte",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_012_no_copy_runs_with_a_size_outside_an_int",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_012_no_copy_runs_with_a_size_outside_an_int"
 activity = "summary"
 
 [[protection]]
@@ -248,7 +262,8 @@ rust = [
   "crates/blackops3patch/src/game/misc_hooks/mod.rs#subscribe_ugc_allowed",
   "crates/blackops3patch/src/game/misc_hooks/sys.rs#hk_subscribe_ugc",
 ]
-tests = ["crates/blackops3patch/src/game/misc_hooks/tests.rs#subscribe_ugc_follows_the_auto_install_flag"]
+tests = ["crates/blackops3patch/src/game/misc_hooks/tests.rs#subscribe_ugc_follows_the_auto_install_flag", "crates/blackops3patch/src/attacks/steam.rs#steam_013_014_015_a_server_cannot_subscribe_run_or_open_anything"]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_013_014_015_a_server_cannot_subscribe_run_or_open_anything"
 activity = "each"
 
 [[protection]]
@@ -256,7 +271,8 @@ id = "STEAM-014"
 title = "ExecLuaCMD neutralised"
 guards = "A server running Lua commands on your PC"
 rust = ["crates/blackops3patch/src/game/misc_hooks/mod.rs#hk_exec_lua_cmd"]
-tests = ["crates/blackops3patch/src/game/misc_hooks/tests.rs#browser_and_lua_command_neutralisers_never_reach_the_game"]
+tests = ["crates/blackops3patch/src/game/misc_hooks/tests.rs#browser_and_lua_command_neutralisers_never_reach_the_game", "crates/blackops3patch/src/attacks/steam.rs#steam_013_014_015_a_server_cannot_subscribe_run_or_open_anything"]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_013_014_015_a_server_cannot_subscribe_run_or_open_anything"
 activity = "each"
 
 [[protection]]
@@ -264,7 +280,8 @@ id = "STEAM-015"
 title = "UI_BrowserOpen neutralised"
 guards = "A server opening your browser"
 rust = ["crates/blackops3patch/src/game/misc_hooks/mod.rs#hk_browser_open"]
-tests = ["crates/blackops3patch/src/game/misc_hooks/tests.rs#browser_and_lua_command_neutralisers_never_reach_the_game"]
+tests = ["crates/blackops3patch/src/game/misc_hooks/tests.rs#browser_and_lua_command_neutralisers_never_reach_the_game", "crates/blackops3patch/src/attacks/steam.rs#steam_013_014_015_a_server_cannot_subscribe_run_or_open_anything"]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_013_014_015_a_server_cannot_subscribe_run_or_open_anything"
 activity = "each"
 
 [[protection]]
@@ -280,6 +297,7 @@ tests = [
   "crates/blackops3patch/src/game/misc_hooks/tests.rs#copy_truncated_writes_into_uninitialised_buffers",
   "crates/blackops3patch/src/attacks/steam.rs#steam_016_short_version_buffers_are_never_overrun",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_016_short_version_buffers_are_never_overrun"
 activity = "summary"
 
 [[protection]]
@@ -309,6 +327,7 @@ tests = [
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/blackops3patch/src/attacks/steam.rs#steam_018_any_expansion_is_bounded_to_the_destination",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_018_any_expansion_is_bounded_to_the_destination"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -338,7 +357,9 @@ tests = [
   "crates/blackops3patch/src/protections/sites.rs#lui_notify_chains_the_shape_before_the_rate",
   "crates/game-data/src/addr.rs#pinned_rvas",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_019_034_impossible_menu_events_drop_and_floods_run_out",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_019_034_impossible_menu_events_drop_and_floods_run_out"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -369,6 +390,7 @@ tests = [
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/blackops3patch/src/attacks/steam.rs#steam_020_remote_video_requests_are_refused",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_020_remote_video_requests_are_refused"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -403,6 +425,7 @@ tests = [
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/blackops3patch/src/attacks/steam.rs#steam_021_xanim_appends_past_the_list_are_skipped",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_021_xanim_appends_past_the_list_are_skipped"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -442,6 +465,7 @@ tests = [
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/blackops3patch/src/attacks/steam.rs#steam_030_server_error_text_never_becomes_the_format",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_030_server_error_text_never_becomes_the_format"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -461,7 +485,9 @@ tests = [
   "crates/blackops3patch/src/game/havok.rs#havok_reports_activity",
   "crates/game-data/src/addr.rs#pinned_rvas",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_024_the_debug_server_has_no_way_back",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_024_the_debug_server_has_no_way_back"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -501,6 +527,7 @@ tests = [
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/blackops3patch/src/attacks/steam.rs#steam_025_paragon_ids_outside_the_table_are_refused",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_025_paragon_ids_outside_the_table_are_refused"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -603,6 +630,7 @@ tests = [
   "crates/blackops3patch/src/lua/consent/tests.rs#waiting_behind_a_box_and_for_one_s_own_share_one_deadline",
   "crates/blackops3patch/src/lua/consent/tests.rs#no_time_left_is_not_asked_without_a_box",
 ]
+attack = "crates/blackops3patch/src/lua/consent/tests.rs#screen_require_refuses_when_any_candidate_is_refused"
 stage = "beta"
 default_mode = "observe"
 lock = "free"
@@ -651,6 +679,7 @@ tests = [
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/blackops3patch/src/attacks/steam.rs#steam_031_require_names_past_the_stack_buffer_are_refused",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_031_require_names_past_the_stack_buffer_are_refused"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -701,6 +730,7 @@ tests = [
   "crates/blackops3patch/src/lifecycle/tests.rs#a_gs_pump_without_context_marks_unavailable",
   "crates/blackops3patch/src/attacks/steam.rs#steam_032_p2p_packets_past_the_pump_buffer_are_refused",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_032_p2p_packets_past_the_pump_buffer_are_refused"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -739,7 +769,9 @@ tests = [
   "crates/blackops3patch/src/lua/open_url.rs#validate_on_near_valid_links",
   "crates/game-data/src/addr.rs#pinned_rvas",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_033_a_script_opens_only_a_web_link_the_player_allowed",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_033_a_script_opens_only_a_web_link_the_player_allowed"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -778,7 +810,9 @@ tests = [
   "crates/blackops3patch/src/protections/sites.rs#lui_notify_chains_the_shape_before_the_rate",
   "crates/game-data/src/addr.rs#pinned_rvas",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_019_034_impossible_menu_events_drop_and_floods_run_out",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_019_034_impossible_menu_events_drop_and_floods_run_out"
 stage = "beta"
 default_mode = "observe"
 lock = "free"
@@ -828,7 +862,9 @@ tests = [
   "crates/blackops3patch/src/protections/steam/io_open.rs#io_open_counts_every_open_as_recorded",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_035_036_script_files_are_recorded_and_programs_refused",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_035_036_script_files_are_recorded_and_programs_refused"
 stage = "beta"
 default_mode = "observe"
 lock = "free"
@@ -852,7 +888,9 @@ tests = [
   "crates/blackops3patch/src/lua/io_popen.rs#the_hook_targets_the_launcher_and_is_not_protective",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_035_036_script_files_are_recorded_and_programs_refused",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_035_036_script_files_are_recorded_and_programs_refused"
 stage = "beta"
 default_mode = "observe"
 lock = "free"
@@ -887,7 +925,9 @@ tests = [
   "crates/blackops3patch/src/game/asset_stream.rs#the_hook_targets_the_stream_loader_and_is_not_protective",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_037_040_a_map_cannot_load_past_its_memory_unseen",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_037_040_a_map_cannot_load_past_its_memory_unseen"
 stage = "beta"
 default_mode = "observe"
 lock = "free"
@@ -927,6 +967,7 @@ tests = [
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/game-data/src/addr.rs#pinned_rvas",
 ]
+attack = "crates/blackops3patch/src/lua/own_files/tests.rs#every_spelling_of_an_own_file_is_refused_for_writing"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -957,7 +998,9 @@ tests = [
   "crates/blackops3patch/src/game/fastfile_chunk.rs#the_hook_targets_the_unpacker_and_is_protective",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_039_a_map_chunk_never_outgrows_its_buffers",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_039_a_map_chunk_never_outgrows_its_buffers"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -990,7 +1033,9 @@ tests = [
   "crates/blackops3patch/src/game/asset_pointer.rs#the_hooks_target_the_resolvers_and_are_not_protective",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_037_040_a_map_cannot_load_past_its_memory_unseen",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_037_040_a_map_cannot_load_past_its_memory_unseen"
 stage = "beta"
 default_mode = "observe"
 lock = "free"
@@ -1016,7 +1061,9 @@ tests = [
   "crates/blackops3patch/src/protections/tests.rs#sanitize_locked_switch_always_applies",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
   "crates/game-data/src/addr.rs#pinned_rvas",
+  "crates/blackops3patch/src/attacks/steam.rs#steam_041_host_text_never_keeps_a_broken_escape",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_041_host_text_never_keeps_a_broken_escape"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"
@@ -1043,6 +1090,7 @@ tests = [
   "crates/blackops3patch/src/protections/steam/ticket_record.rs#steam_042_passes_only_a_ticket_that_fits",
   "crates/blackops3patch/src/attacks/steam.rs#steam_042_malformed_ticket_messages_are_dropped",
 ]
+attack = "crates/blackops3patch/src/attacks/steam.rs#steam_042_malformed_ticket_messages_are_dropped"
 stage = "stable"
 default_mode = "enforce"
 lock = "enforce"

@@ -19,6 +19,7 @@ fn good_net() -> String {
      guards = \"an oversized value in a remote message\"\n\
      rust = [\"crates/x/src/guard.rs#guard\"]\n\
      tests = [\"crates/x/src/guard.rs#rejects_oversized\", \"crates/x/src/guard.rs#never_panics\"]\n\
+     attack = \"crates/x/src/guard.rs#rejects_oversized\"\n\
      activity = \"startup\"\n"
         .to_owned()
 }
@@ -138,6 +139,27 @@ fn an_entry_needs_a_test() {
         t.replace("tests = [\"crates/x/src/guard.rs#rejects_oversized\", \"crates/x/src/guard.rs#never_panics\"]\n", "")
     });
     assert!(has(&f.problems(), "needs at least one test"));
+}
+
+#[test]
+fn an_entry_names_its_attack_test_or_says_why_it_has_none() {
+    const ATTACK: &str = "attack = \"crates/x/src/guard.rs#rejects_oversized\"\n";
+    let with = |line: &str| {
+        let problems = Fixture::good()
+            .with_net(|t| {
+                assert!(t.contains(ATTACK), "fixture drifted");
+                t.replace(ATTACK, line)
+            })
+            .problems();
+        assert!(problems.len() < 2, "{problems:?}");
+        problems.concat()
+    };
+    assert_eq!(with(ATTACK), "");
+    assert_eq!(with("no_attack = \"It takes no input\"\n"), "");
+    assert!(with("").contains("needs attack"));
+    assert!(with("no_attack = \" \"\n").contains("one non-empty line"));
+    assert!(with("attack = \"crates/x/src/guard.rs#helper\"\n").contains("is not in tests"));
+    assert!(with(&format!("{ATTACK}no_attack = \"x\"\n")).contains("not both"));
 }
 
 #[test]
@@ -265,6 +287,7 @@ const NEW_ENTRY: &str = "\n[[protection]]\n\
      guards = \"an oversized value in a remote message\"\n\
      rust = [\"crates/x/src/guard.rs#guard\"]\n\
      tests = [\"crates/x/src/guard.rs#rejects_oversized\"]\n\
+     attack = \"crates/x/src/guard.rs#rejects_oversized\"\n\
      stage = \"stable\"\n\
      default_mode = \"enforce\"\n\
      lock = \"enforce\"\n\

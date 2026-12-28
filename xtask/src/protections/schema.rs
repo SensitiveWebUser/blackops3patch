@@ -8,6 +8,7 @@ pub(super) fn prose_problems(e: &Entry) -> Vec<String> {
         ("title", Some(e.title.as_str())),
         ("guards", Some(e.guards.as_str())),
         ("activity_reason", e.activity_reason.as_deref()),
+        ("no_attack", e.no_attack.as_deref()),
     ];
     fields
         .into_iter()
@@ -66,6 +67,7 @@ pub(super) fn entry_schema(e: &Entry) -> Vec<String> {
     if e.tests.is_empty() {
         p.push("needs at least one test that exercises the protection".to_owned());
     }
+    p.extend(attack_schema(e));
     let switch = [
         ("stage", &e.stage),
         ("default_mode", &e.default_mode),
@@ -95,6 +97,25 @@ pub(super) fn entry_schema(e: &Entry) -> Vec<String> {
     }
     p.extend(activity_schema(e));
     p
+}
+
+/// One listed test sends the hostile input itself, or one line says why none can.
+fn attack_schema(e: &Entry) -> Option<String> {
+    match (e.attack.as_deref(), e.no_attack.as_deref()) {
+        (None, None) => Some(
+            "needs attack (the listed test that sends the hostile input) or no_attack (why none \
+             can)"
+                .to_owned(),
+        ),
+        (Some(_), Some(_)) => Some("give attack or no_attack, not both".to_owned()),
+        (Some(a), None) if !e.tests.iter().any(|t| t == a) => {
+            Some(format!("attack `{a}` is not in tests"))
+        }
+        (None, Some(r)) if r.trim().is_empty() || r.contains(['\n', '\r']) => {
+            Some("no_attack is one non-empty line".to_owned())
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn activity_schema(e: &Entry) -> Vec<String> {
