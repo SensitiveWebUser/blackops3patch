@@ -276,7 +276,7 @@ pub const AUTH_SET: [&str; 10] = [
     "hkLobbyMsgRW_PrepWriteMsg",
 ];
 
-pub const ONLINE_EXTRA: [&str; 25] = [
+pub const ONLINE_EXTRA: [&str; 26] = [
     "hkLobbyMsgRW_PrepReadMsg",
     "hkLobbyMsgRW_PackageInt",
     "hkLobbyMsgRW_PackageUInt",
@@ -302,6 +302,7 @@ pub const ONLINE_EXTRA: [&str; 25] = [
     "hkSEH_ReplaceDirectiveInStringWithBinding",
     "hkUI_DoModelStringReplacement",
     "hkCon_PrintText",
+    "hkCG_ParseLUINotify",
 ];
 
 #[cfg(test)]

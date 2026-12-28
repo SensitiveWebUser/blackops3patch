@@ -632,24 +632,20 @@ mod tests {
     }
 
     #[test]
-    fn lui_notify_observes_without_blocking() {
+    fn lui_notify_blocks_a_bad_shape_and_only_watches_the_rate() {
         let t = &CountOnly;
         let (shape, rate) = (registry::STEAM_019.fired(), registry::STEAM_034.fired());
-        for i in [
-            LuiNotifyInput {
-                argc: 9,
-                count: 2,
-                len: 17,
-                within_rate: true,
-            },
-            LuiNotifyInput {
-                argc: 5,
-                count: 2,
-                len: 9,
-                within_rate: false,
-            },
+        for (argc, len, within_rate, want) in [
+            (9, 17, true, Decision::Block),
+            (5, 9, false, Decision::Continue),
         ] {
-            assert_eq!(lui_notify(&i, t), Decision::Continue);
+            let i = LuiNotifyInput {
+                argc,
+                count: 2,
+                len,
+                within_rate,
+            };
+            assert_eq!(lui_notify(&i, t), want);
         }
         assert!(registry::STEAM_019.fired() > shape);
         assert!(registry::STEAM_034.fired() > rate);

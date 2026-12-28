@@ -8,7 +8,6 @@ pub const BETA_KEY: &[u8] = b"protection.beta";
 pub const ID_MAX: usize = 15;
 pub const FREE_BETAS: &[&str] = &[
     "NET-042",
-    "STEAM-019",
     "STEAM-027",
     "NET-047",
     "CFG-017",

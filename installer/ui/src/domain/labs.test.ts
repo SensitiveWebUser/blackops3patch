@@ -32,8 +32,8 @@ test("lastSessionCounts: both verbs when both counted, else 0 under the mode's v
     { verb: 'blocked', count: 2 },
     { verb: 'would', count: 5 },
   ])
-  expect(lastSessionCounts({ id: 'STEAM-019', mode: 'enforce', counts: 'blocks' }, r)).toEqual([{ verb: 'blocked', count: 0 }])
-  expect(lastSessionCounts({ id: 'STEAM-019', mode: 'observe', counts: 'blocks' }, r)).toEqual([{ verb: 'would', count: 0 }])
+  expect(lastSessionCounts({ id: 'STEAM-034', mode: 'enforce', counts: 'blocks' }, r)).toEqual([{ verb: 'blocked', count: 0 }])
+  expect(lastSessionCounts({ id: 'STEAM-034', mode: 'observe', counts: 'blocks' }, r)).toEqual([{ verb: 'would', count: 0 }])
 })
 
 test('lastSessionCounts: a record-only beta says recorded in both modes, its zero included', () => {

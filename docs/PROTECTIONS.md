@@ -121,7 +121,7 @@ it.
 | STEAM-015 | A server opening your browser |  |
 | STEAM-016 | Version text that overflows its buffer |  |
 | STEAM-018 | Host message text that overflows its buffer | Cut short |
-| STEAM-019 | Host menu events with an impossible argument count | [Beta](#betas) |
+| STEAM-019 | Host menu events with an impossible argument count | Dropped |
 | STEAM-020 | Videos and cinematics started from a network address |  |
 | STEAM-021 | The demo recorder's animation list overflowing |  |
 | STEAM-024 | The game's debug server, reachable from the network | Never started |
@@ -216,9 +216,8 @@ breaks something, set it to observe and send a report.
 | NET-055 (*restart*) | Migration replies for other players | Ignores a player answering a host-migration test for someone else |
 | NET-056 (*restart*) | Migrations to someone not in the lobby | Ignores a host migration towards a player who is not in the lobby |
 | NET-057 | Connections from strangers | Refuses a Steam connection from anyone but your friends, players in your lobby, a host you are joining, and players they bring: a friend's party, or a friend of someone in the game who joins alone |
-| STEAM-019 (*restart*) | Odd UI-notify counts | Drops a host's menu event with an argument count the game never sends |
 | STEAM-027 | Ask before native libraries | Asks you before a script loads a DLL. Your answer is remembered, and no answer in 60 seconds means no |
-| STEAM-034 (*restart*) | UI-notify floods | Drops a host's menu events that arrive far faster than normal |
+| STEAM-034 | UI-notify floods | Drops a host's menu events that arrive far faster than normal |
 | STEAM-035 | Files opened by mod scripts | Nothing more: it only records |
 | STEAM-036 (*restart*) | Programs started by mod scripts | The program does not start, and the script is told it failed |
 | STEAM-037 (*restart*) | Map data that does not fit | Nothing more: it only records |

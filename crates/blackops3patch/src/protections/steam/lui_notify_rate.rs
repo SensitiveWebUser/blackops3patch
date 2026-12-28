@@ -20,17 +20,9 @@ pub const fn lui_notify_cost(count: i32) -> u64 {
     (n as u64).saturating_add(1)
 }
 
-/// A bad shape is skipped only while the shape check enforces (it drops it first); otherwise it
-/// is charged like any command.
-pub fn admit(
-    bucket: &mut TokenBucket,
-    now_ms: u64,
-    argc: i32,
-    count: i32,
-    len: usize,
-    shape_enforced: bool,
-) -> bool {
-    if shape_enforced && !arg_count_ok(argc, count, len) {
+/// A bad shape costs nothing: the shape check drops it first.
+pub fn admit(bucket: &mut TokenBucket, now_ms: u64, argc: i32, count: i32, len: usize) -> bool {
+    if !arg_count_ok(argc, count, len) {
         return true;
     }
     bucket.take(now_ms, lui_notify_cost(count))
@@ -151,7 +143,7 @@ mod tests {
     fn admit_sent(b: &mut TokenBucket, now: u64, event: i32, args: &[i32]) -> bool {
         let count = args.len() as i32;
         let i = received(&sender_wire(event, count, args), count, true);
-        admit(b, now, i.argc, i.count, i.len, true)
+        admit(b, now, i.argc, i.count, i.len)
     }
 
     #[test]
@@ -184,7 +176,7 @@ mod tests {
     fn token_bucket_limits_a_max_count_attacker_to_about_16_a_second() {
         let mut b = TokenBucket::new();
         let cmd = |b: &mut TokenBucket, now| {
-            admit(b, now, 100, LUI_NOTIFY_MAX_COUNT, LUI_NOTIFY_WIRE_MAX, true)
+            admit(b, now, 100, LUI_NOTIFY_MAX_COUNT, LUI_NOTIFY_WIRE_MAX)
         };
         let mut burst = 0;
         while cmd(&mut b, 0) {
@@ -202,19 +194,18 @@ mod tests {
     }
 
     #[test]
-    fn malformed_commands_spend_nothing_while_the_shape_check_enforces() {
+    fn malformed_commands_spend_nothing() {
         let mut b = TokenBucket::new();
         let full = b;
         for _ in 0..100_000 {
-            assert!(admit(&mut b, 3_000, 3, i32::MAX, 14, true));
-            assert!(admit(&mut b, 3_000, 3, -1, 6, true));
+            assert!(admit(&mut b, 3_000, 3, i32::MAX, 14));
+            assert!(admit(&mut b, 3_000, 3, -1, 6));
             assert!(admit(
                 &mut b,
                 3_000,
                 100,
                 LUI_NOTIFY_MAX_COUNT + 1,
-                LUI_NOTIFY_WIRE_MAX,
-                true
+                LUI_NOTIFY_WIRE_MAX
             ));
         }
         assert_eq!(b, full, "never touched");
@@ -225,25 +216,10 @@ mod tests {
             100,
             LUI_NOTIFY_MAX_COUNT,
             LUI_NOTIFY_WIRE_MAX,
-            true,
         ) {
             burst += 1;
         }
         assert_eq!(burst, 16, "the full burst is still there");
-    }
-
-    #[test]
-    fn malformed_commands_pay_the_highest_cost_when_the_shape_check_lets_them_through() {
-        let mut b = TokenBucket::new();
-        let mut passed = 0;
-        while admit(&mut b, 3_000, 3, i32::MAX, 14, false) {
-            passed += 1;
-        }
-        assert_eq!(
-            passed, 16,
-            "limited exactly like the largest well-shaped command"
-        );
-        assert!(!admit(&mut b, 3_000, 3, -1, 6, false));
     }
 
     #[test]
@@ -314,22 +290,11 @@ mod tests {
             let mut b = TokenBucket::new();
             let _ = b.take(0, LUI_NOTIFY_BURST - 1);
             let before = b;
-            let ok = admit(&mut b, 0, argc, count, len, true);
+            let ok = admit(&mut b, 0, argc, count, len);
             if !arg_count_ok(argc, count, len) {
                 prop_assert!(ok);
                 prop_assert_eq!(b, before);
             }
-        }
-
-        #[test]
-        fn admit_always_rates_when_the_shape_check_does_not_enforce(
-            argc in any::<i32>(),
-            count in any::<i32>(),
-            len in any::<usize>(),
-        ) {
-            let mut b = TokenBucket::new();
-            let _ = b.take(0, LUI_NOTIFY_BURST - 1);
-            prop_assert!(!admit(&mut b, 0, argc, count, len, false));
         }
     }
 }

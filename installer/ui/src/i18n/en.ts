@@ -101,7 +101,6 @@ export default {
   'labs.writeFailed': 'Could not change {name}: {reason}',
   'labs.readFailed': 'Could not read the beta protections: {reason}',
   'labs.name.NET-042': 'Rare lobby message types',
-  'labs.name.STEAM-019': 'Odd UI-notify counts',
   'labs.name.STEAM-027': 'Ask before native libraries',
   'labs.name.NET-047': 'Server-set game settings',
   'labs.name.CFG-017': 'No DLLs from network locations',
@@ -119,7 +118,6 @@ export default {
   'labs.name.STEAM-040': 'Map pointers that lead nowhere',
   'labs.name.NET-057': 'Connections from strangers',
   'labs.tip.NET-042': 'Enforcing may break matchmaking with some players, and mutes voice.',
-  'labs.tip.STEAM-019': 'Blocks host UI commands with an unexpected argument count.',
   'labs.tip.STEAM-027': 'Shows a Yes/No box in game before a mod loads a DLL; answers appear on the Advanced tab.',
   'labs.tip.NET-047': 'Blocks a server from changing protected settings (read-only, cheat or latched) or saved settings on your game. May refuse settings a normal server sends.',
   'labs.tip.CFG-017':

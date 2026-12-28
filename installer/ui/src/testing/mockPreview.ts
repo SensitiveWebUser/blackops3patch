@@ -20,7 +20,7 @@ const CONFIRMED_SESSION = (): ipc.LastSessionReport => {
 }
 const LOCKED_BETAS: ipc.BetaState[] = [
   { id: 'NET-042', mode: 'observe', from: 'default', locked: false, counts: 'blocks' },
-  { id: 'STEAM-019', mode: 'enforce', from: 'id', locked: false, counts: 'blocks' },
+  { id: 'STEAM-034', mode: 'enforce', from: 'id', locked: false, counts: 'blocks' },
   { id: 'STEAM-027', mode: 'off', from: 'id', locked: true, counts: 'blocks' },
 ]
 const WRITING_COMMANDS = ['save_config', 'install', 'uninstall', 'save_prefs', 'clear_mod_answer', 'clear_mod_answers', 'set_beta_choice']

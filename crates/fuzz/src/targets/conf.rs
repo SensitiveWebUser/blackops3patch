@@ -17,7 +17,7 @@ pub const CONF: Target = Target {
         vec![
             Conf::default().to_bytes(Eol::CrLf),
             b"playername=a\nnetworkpassword= b c \ndebuglog=1\nprotection.NET-042=enforce\n\
-              protection.beta=observe\nprotection.STEAM-019=off\n"
+              protection.beta=observe\nprotection.STEAM-034=off\n"
                 .to_vec(),
             b"\xEF\xBB\xBFprivacymode=1\r\nallowdedicatedservers=0\r\n\
               allowincomingvoice=1\r\nisfriendsonly=0\r\nautoinstallmods=1"
