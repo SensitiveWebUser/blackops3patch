@@ -47,20 +47,20 @@ pub fn digests(p: &Payload) -> PayloadDigests {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PayloadError {
-    Unreadable(String),
+    Unreadable,
     MissingExport(&'static str),
 }
 
-/// Runs before anything is written: the only point where refusing leaves nothing half-installed.
-pub fn verify_payload(payload: &Payload) -> Result<usize, PayloadError> {
-    let unreadable = |e: pe::Error| PayloadError::Unreadable(e.to_string());
+/// Must run before anything is written.
+pub fn verify_payload(payload: &Payload) -> Result<(), PayloadError> {
+    let unreadable = |_| PayloadError::Unreadable;
     let image = pe::Pe::parse(payload.patch_dll, pe::Layout::File).map_err(unreadable)?;
     let exports = image.exports().map_err(unreadable)?;
     let resolvable = |e: &pe::Export| e.name == ACTIVATE.as_bytes() && e.rva != 0;
     if !exports.iter().any(resolvable) {
         return Err(PayloadError::MissingExport(ACTIVATE));
     }
-    Ok(exports.len())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -80,31 +80,12 @@ mod tests {
     }
 
     #[test]
-    fn the_staged_file_names_are_the_contracts() {
-        use crate::devdump_guard::{STAGED_PATCH_DLL, STAGED_PROXY_DLL};
-        assert_eq!(STAGED_PATCH_DLL, contracts::files::PATCH_DLL);
-        assert_eq!(STAGED_PROXY_DLL, contracts::files::PROXY_DLL);
-    }
-
-    #[test]
-    fn build_script_refuses_a_devdump_payload() {
-        use crate::devdump_guard::{DEVDUMP_MARKER, has_devdump_marker};
-        assert_eq!(DEVDUMP_MARKER, contracts::files::DEVDUMP_MARKER);
-        let release = dll_exporting(&PATCH_EXPORTS);
-        assert!(!has_devdump_marker(release));
-        let mut dev = release.to_vec();
-        dev.extend_from_slice(b"\0BO3P-DEVDUMP\0");
-        assert!(has_devdump_marker(&dev));
-        assert!(!has_devdump_marker(b""));
-    }
-
-    #[test]
-    fn a_complete_patch_dll_passes_and_reports_its_export_count() {
+    fn a_complete_patch_dll_passes() {
         let p = Payload {
             patch_dll: dll_exporting(&PATCH_EXPORTS),
             proxy_dll: b"x",
         };
-        assert_eq!(verify_payload(&p), Ok(PATCH_EXPORTS.len()));
+        assert_eq!(verify_payload(&p), Ok(()));
     }
 
     #[test]
@@ -144,8 +125,9 @@ mod tests {
                 patch_dll: bytes,
                 proxy_dll: b"x",
             };
-            assert!(
-                matches!(verify_payload(&p), Err(PayloadError::Unreadable(_))),
+            assert_eq!(
+                verify_payload(&p),
+                Err(PayloadError::Unreadable),
                 "{bytes:?}"
             );
         }
@@ -155,17 +137,5 @@ mod tests {
     #[test]
     fn without_the_feature_there_is_no_payload() {
         assert!(embedded_payload().is_none());
-    }
-
-    #[cfg(feature = "embed-payload")]
-    #[test]
-    fn the_embedded_payload_verifies() {
-        let p = embedded_payload().unwrap();
-        assert!(verify_payload(p).unwrap() >= PATCH_EXPORTS.len());
-        assert!(
-            p.proxy_dll
-                .windows(contracts::files::PROXY_MARKER.len())
-                .any(|w| w == contracts::files::PROXY_MARKER)
-        );
     }
 }

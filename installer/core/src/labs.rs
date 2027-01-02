@@ -4,7 +4,7 @@
 use std::io;
 use std::path::Path;
 
-use contracts::protect::{self, Id, Mode, Overrides};
+use contracts::protect::{self, Id, Lock, Mode, Overrides, Stage};
 use serde::{Deserialize, Serialize};
 
 macro_rules! beta_ids {
@@ -60,14 +60,8 @@ impl BetaId {
         }
     }
 
-    fn counts(self) -> BetaCounts {
-        if protect::RECORD_ONLY_BETAS.contains(&self.as_str()) {
-            BetaCounts::Records
-        } else if protect::UNCOUNTED_BETAS.contains(&self.as_str()) {
-            BetaCounts::None
-        } else {
-            BetaCounts::Blocks
-        }
+    fn records_only(self) -> bool {
+        protect::RECORD_ONLY_BETAS.contains(&self.as_str())
     }
 }
 
@@ -89,33 +83,17 @@ impl BetaChoice {
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum BetaCounts {
-    Blocks,
-    Records,
-    None,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Serialize, Clone, PartialEq, Eq, Debug)]
 pub struct BetaState {
     pub id: BetaId,
     pub mode: &'static str,
-    pub from: &'static str,
     pub locked: bool,
-    pub counts: BetaCounts,
+    pub records_only: bool,
 }
 
-fn effective(o: &Overrides, id: BetaId) -> (Mode, &'static str) {
-    let own = id
-        .id()
-        .and_then(|i| o.by_id.iter().find(|(k, _)| *k == i).map(|(_, m)| *m));
-    match (own, o.beta) {
-        (Some(m), _) => (m, "id"),
-        (None, Some(m)) => (m, "beta"),
-        (None, None) => (id.default_mode(), "default"),
-    }
+fn mode_at_start(o: &Overrides, id: BetaId) -> Mode {
+    let default = id.default_mode();
+    protect::effective(id.as_str(), Stage::Beta, default, Lock::Free, default, o).0
 }
 
 pub fn beta_states(file: &[u8]) -> Vec<BetaState> {
@@ -123,13 +101,12 @@ pub fn beta_states(file: &[u8]) -> Vec<BetaState> {
     BetaId::ALL
         .into_iter()
         .map(|id| {
-            let (mode, from) = effective(&o, id);
+            let mode = mode_at_start(&o, id);
             BetaState {
                 id,
                 mode: mode.as_str(),
-                from,
                 locked: mode == Mode::Off,
-                counts: id.counts(),
+                records_only: id.records_only(),
             }
         })
         .collect()
@@ -137,7 +114,7 @@ pub fn beta_states(file: &[u8]) -> Vec<BetaState> {
 
 pub fn with_beta_choice(file: &[u8], id: BetaId, choice: BetaChoice) -> Option<Vec<u8>> {
     let o = protect::parse_overrides(file);
-    if effective(&o, id).0 == Mode::Off {
+    if mode_at_start(&o, id) == Mode::Off {
         return None;
     }
     let want = id.id()?;
@@ -187,25 +164,19 @@ mod tests {
     use crate::PatchConfig;
     use crate::test_support::{data_path, stub_game_dir, tmpdir};
     use contracts::files::{CONF_FILE, data_file};
-    use contracts::protect::parse_overrides;
     use std::fs;
 
     fn lines(file: &[u8]) -> Vec<&[u8]> {
         contracts::conf::lines(file).collect()
     }
 
-    fn effective_mode(o: &Overrides, id: BetaId) -> Mode {
-        let want = Id::parse(id.as_str().as_bytes()).unwrap();
-        o.by_id
+    /// The betas that are not in their default mode.
+    fn changed(file: &[u8]) -> Vec<(&'static str, &'static str)> {
+        beta_states(file)
             .iter()
-            .find(|(i, _)| *i == want)
-            .map(|(_, m)| *m)
-            .or(o.beta)
-            .unwrap_or(if id == BetaId::Net057 {
-                Mode::Enforce
-            } else {
-                Mode::Observe
-            })
+            .filter(|s| s.mode != s.id.default_mode().as_str())
+            .map(|s| (s.id.as_str(), s.mode))
+            .collect()
     }
 
     #[test]
@@ -267,7 +238,7 @@ mod tests {
         let f = b"protection.STEAM-027=off\n";
         let s = beta_states(f);
         let st = s.iter().find(|s| s.id == BetaId::Steam027).unwrap();
-        assert_eq!((st.mode, st.from, st.locked), ("off", "id", true));
+        assert_eq!((st.mode, st.locked), ("off", true));
         assert_eq!(
             with_beta_choice(f, BetaId::Steam027, BetaChoice::Enforce),
             None
@@ -279,7 +250,7 @@ mod tests {
         assert!(
             beta_states(b"protection.beta=off\n")
                 .iter()
-                .all(|s| s.locked && s.from == "beta")
+                .all(|s| s.locked && s.mode == "off")
         );
         for s in beta_states(b"") {
             let mode = if s.id == BetaId::Net057 {
@@ -287,41 +258,35 @@ mod tests {
             } else {
                 "observe"
             };
-            assert_eq!((s.mode, s.from), (mode, "default"), "{:?}", s.id);
+            assert_eq!((s.mode, s.locked), (mode, false), "{:?}", s.id);
         }
     }
 
     #[test]
     fn a_beta_that_enforces_by_default_can_be_set_to_observe() {
         let shown = |f: &[u8]| {
-            let s = beta_states(f).pop().unwrap();
-            assert_eq!(s.id, BetaId::Net057);
-            (s.mode, s.from)
+            let s = beta_states(f)
+                .into_iter()
+                .find(|s| s.id == BetaId::Net057)
+                .unwrap();
+            s.mode
         };
-        assert_eq!(shown(b""), ("enforce", "default"));
-        assert_eq!(shown(b"protection.beta=observe\n"), ("observe", "beta"));
+        assert_eq!(shown(b""), "enforce");
+        assert_eq!(shown(b"protection.beta=observe\n"), "observe");
         let f = with_beta_choice(b"", BetaId::Net057, BetaChoice::Observe).unwrap();
         assert_eq!(f, b"protection.NET-057=observe\n");
-        assert_eq!(shown(&f), ("observe", "id"));
+        assert_eq!(shown(&f), "observe");
     }
 
     #[test]
-    fn each_beta_says_what_its_count_means() {
+    fn only_the_betas_that_never_block_say_so() {
         let wire: Vec<_> = beta_states(b"")
             .iter()
             .map(|s| serde_json::to_value(s).unwrap())
-            .filter(|s| s["counts"] != "blocks")
-            .map(|s| format!("{} {}", s["id"], s["counts"]).replace('"', ""))
+            .filter(|s| s["records_only"] == true)
+            .map(|s| s["id"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(
-            wire,
-            [
-                "CFG-017 none",
-                "STEAM-035 records",
-                "STEAM-037 records",
-                "STEAM-040 records"
-            ]
-        );
+        assert_eq!(wire, ["STEAM-035", "STEAM-037", "STEAM-040"]);
     }
 
     #[test]
@@ -348,30 +313,59 @@ mod tests {
 
     #[test]
     fn labs_reads_what_the_dll_reads() {
-        for f in [
-            &b"\xEF\xBB\xBFprotection.NET-042=off\r\n"[..],
-            b"protection.net-042=off\nprotection.NET-042=enforce\n",
-            b"PROTECTION.NET-042=off\n",
-            b"protection.NET-042=bogus\n",
-            b"protection.beta=off\nprotection.STEAM-034=enforce\n",
-            b"protection.NET-042=enforce\n\x1Aprotection.NET-042=off\n",
-            b" protection.NET-042 =off\r\r\n",
+        for (f, want) in [
+            (
+                &b"\xEF\xBB\xBFprotection.NET-042=off\r\n"[..],
+                &[("NET-042", "off")][..],
+            ),
+            (
+                b"protection.net-042=off\nprotection.NET-042=enforce\n",
+                &[("NET-042", "enforce")],
+            ),
+            (b"PROTECTION.NET-042=off\n", &[]),
+            (b"protection.NET-042=bogus\n", &[]),
+            (
+                b"protection.NET-042=enforce\n\x1Aprotection.NET-042=off\n",
+                &[("NET-042", "enforce")],
+            ),
+            (b" protection.NET-042 =off\r\r\n", &[("NET-042", "off")]),
+            (b"protection.beta=observe\nprotection.NET-057=bogus\n", &[]),
+            (
+                b"protection.NET-057=observe\nprotection.NET-057=bogus\n",
+                &[("NET-057", "observe")],
+            ),
         ] {
-            let o = parse_overrides(f);
+            assert_eq!(changed(f), want, "{f:?}");
+        }
+        for (f, kept) in [
+            (
+                &b"protection.beta=off\nprotection.STEAM-034=enforce\n"[..],
+                BetaId::Steam034,
+            ),
+            (
+                b"protection.beta=off\nprotection.NET-057=bogus\n",
+                BetaId::Net057,
+            ),
+        ] {
             for s in beta_states(f) {
-                assert_eq!(
-                    s.mode,
-                    effective_mode(&o, s.id).as_str(),
-                    "{:?} {f:?}",
-                    s.id
-                );
+                let want = if s.id == kept { "enforce" } else { "off" };
+                assert_eq!((s.mode, s.locked), (want, want == "off"), "{:?}", s.id);
             }
         }
-        assert!(
-            beta_states(b"\xEF\xBB\xBFprotection.NET-042=off\r\n")
-                .iter()
-                .any(|s| s.locked)
-        );
+    }
+
+    #[test]
+    fn a_bad_value_leaves_a_beta_that_enforces_by_default_enforcing_and_can_be_repaired() {
+        for beta in ["off", "observe"] {
+            let f = format!("protection.beta={beta}\nprotection.NET-057=bogus\n");
+            let states = beta_states(f.as_bytes());
+            let s = states.iter().find(|s| s.id == BetaId::Net057).unwrap();
+            assert_eq!((s.mode, s.locked), ("enforce", false), "{beta}");
+            assert_eq!(
+                with_beta_choice(f.as_bytes(), BetaId::Net057, BetaChoice::Enforce).unwrap(),
+                format!("protection.beta={beta}\nprotection.NET-057=enforce\n").as_bytes()
+            );
+        }
     }
 
     #[test]
@@ -424,14 +418,11 @@ mod tests {
             for id in BetaId::ALL {
                 for choice in [BetaChoice::Observe, BetaChoice::Enforce] {
                     let out = with_beta_choice(f, id, choice).unwrap();
-                    let o = parse_overrides(&out);
-                    assert_eq!(effective_mode(&o, id).as_str(), choice.as_str(), "{f:?}");
-                    for other in BetaId::ALL.into_iter().filter(|b| *b != id) {
-                        assert_eq!(
-                            effective_mode(&o, other),
-                            effective_mode(&parse_overrides(f), other)
-                        );
+                    let mut want = beta_states(f);
+                    for s in want.iter_mut().filter(|s| s.id == id) {
+                        s.mode = choice.as_str();
                     }
+                    assert_eq!(beta_states(&out), want, "{f:?}");
                     assert_eq!(lines(&out).len(), lines(f).len() + 1 - removed(f, id));
                 }
             }

@@ -6,17 +6,15 @@ use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use contracts::checklist::{FORMAT_VERSION, MODULE, VERDICT_LEAD};
+use contracts::checklist::{FORMAT_VERSION, MODULE, PREFIX, Row, RowState, Verdict};
 use contracts::files::{PROXY_DLL, TRACE_LOG, TRACE_LOG_ROTATED, data_file};
-use contracts::protect::SUMMARY_MODULE;
-use contracts::start::{Start, TAG, TAG_WIDTH};
+use contracts::start::{MODULE_WIDTH, Start, TAG, TAG_WIDTH, TID_WIDTH};
 
 use crate::guard::{not_found_ok, require_game_dir};
 use crate::install::is_our_dsound;
-use crate::labs::BetaId;
 
-pub const CONFIRM_MAX_AGE_SECS: u64 = 30 * 86_400;
-pub const LINE_MAX: usize = 8 * 1024;
+const CONFIRM_MAX_AGE_SECS: u64 = 30 * 86_400;
+const LINE_MAX: usize = 8 * 1024;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
@@ -35,36 +33,17 @@ pub enum LastSession {
         version: u32,
     },
     Checked {
-        at: Option<String>,
         counted: u32,
-        off: u32,
         not_active_count: u32,
         not_active: Vec<NotActive>,
-        online_refused: bool,
         rows_missing: bool,
     },
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(test, derive(serde::Deserialize))]
-pub struct BetaActivity {
-    pub id: BetaId,
-    #[cfg_attr(feature = "specta", specta(type = u32))]
-    pub blocked: u64,
-    #[cfg_attr(feature = "specta", specta(type = u32))]
-    pub would: u64,
-    #[cfg_attr(feature = "specta", specta(type = u32))]
-    pub recorded: u64,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct LastSessionReport {
     pub session: LastSession,
-    pub beta_activity: Vec<BetaActivity>,
-    /// Whether that start counted at all: it does so only with the debug log on.
-    pub activity_counted: bool,
     #[cfg_attr(feature = "specta", specta(type = Option<u32>))]
     pub log_modified_secs: Option<u64>,
     #[cfg_attr(feature = "specta", specta(type = Option<u32>))]
@@ -106,25 +85,19 @@ pub struct LastStart {
     pub secs: u64,
 }
 
-#[cfg(test)]
-pub fn parse<R: BufRead>(lines: R) -> LastSession {
+/// The last checklist in a log and the last start.
+pub fn parse(log: &[u8]) -> (LastSession, Option<StartOutcome>) {
     let mut p = Parser::default();
-    let _ = p.feed(lines, 0);
-    p.finish().0
-}
-
-#[cfg(test)]
-pub fn parse_activity<R: BufRead>(lines: R) -> Vec<BetaActivity> {
-    let mut p = Parser::default();
-    let _ = p.feed(lines, 0);
-    p.finish().2
+    let _ = p.feed(log, 0);
+    let start = p.start.map(|(how, _)| how);
+    (p.finish().0, start)
 }
 
 pub fn read(dir: &Path) -> io::Result<LastSessionReport> {
     read_at(dir, now_secs())
 }
 
-pub fn read_at(dir: &Path, now_secs: u64) -> io::Result<LastSessionReport> {
+fn read_at(dir: &Path, now_secs: u64) -> io::Result<LastSessionReport> {
     require_game_dir(dir)?;
     let files = [data_file(dir, TRACE_LOG_ROTATED), data_file(dir, TRACE_LOG)];
     let mut p = Parser::default();
@@ -136,11 +109,10 @@ pub fn read_at(dir: &Path, now_secs: u64) -> io::Result<LastSessionReport> {
         }
     }
     let started = p.start;
-    let activity_counted = p.counted;
-    let (session, source, beta_activity) = if any {
+    let (session, source) = if any {
         p.finish()
     } else {
-        (LastSession::NoLog, None, Vec::new())
+        (LastSession::NoLog, None)
     };
     let log_modified_secs = source
         .and_then(|i| files.get(i))
@@ -162,8 +134,6 @@ pub fn read_at(dir: &Path, now_secs: u64) -> io::Result<LastSessionReport> {
             || last_start.is_some_and(|s| recent(s.secs, now_secs));
     Ok(LastSessionReport {
         session,
-        beta_activity,
-        activity_counted,
         log_modified_secs,
         installed_secs,
         launch_option_confirmed,
@@ -175,7 +145,7 @@ fn recent(secs: u64, now: u64) -> bool {
     now.saturating_sub(secs) <= CONFIRM_MAX_AGE_SECS
 }
 
-pub fn confirms_launch(
+fn confirms_launch(
     s: &LastSession,
     log_modified: Option<u64>,
     installed: Option<u64>,
@@ -187,47 +157,33 @@ pub fn confirms_launch(
     }
 }
 
-enum Verdict {
-    AllActive {
-        counted: u32,
-        off: u32,
-    },
-    NotActive {
-        not_active: u32,
-        counted: u32,
-        online_refused: bool,
-    },
-}
+const LEVEL_INFO: &str = "INFO ";
+const LEVEL_WARN: &str = "WARN ";
 
-impl Verdict {
-    fn level(&self) -> &'static str {
-        match self {
-            Verdict::AllActive { .. } => LEVEL_INFO,
-            Verdict::NotActive { .. } => LEVEL_WARN,
-        }
+fn verdict_level(v: &Verdict) -> &'static str {
+    match v {
+        Verdict::AllActive { .. } => LEVEL_INFO,
+        Verdict::NotActive { .. } => LEVEL_WARN,
     }
 }
 
-const LEVEL_INFO: &str = "INFO ";
-const LEVEL_WARN: &str = "WARN ";
-const TID_WIDTH: usize = 5;
-const MODULE_WIDTH: usize = 12;
-
 /// The message of a line the patch wrote about its own start.
 fn start_message(line: &str) -> Option<&str> {
-    timestamp(line)?;
+    if !has_timestamp(line) {
+        return None;
+    }
     let (tag, msg) = line
         .get(24..)?
         .split_at_checked(TAG_WIDTH.saturating_add(1))?;
     (tag.trim_end() == TAG).then_some(msg)
 }
 
-/// Level and message of a `protect: ` line from exactly `module`, every column at its fixed place,
-/// so text quoted mid-line can never forge one.
-fn trace_message<'a>(line: &'a str, module: &str) -> Option<(&'a str, &'a str)> {
-    timestamp(line)?;
+/// Level and message of a `protect: ` line. The module and every column must be at their fixed
+/// place: text quoted mid-line must never count.
+fn trace_message(line: &str) -> Option<(&str, &str)> {
     let millis = line.get(19..24)?.as_bytes();
-    if millis.first() != Some(&b'.')
+    if !has_timestamp(line)
+        || millis.first() != Some(&b'.')
         || millis.get(4) != Some(&b' ')
         || !millis.get(1..4)?.iter().all(u8::is_ascii_digit)
     {
@@ -243,32 +199,20 @@ fn trace_message<'a>(line: &'a str, module: &str) -> Option<(&'a str, &'a str)> 
     let rest = rest
         .get(tid_end..)?
         .strip_prefix(' ')?
-        .strip_prefix(module)?;
-    let pad = MODULE_WIDTH.saturating_sub(module.len());
+        .strip_prefix(MODULE)?;
+    let pad = MODULE_WIDTH.saturating_sub(MODULE.len());
     if !rest.get(..pad)?.bytes().all(|b| b == b' ') {
         return None;
     }
     let msg = rest.get(pad..)?.strip_prefix(' ')?;
-    msg.starts_with("protect: ").then_some((level, msg))
-}
-
-#[derive(Clone, Copy, Default)]
-struct Counts {
-    blocked: u64,
-    would: u64,
-    recorded: u64,
+    msg.starts_with(PREFIX).then_some((level, msg))
 }
 
 #[derive(Default)]
 struct Parser {
     not_active: Vec<NotActive>,
-    off_ids: Vec<String>,
     closed: Option<(LastSession, usize)>,
-    activity: [Option<Counts>; BetaId::ALL.len()],
     start: Option<(StartOutcome, usize)>,
-    /// A checklist with its active rows is written only with the debug log on.
-    active_rows: bool,
-    counted: bool,
 }
 
 impl Parser {
@@ -282,24 +226,10 @@ impl Parser {
         Ok(())
     }
 
-    fn finish(self) -> (LastSession, Option<usize>, Vec<BetaActivity>) {
+    fn finish(self) -> (LastSession, Option<usize>) {
         match self.closed {
-            Some((s, src)) => {
-                let activity = BetaId::ALL
-                    .into_iter()
-                    .zip(self.activity)
-                    .filter_map(|(id, c)| {
-                        c.map(|c| BetaActivity {
-                            id,
-                            blocked: c.blocked,
-                            would: c.would,
-                            recorded: c.recorded,
-                        })
-                    })
-                    .collect();
-                (s, Some(src), activity)
-            }
-            None => (LastSession::NoChecklist, None, Vec::new()),
+            Some((s, src)) => (s, Some(src)),
+            None => (LastSession::NoChecklist, None),
         }
     }
 
@@ -309,137 +239,74 @@ impl Parser {
             self.started(Start::parse(msg), source);
             return;
         }
-        let Some((level, msg)) = trace_message(line, MODULE) else {
-            if let Some((LEVEL_INFO, msg)) = trace_message(line, SUMMARY_MODULE) {
-                self.summary(msg);
-            }
+        let Some((level, msg)) = trace_message(line) else {
             return;
         };
-        if let Some((version, rest)) = verdict_version(msg) {
+        if let Some((version, verdict)) = Verdict::parse(msg) {
             if version != FORMAT_VERSION {
                 self.close(LastSession::UnknownFormat { version }, source);
-            } else if let Some(v) = parse_verdict(rest).filter(|v| level == v.level()) {
-                let session = self.checked(v, timestamp(line));
+            } else if let Some(v) = verdict.filter(|v| level == verdict_level(v)) {
+                let session = self.checked(v);
                 self.close(session, source);
             }
             return;
         }
-        self.row(msg.get("protect: ".len()..).unwrap_or_default());
+        if let Some(row) = Row::parse(msg) {
+            self.row(row);
+        }
     }
 
-    /// A new start makes the checklist before it history.
+    /// Notes a start. A new one drops the checklist read before it.
     fn started(&mut self, how: Option<Start>, source: usize) {
         if matches!(how, None | Some(Start::Unfinished)) {
-            self.closed = None;
-            self.activity = Default::default();
-            self.active_rows = false;
-            self.counted = false;
+            *self = Self::default();
         }
         self.start = how.map(|s| (s.into(), source));
     }
 
-    fn row(&mut self, body: &str) {
-        let Some((id, rest)) = body.split_once(' ') else {
-            return;
-        };
-        if !is_id(id) {
-            return;
-        }
-        if rest == "off" {
-            self.forget(id);
-            self.off_ids.push(id.to_owned());
-        } else if let Some((_mode, reason)) = rest.split_once(" NOT ACTIVE: ") {
-            self.forget(id);
-            self.not_active.push(NotActive {
-                id: id.to_owned(),
-                reason: reason.to_owned(),
-            });
-        } else if rest.ends_with(" active") {
-            self.forget(id);
-            self.active_rows = true;
-        }
-    }
-
-    fn summary(&mut self, msg: &str) {
-        let Some((id, rest)) = msg
-            .strip_prefix("protect: ")
-            .and_then(|b| b.split_once(' '))
-        else {
-            return;
-        };
-        let Some(slot) = BetaId::ALL
-            .iter()
-            .position(|b| b.as_str() == id)
-            .and_then(|i| self.activity.get_mut(i))
-        else {
-            return;
-        };
-        let Some((secs, rest)) = rest.strip_prefix("last ").and_then(|r| r.split_once("s: "))
-        else {
-            return;
-        };
-        let counts = rest.split_once(" (").map_or(rest, |(c, _)| c);
-        let mut parts = counts.split(", ");
-        let lead = parts.next().and_then(|p| p.strip_prefix("checked "));
-        let passed = parts.next().and_then(|p| p.strip_prefix("passed "));
-        if number(secs).is_none()
-            || lead.and_then(count).is_none()
-            || passed.and_then(count).is_none()
-        {
-            return;
-        }
-        let sums = slot.get_or_insert_default();
-        for part in parts {
-            for (verb, sum) in [
-                ("blocked ", &mut sums.blocked),
-                ("would block ", &mut sums.would),
-                ("recorded ", &mut sums.recorded),
-            ] {
-                if let Some(n) = part.strip_prefix(verb).and_then(count) {
-                    *sum = sum.saturating_add(n);
-                }
+    fn row(&mut self, row: Row<'_>) {
+        let id = row.id;
+        match row.state {
+            RowState::NotActive { reason, .. } => {
+                self.forget(id);
+                self.not_active.push(NotActive {
+                    id: id.to_owned(),
+                    reason: reason.to_owned(),
+                });
             }
+            RowState::Off | RowState::Active { .. } => self.forget(id),
+            RowState::NotLocal { .. } => {}
         }
     }
 
     fn forget(&mut self, id: &str) {
         self.not_active.retain(|r| r.id != id);
-        self.off_ids.retain(|o| o != id);
     }
 
-    fn checked(&mut self, v: Verdict, at: Option<String>) -> LastSession {
+    fn checked(&mut self, v: Verdict) -> LastSession {
         let rows = std::mem::take(&mut self.not_active);
         match v {
-            Verdict::AllActive { counted, off } => LastSession::Checked {
-                at,
+            Verdict::AllActive { counted, .. } => LastSession::Checked {
                 counted,
-                off,
                 not_active_count: 0,
                 not_active: Vec::new(),
-                online_refused: false,
                 rows_missing: false,
             },
             Verdict::NotActive {
                 not_active,
                 counted,
-                online_refused,
+                ..
             } => LastSession::Checked {
-                at,
                 counted,
-                off: u32::try_from(self.off_ids.len()).unwrap_or(u32::MAX),
                 not_active_count: not_active,
                 rows_missing: usize::try_from(not_active).unwrap_or(usize::MAX) > rows.len(),
                 not_active: rows,
-                online_refused,
             },
         }
     }
 
     fn close(&mut self, session: LastSession, source: usize) {
         self.not_active.clear();
-        self.off_ids.clear();
-        self.activity = Default::default();
-        self.counted = std::mem::take(&mut self.active_rows);
         self.closed = Some((session, source));
     }
 }
@@ -471,65 +338,15 @@ fn next_line<R: BufRead>(r: &mut R, buf: &mut Vec<u8>) -> io::Result<Option<bool
     }
 }
 
-fn verdict_version(msg: &str) -> Option<(u32, &str)> {
-    let rest = msg.strip_prefix(VERDICT_LEAD)?;
-    let (n, rest) = rest.split_once(": ")?;
-    Some((digits(n)?.parse().unwrap_or(u32::MAX), rest))
-}
-
-fn parse_verdict(rest: &str) -> Option<Verdict> {
-    if let Some(r) = rest.strip_prefix("all ") {
-        let (counted, r) = r.split_once(" protections active (")?;
-        let off = r.strip_suffix(" off by conf)")?;
-        return Some(Verdict::AllActive {
-            counted: number(counted)?,
-            off: number(off)?,
-        });
-    }
-    let (not_active, r) = rest.split_once(" of ")?;
-    let (counted, r) = r.split_once(" NOT ACTIVE; online play ")?;
-    let online_refused = match r {
-        "refused" => true,
-        "unaffected" => false,
-        _ => return None,
-    };
-    Some(Verdict::NotActive {
-        not_active: number(not_active)?,
-        counted: number(counted)?,
-        online_refused,
+fn has_timestamp(line: &str) -> bool {
+    line.get(..19).is_some_and(|head| {
+        head.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b' ',
+            13 | 16 => b == b':',
+            _ => b.is_ascii_digit(),
+        })
     })
-}
-
-fn digits(s: &str) -> Option<&str> {
-    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then_some(s)
-}
-
-fn number(s: &str) -> Option<u32> {
-    digits(s)?.parse().ok()
-}
-
-fn count(s: &str) -> Option<u64> {
-    Some(digits(s)?.parse().unwrap_or(u64::MAX))
-}
-
-fn is_id(s: &str) -> bool {
-    s.split_once('-').is_some_and(|(a, n)| {
-        !a.is_empty()
-            && a.bytes().all(|b| b.is_ascii_uppercase())
-            && !n.is_empty()
-            && n.bytes().all(|b| b.is_ascii_digit())
-    })
-}
-
-fn timestamp(line: &str) -> Option<String> {
-    let head = line.get(..19)?;
-    let ok = head.bytes().enumerate().all(|(i, b)| match i {
-        4 | 7 => b == b'-',
-        10 => b == b' ',
-        13 | 16 => b == b':',
-        _ => b.is_ascii_digit(),
-    });
-    ok.then(|| head.to_owned())
 }
 
 pub(crate) fn mtime_secs(path: &Path) -> Option<u64> {
@@ -552,7 +369,7 @@ mod tests {
     use crate::install::install_hijack;
     use crate::test_support::{data_path, payload, stub_game_dir, tmpdir};
     use logging::{LINE_MAX as LOG_LINE_MAX, Level, LineBuf, Timestamp};
-    use std::io::Write;
+    use std::io::Read;
 
     const NOW: u64 = 1_800_000_000;
 
@@ -574,6 +391,18 @@ mod tests {
         let mut out = LineBuf::<LOG_LINE_MAX>::with_reserve(2);
         logging::render_line(&mut out, ts(at), level, tid, module, format_args!("{msg}"));
         out.as_str().to_owned()
+    }
+
+    #[test]
+    fn the_columns_are_as_wide_as_the_log_writes_them() {
+        assert_eq!(
+            (TAG_WIDTH, TID_WIDTH, MODULE_WIDTH),
+            (
+                logging::TAG_WIDTH,
+                logging::TID_WIDTH,
+                logging::MODULE_WIDTH
+            )
+        );
     }
 
     fn log() -> String {
@@ -618,8 +447,20 @@ mod tests {
         .concat()
     }
 
+    fn one_not_active(id: &str, reason: &str) -> LastSession {
+        LastSession::Checked {
+            counted: 20,
+            not_active_count: 1,
+            not_active: vec![NotActive {
+                id: id.into(),
+                reason: reason.into(),
+            }],
+            rows_missing: false,
+        }
+    }
+
     fn p(s: &str) -> LastSession {
-        parse(s.as_bytes())
+        parse(s.as_bytes()).0
     }
 
     fn ln(level: Level, msg: &str) -> String {
@@ -632,172 +473,17 @@ mod tests {
         ln(Level::Warn, msg)
     }
 
-    fn sum(msg: &str) -> String {
-        render(
-            "2026-11-23 15:00:05.000",
-            Level::Info,
-            88,
-            SUMMARY_MODULE,
-            msg,
-        )
-    }
-
     #[test]
     fn lines_rendered_by_the_logger_parse() {
         let log = [
             warn("protect: STEAM-020 enforce NOT ACTIVE: hook hkX not installed"),
             warn("protect: checklist v1: 1 of 20 NOT ACTIVE; online play refused"),
-            sum("protect: NET-042 last 5s: checked 4, passed 1, would block 3"),
         ]
         .concat();
-        assert!(log.ends_with("would block 3\r\n"), "{log:?}");
+        assert!(log.ends_with("online play refused\r\n"), "{log:?}");
         assert_eq!(
             p(&log),
-            LastSession::Checked {
-                at: Some("2026-11-23 15:00:00".into()),
-                counted: 20,
-                off: 0,
-                not_active_count: 1,
-                not_active: vec![NotActive {
-                    id: "STEAM-020".into(),
-                    reason: "hook hkX not installed".into()
-                }],
-                online_refused: true,
-                rows_missing: false,
-            }
-        );
-        assert_eq!(
-            parse_activity(log.as_bytes()),
-            vec![beta(BetaId::Net042, 0, 3)]
-        );
-    }
-    const VERDICT: &str = "protect: checklist v1: all 22 protections active (0 off by conf)";
-    fn act(log: &str) -> Vec<BetaActivity> {
-        parse_activity(log.as_bytes())
-    }
-    fn beta(id: BetaId, blocked: u64, would: u64) -> BetaActivity {
-        BetaActivity {
-            id,
-            blocked,
-            would,
-            recorded: 0,
-        }
-    }
-
-    #[test]
-    fn activity_reads_the_count_of_a_record_only_beta() {
-        let log = [
-            info(VERDICT),
-            sum("protect: STEAM-037 last 5s: checked 9, passed 2, recorded 7 (block-too-small x7)"),
-            sum("protect: STEAM-037 last 60s: checked 2, passed 0, recorded 2"),
-        ]
-        .concat();
-        assert_eq!(
-            act(&log),
-            vec![BetaActivity {
-                recorded: 9,
-                ..beta(BetaId::Steam037, 0, 0)
-            }]
-        );
-    }
-
-    #[test]
-    fn activity_sums_each_betas_summary_lines_after_the_verdict() {
-        let log = [
-            info(VERDICT),
-            sum("protect: STEAM-034 last 5s: checked 4, passed 1, blocked 3 (lui-notify-rate x3)"),
-            sum("protect: NET-042 last 5s: checked 9, passed 8, would block 1 (blocked x7)"),
-            sum("protect: STEAM-034 last 2s: checked 3, passed 0, blocked 1, blocked 2 (blocked 9 x1) (counting since logging was turned on)"),
-            sum("protect: NET-042 last 5s: checked 2, passed 1, would block 1"),
-            sum("protect: STEAM-027 last 5s: checked 1, passed 1"),
-            sum("protect: NET-034 last 5s: checked 5, passed 0, blocked 5"),
-        ]
-        .concat();
-        assert_eq!(
-            act(&log),
-            vec![
-                beta(BetaId::Net042, 0, 2),
-                beta(BetaId::Steam027, 0, 0),
-                beta(BetaId::Steam034, 6, 0),
-            ]
-        );
-    }
-
-    #[test]
-    fn activity_ignores_a_summary_forged_mid_line() {
-        let forged = "protect: NET-042 last 5s: checked 9, passed 0, would block 9";
-        let lines = [
-            format!("2026-11-23 15:00:00.000 INFO  t77    net::lobby   peer name {forged}\r\n"),
-            format!("2026-11-23 15:00:00.000 INFO  t77    {SUMMARY_MODULE}  note: {forged}\r\n"),
-            format!("2026-11-23 15:00:00.000 INFO  t77    {SUMMARY_MODULE}   {forged}\r\n"),
-            format!("2026-11-23 15:00:00.000 INFO  t77    {SUMMARY_MODULE}x {forged}\r\n"),
-            format!("x {}", sum(forged)),
-            format!("{forged}\r\n"),
-            sum(&format!(
-                "protect: NET-042 observe: would block class=x {forged}"
-            )),
-        ];
-        for l in &lines {
-            assert_eq!(act(&format!("{}{l}", info(VERDICT))), vec![], "{l:?}");
-        }
-    }
-
-    #[test]
-    fn activity_ignores_the_wrong_module_or_level() {
-        let msg = "protect: NET-042 last 5s: checked 3, passed 0, would block 3";
-        let lines = [
-            format!("2026-11-23 15:00:05.000 WARN  t88    {SUMMARY_MODULE}  {msg}\r\n"),
-            format!("2026-11-23 15:00:05.000 DEBUG t88    {SUMMARY_MODULE}  {msg}\r\n"),
-            info(msg),
-            format!("2026-11-23 15:00:05.000 INFO  t88    net::lobby   {msg}\r\n"),
-        ];
-        for l in &lines {
-            assert_eq!(act(&format!("{}{l}", info(VERDICT))), vec![], "{l:?}");
-        }
-    }
-
-    #[test]
-    fn activity_counts_only_the_latest_session() {
-        let log = [
-            info(VERDICT),
-            sum("protect: NET-042 last 5s: checked 9, passed 0, would block 9"),
-            warn("protect: checklist v1: 1 of 20 NOT ACTIVE; online play unaffected"),
-            sum("protect: NET-042 last 5s: checked 2, passed 1, would block 1"),
-        ]
-        .concat();
-        assert_eq!(act(&log), vec![beta(BetaId::Net042, 0, 1)]);
-        assert_eq!(
-            act(&sum(
-                "protect: NET-042 last 5s: checked 2, passed 1, would block 1"
-            )),
-            vec![]
-        );
-    }
-
-    #[test]
-    fn activity_sums_saturate() {
-        let big = sum(&format!(
-            "protect: STEAM-034 last 5s: checked 1, passed 0, blocked {}, would block 99999999999999999999999",
-            u64::MAX
-        ));
-        let log = format!("{}{big}{big}", info(VERDICT));
-        assert_eq!(act(&log), vec![beta(BetaId::Steam034, u64::MAX, u64::MAX)]);
-    }
-
-    #[test]
-    fn read_sums_activity_across_rotation_and_no_log_has_none() {
-        let g = stub_game_dir("ls-act");
-        assert!(read_at(&g, NOW).unwrap().beta_activity.is_empty());
-        let line = sum("protect: NET-042 last 5s: checked 2, passed 1, would block 1");
-        fs::write(
-            data_path(&g, TRACE_LOG_ROTATED),
-            format!("{}{line}", info(VERDICT)),
-        )
-        .unwrap();
-        fs::write(data_path(&g, TRACE_LOG), &line).unwrap();
-        assert_eq!(
-            read_at(&g, NOW).unwrap().beta_activity,
-            vec![beta(BetaId::Net042, 0, 2)]
+            one_not_active("STEAM-020", "hook hkX not installed")
         );
     }
 
@@ -805,26 +491,15 @@ mod tests {
     fn parses_the_last_block_only() {
         assert_eq!(
             p(&log()),
-            LastSession::Checked {
-                at: Some("2026-11-23 14:02:11".into()),
-                counted: 20,
-                off: 1,
-                not_active_count: 1,
-                not_active: vec![NotActive {
-                    id: "STEAM-020".into(),
-                    reason: "hook hkX not installed".into()
-                }],
-                online_refused: false,
-                rows_missing: false,
-            }
+            one_not_active("STEAM-020", "hook hkX not installed")
         );
     }
 
     #[test]
-    fn all_active_reads_the_counts_from_the_line() {
+    fn all_active_reads_the_count_from_the_line() {
         assert!(matches!(
             p(&info("protect: checklist v1: all 22 protections active (2 off by conf)")),
-            LastSession::Checked { counted: 22, off: 2, ref not_active, at: Some(_), .. } if not_active.is_empty()
+            LastSession::Checked { counted: 22, ref not_active, .. } if not_active.is_empty()
         ));
     }
 
@@ -837,7 +512,7 @@ mod tests {
         );
         assert!(matches!(
             p(&log),
-            LastSession::Checked { counted: 22, off: 2, not_active_count: 0, ref not_active, .. }
+            LastSession::Checked { counted: 22, not_active_count: 0, ref not_active, .. }
                 if not_active.is_empty()
         ));
     }
@@ -853,46 +528,26 @@ mod tests {
         );
         assert_eq!(
             p(&log),
-            LastSession::Checked {
-                at: Some("2026-11-23 15:00:00".into()),
-                counted: 20,
-                off: 1,
-                not_active_count: 1,
-                not_active: vec![NotActive {
-                    id: "STEAM-020".into(),
-                    reason: "hook hkY not installed".into()
-                }],
-                online_refused: false,
-                rows_missing: false,
-            }
+            one_not_active("STEAM-020", "hook hkY not installed")
         );
     }
 
     #[test]
-    fn an_active_row_replaces_one_left_by_a_cut_short_block() {
+    fn an_active_or_off_row_replaces_one_left_by_a_cut_short_block() {
         let log = [
             warn("protect: STEAM-020 enforce NOT ACTIVE: hook hkX not installed"),
             info("protect: NET-034 off"),
             info("protect: STEAM-020 enforce active"),
             info("protect: NET-034 enforce active"),
+            warn("protect: STEAM-027 enforce NOT ACTIVE: hook hkZ not installed"),
+            info("protect: STEAM-027 off"),
             warn("protect: NET-042 enforce NOT ACTIVE: its worker is not active"),
             warn("protect: checklist v1: 1 of 20 NOT ACTIVE; online play unaffected"),
         ]
         .concat();
         assert_eq!(
             p(&log),
-            LastSession::Checked {
-                at: Some("2026-11-23 15:00:00".into()),
-                counted: 20,
-                off: 0,
-                not_active_count: 1,
-                not_active: vec![NotActive {
-                    id: "NET-042".into(),
-                    reason: "its worker is not active".into()
-                }],
-                online_refused: false,
-                rows_missing: false,
-            }
+            one_not_active("NET-042", "its worker is not active")
         );
     }
 
@@ -992,7 +647,6 @@ mod tests {
             )),
             LastSession::Checked {
                 rows_missing: true,
-                online_refused: true,
                 not_active_count: 2,
                 ..
             }
@@ -1006,7 +660,7 @@ mod tests {
         b.push(b'\n');
         b.extend_from_slice(log().as_bytes());
         assert!(matches!(
-            parse(&b[..]),
+            parse(&b).0,
             LastSession::Checked { counted: 20, .. }
         ));
     }
@@ -1024,19 +678,31 @@ mod tests {
     }
 
     #[test]
-    fn read_handles_a_16_mib_log_without_holding_it() {
-        let g = stub_game_dir("ls-big");
-        let mut big = fs::File::create(data_path(&g, TRACE_LOG)).unwrap();
-        for _ in 0..(16 * 1024 * 1024 / 64) {
-            big.write_all(&[b'y'; 63]).unwrap();
-            big.write_all(b"\n").unwrap();
+    fn a_16_mib_line_is_skipped_without_holding_it() {
+        let line = io::repeat(b'y').take(16 * 1024 * 1024);
+        let mut r = BufReader::new(line.chain(&b"\nshort\n"[..]));
+        let mut buf = Vec::new();
+        assert_eq!(next_line(&mut r, &mut buf).unwrap(), Some(false));
+        assert!(buf.len() <= LINE_MAX);
+        assert_eq!(next_line(&mut r, &mut buf).unwrap(), Some(true));
+        assert_eq!(buf, b"short\n");
+    }
+
+    #[test]
+    fn a_log_is_parsed_as_it_is_read() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("broken"))
+            }
         }
-        big.write_all(log().as_bytes()).unwrap();
-        drop(big);
-        assert!(matches!(
-            read_at(&g, NOW).unwrap().session,
-            LastSession::Checked { .. }
-        ));
+        let log = log();
+        let mut p = Parser::default();
+        assert!(
+            p.feed(BufReader::new(log.as_bytes().chain(Broken)), 0)
+                .is_err()
+        );
+        assert!(matches!(p.finish().0, LastSession::Checked { .. }));
     }
 
     #[test]
@@ -1183,24 +849,28 @@ mod tests {
     }
 
     #[test]
-    fn a_start_with_the_debug_log_off_counted_nothing() {
-        let g = stub_game_dir("start-counted");
-        let at = "2026-11-23 14:00:00.000";
-        let line = |m: &str| render(at, Level::Info, 1, MODULE, m);
-        let file = data_path(&g, TRACE_LOG);
-        let off = format!("{}{}", started(Start::Unfinished), line(VERDICT));
-        fs::write(&file, &off).unwrap();
-        let r = read_at(&g, NOW).unwrap();
-        assert!(matches!(r.session, LastSession::Checked { .. }));
-        assert!(!r.activity_counted);
-        let row = line("protect: NET-034 enforce active");
-        fs::write(&file, format!("{off}{row}{}", line(VERDICT))).unwrap();
-        assert!(
-            read_at(&g, NOW).unwrap().activity_counted,
-            "turned on later"
-        );
-        fs::write(&file, format!("{off}{row}{}{off}", line(VERDICT))).unwrap();
-        assert!(!read_at(&g, NOW).unwrap().activity_counted);
+    fn a_checklist_cut_short_by_one_start_leaves_no_rows_for_the_next() {
+        let cut_short = [
+            started(Start::Unfinished),
+            info("protect: NET-034 off"),
+            warn("protect: STEAM-020 enforce NOT ACTIVE: hook hkX not installed"),
+            started(Start::Unfinished),
+        ]
+        .concat();
+        let own = warn("protect: NET-042 enforce NOT ACTIVE: its worker is not active");
+        let verdict = warn("protect: checklist v1: 1 of 20 NOT ACTIVE; online play unaffected");
+        for (rows, want) in [(own, vec!["NET-042"]), (String::new(), vec![])] {
+            let LastSession::Checked {
+                not_active,
+                rows_missing,
+                ..
+            } = p(&format!("{cut_short}{rows}{verdict}"))
+            else {
+                panic!("no checklist read");
+            };
+            let ids: Vec<_> = not_active.iter().map(|r| r.id.as_str()).collect();
+            assert_eq!((rows_missing, ids), (want.is_empty(), want));
+        }
     }
 
     #[test]
@@ -1231,28 +901,5 @@ mod tests {
             r.last_start.unwrap().outcome,
             StartOutcome::UnsupportedBuild
         );
-    }
-
-    #[test]
-    fn beta_activity_json_round_trips() {
-        let all: Vec<BetaActivity> = BetaId::ALL
-            .iter()
-            .zip(1u64..)
-            .map(|(&id, n)| BetaActivity {
-                recorded: n + 1,
-                ..beta(id, n << 40, n)
-            })
-            .collect();
-        let json = serde_json::to_string(&all).unwrap();
-        assert!(json.starts_with(
-            r#"[{"id":"NET-042","blocked":1099511627776,"would":1,"recorded":2},{"id":"STEAM-027","#
-        ));
-        let back: Vec<BetaActivity> = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, all);
-        for b in &all {
-            let one = serde_json::to_value(b).unwrap();
-            assert_eq!(one["id"], b.id.as_str());
-            assert_eq!(one.as_object().unwrap().len(), 4);
-        }
     }
 }

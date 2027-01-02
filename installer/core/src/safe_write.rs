@@ -5,19 +5,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LinkedFile;
-
-impl std::fmt::Display for LinkedFile {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the file is a link, which this tool does not write or read through")
-    }
-}
-
-impl std::error::Error for LinkedFile {}
-
 pub(crate) fn linked() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, LinkedFile)
+    crate::ErrorCode::LinkedFile.io(io::ErrorKind::InvalidInput)
 }
 
 pub fn refuse_link(p: &Path) -> io::Result<()> {
@@ -33,7 +22,7 @@ fn refuse_link_os(_p: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// `is_symlink` misses non-name-surrogate reparse points and hard links; check both on the handle.
+/// Must check the open handle for any reparse point or hard link; `is_symlink` misses some.
 #[cfg(windows)]
 fn refuse_link_os(p: &Path) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -82,7 +71,7 @@ const O_NOFOLLOW: i32 = 0o400_000;
 #[cfg(target_vendor = "apple")]
 const O_NOFOLLOW: i32 = 0x100;
 
-/// Checked on the handle the caller reads from, never by name first (a swapped-in link would win).
+/// Refuses a link on the handle the caller reads from; must never check by name first.
 #[cfg(unix)]
 pub fn open_no_follow(p: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -99,7 +88,6 @@ pub fn open_no_follow(p: &Path) -> io::Result<File> {
     }
 }
 
-/// Checked on the handle the caller reads from, never by name first (a swapped-in link would win).
 #[cfg(windows)]
 pub fn open_no_follow(p: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -125,19 +113,18 @@ fn create_temp(tmp: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(tmp)
 }
 
+/// Readable by one account: the folder's owner when the file can be given to it, else the writer.
 #[cfg(unix)]
 fn create_private_temp(tmp: &Path) -> io::Result<File> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, fchown};
     let f = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(tmp)?;
     let folder = fs::metadata(tmp.parent().unwrap_or(Path::new(".")))?;
-    if f.metadata()?.uid() != folder.uid()
-        && fchown(&f, Some(folder.uid()), Some(folder.gid())).is_err()
-    {
-        f.set_permissions(fs::Permissions::from_mode(0o644))?;
+    if f.metadata()?.uid() != folder.uid() {
+        let _ = fchown(&f, Some(folder.uid()), Some(folder.gid()));
     }
     Ok(f)
 }
@@ -147,8 +134,7 @@ fn create_private_temp(tmp: &Path) -> io::Result<File> {
     create_temp(tmp)
 }
 
-/// Temp file then rename: no torn file for a reader, no truncated DLL under a game that has it
-/// mapped, and a link planted after the check is replaced itself, never its target.
+/// Replaces `dest` in one step, by a temp file and a rename. Never writes through a link.
 pub fn replace(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_from(create_temp, dest, bytes)
 }
@@ -196,7 +182,7 @@ pub fn refuse_in_use(p: &Path) -> io::Result<()> {
     }
 }
 
-/// Only the link check here: a mapped file can be replaced, and the running game keeps the old one.
+/// Fails only for a link. A file in use is fine.
 #[cfg(not(windows))]
 pub fn refuse_in_use(p: &Path) -> io::Result<()> {
     refuse_link(p)
@@ -207,26 +193,28 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     rename_patiently(from, to)
 }
 
-/// Waits out a program holding either file. One still held is reported as in use: Windows says
-/// ACCESS_DENIED for it, which would offer an elevation that cannot help.
+/// Retries while a program holds either file. One still held is reported as in use, not as access
+/// denied.
 fn rename_patiently(from: &Path, to: &Path) -> io::Result<()> {
     crate::guard::patiently(|| fs::rename(from, to)).map_err(|e| {
         let held = if to.exists() { to } else { from };
-        if cfg!(windows) && e.raw_os_error() == Some(5) && writable(held) {
+        if cfg!(windows) && e.raw_os_error() == Some(5) && held_by_another(held) {
             return io::Error::from_raw_os_error(32);
         }
         e
     })
 }
 
-fn writable(p: &Path) -> bool {
-    OpenOptions::new().write(true).open(p).is_ok()
+fn held_by_another(p: &Path) -> bool {
+    match OpenOptions::new().write(true).open(p) {
+        Ok(_) => true,
+        Err(e) => crate::guard::is_file_in_use(&e),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use crate::error::ErrorCode;
     use crate::test_support::tmpdir;
 
@@ -339,6 +327,69 @@ mod tests {
         assert!(r.is_err(), "read returned {:?}", r.unwrap());
         fs::write(d.join("plain"), b"ok").unwrap();
         assert_eq!(read(&d.join("plain")).unwrap(), b"ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_in_another_account_s_folder_stays_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dest = std::env::temp_dir().join(format!("bo3p-private-{}", std::process::id()));
+        replace_private(&dest, b"secret").unwrap();
+        let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+        fs::remove_file(&dest).unwrap();
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hard_link_is_refused_and_the_other_name_untouched() {
+        let d = tmpdir("sw-hard-link");
+        let (victim, dest) = (d.join("victim"), d.join("blackops3patch.dll"));
+        let new = d.join("new");
+        fs::write(&victim, b"precious").unwrap();
+        fs::write(&new, b"payload").unwrap();
+        refuse_in_use(&victim).unwrap();
+        fs::hard_link(&victim, &dest).unwrap();
+        for refused in [
+            replace(&dest, b"payload"),
+            replace_private(&dest, b"payload"),
+            rename(&new, &dest),
+            read(&dest).map(drop),
+            read_capped(&dest, 4).map(drop),
+            refuse_link(&dest),
+            refuse_in_use(&dest),
+        ] {
+            let e = refused.unwrap_err();
+            assert_eq!(ErrorCode::from_io(&e), ErrorCode::LinkedFile);
+        }
+        assert_eq!(fs::read(&victim).unwrap(), b"precious");
+        assert_eq!(fs::read(&dest).unwrap(), b"precious");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 3);
+        fs::remove_file(&victim).unwrap();
+        replace(&dest, b"payload").unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_a_reader_holds_is_reported_as_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const READ: u32 = 1;
+        const WRITE: u32 = 2;
+        for share in [0, READ, READ | WRITE] {
+            let d = tmpdir(&format!("sw-held-{share}"));
+            let dest = d.join("a.conf");
+            fs::write(&dest, b"old").unwrap();
+            let reader = OpenOptions::new()
+                .read(true)
+                .share_mode(share)
+                .open(&dest)
+                .unwrap();
+            let e = replace(&dest, b"new").unwrap_err();
+            drop(reader);
+            assert!(crate::guard::is_file_in_use(&e), "{share}: {e}");
+            assert_eq!(fs::read(&dest).unwrap(), b"old");
+            assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        }
     }
 
     #[cfg(unix)]

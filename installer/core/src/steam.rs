@@ -6,11 +6,10 @@ use std::path::{Path, PathBuf};
 
 use contracts::files::GAME_EXE;
 
+use crate::launch::STEAM_APP_ID;
 use crate::vdf;
 
-pub const GAME_FOLDER: &str = "Call of Duty Black Ops III";
-
-pub const APP_MANIFEST: &str = "appmanifest_311210.acf";
+const GAME_FOLDER: &str = "Call of Duty Black Ops III";
 
 pub const LINUX_ROOTS: [&str; 5] = [
     ".steam/steam",
@@ -19,6 +18,10 @@ pub const LINUX_ROOTS: [&str; 5] = [
     ".var/app/com.valvesoftware.Steam/.local/share/Steam",
     "snap/steam/common/.local/share/Steam",
 ];
+
+fn app_manifest() -> String {
+    format!("appmanifest_{STEAM_APP_ID}.acf")
+}
 
 fn unique_by_target(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
@@ -61,6 +64,7 @@ pub fn windows_roots(
     registry
         .into_iter()
         .chain(windows_fallback_roots(pf_x86, pf))
+        .map(|p| p.components().collect::<PathBuf>())
         .filter(|p| seen.insert(key(p)))
         .collect()
 }
@@ -83,20 +87,25 @@ fn steam_roots() -> Vec<PathBuf> {
     }
 }
 
-pub fn libraries_of(root: &Path) -> Vec<PathBuf> {
+fn libraries_of(root: &Path) -> Vec<PathBuf> {
     let mut out = vec![root.to_path_buf()];
     let file = root.join("steamapps").join("libraryfolders.vdf");
     if let Ok(text) = std::fs::read_to_string(file) {
-        out.extend(vdf::library_paths(&text).into_iter().map(PathBuf::from));
+        out.extend(
+            vdf::library_paths(&text)
+                .into_iter()
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute()),
+        );
     }
     out
 }
 
-pub fn steam_libraries() -> Vec<PathBuf> {
+fn steam_libraries() -> Vec<PathBuf> {
     steam_roots().iter().flat_map(|r| libraries_of(r)).collect()
 }
 
-pub fn find_games_in(libraries: &[PathBuf]) -> Vec<PathBuf> {
+fn find_games_in(libraries: &[PathBuf]) -> Vec<PathBuf> {
     let hits = libraries.iter().filter_map(|lib| {
         let game = lib.join("steamapps").join("common").join(GAME_FOLDER);
         game.join(GAME_EXE).is_file().then_some(game)
@@ -104,7 +113,7 @@ pub fn find_games_in(libraries: &[PathBuf]) -> Vec<PathBuf> {
     let mut games = unique_by_target(hits);
     games.sort_by_key(|game| {
         let steamapps = game.parent().and_then(Path::parent);
-        !steamapps.is_some_and(|s| s.join(APP_MANIFEST).is_file())
+        !steamapps.is_some_and(|s| s.join(app_manifest()).is_file())
     });
     games
 }
@@ -140,14 +149,6 @@ mod tests {
 
     fn tmp(tag: &str) -> TempDir {
         tmpdir(&format!("steam-{tag}"))
-    }
-
-    #[test]
-    fn the_app_manifest_is_named_for_the_app_id() {
-        assert_eq!(
-            APP_MANIFEST,
-            format!("appmanifest_{}.acf", crate::launch::STEAM_APP_ID)
-        );
     }
 
     fn make_game(lib: &Path) -> PathBuf {
@@ -231,6 +232,17 @@ mod tests {
     }
 
     #[test]
+    fn a_library_path_that_is_not_absolute_is_dropped() {
+        let root = tmp("relative");
+        fs::create_dir_all(root.join("steamapps")).unwrap();
+        for value in [r#""""#, r#"""#, r#""C""#, r#""a/b""#] {
+            let text = format!("\"path\" {value}");
+            fs::write(root.join("steamapps/libraryfolders.vdf"), &text).unwrap();
+            assert_eq!(libraries_of(&root), vec![root.to_path_buf()], "{text}");
+        }
+    }
+
+    #[test]
     fn every_library_with_the_game_is_a_candidate_in_order_without_repeats() {
         let (a, b) = (tmp("cand-a"), tmp("cand-b"));
         let (a_game, b_game) = (make_game(&a), make_game(&b));
@@ -242,7 +254,7 @@ mod tests {
     fn the_library_steam_knows_comes_first() {
         let (a, b) = (tmp("known-a"), tmp("known-b"));
         let (a_game, b_game) = (make_game(&a), make_game(&b));
-        fs::write(b.join("steamapps").join(APP_MANIFEST), b"").unwrap();
+        fs::write(b.join("steamapps/appmanifest_311210.acf"), b"").unwrap();
         assert_eq!(
             find_games_in(&[a.to_path_buf(), b.to_path_buf()]),
             vec![b_game, a_game]
@@ -345,5 +357,12 @@ mod tests {
                 PathBuf::from(r"C:\Program Files").join("Steam"),
             ]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_registry_root_is_spelled_with_backslashes() {
+        let roots = windows_roots(vec![PathBuf::from("c:/games/steam")], None, None);
+        assert_eq!(roots[0].as_os_str(), r"c:\games\steam");
     }
 }

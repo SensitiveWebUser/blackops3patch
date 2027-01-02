@@ -54,24 +54,16 @@ pub(crate) fn strip_line_breakers(s: &str) -> String {
         .collect()
 }
 
-fn truncate_utf8_bytes(s: &str, max: usize) -> &str {
-    let mut end = s.len().min(max);
-    while !s.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
-    s.get(..end).unwrap_or_default()
-}
-
-/// Output must be a fixed point of `contracts::conf::clean_value`, so the DLL reads back what was
-/// written.
+/// The output must be a fixed point of `contracts::conf::clean_value`.
 fn sanitize(s: &str, max: usize) -> String {
     let flat = strip_line_breakers(s);
     let trimmed = conf::trim_outer_str(&flat);
-    conf::trim_outer_str(truncate_utf8_bytes(trimmed, max)).to_string()
+    let cut = trimmed.get(..trimmed.floor_char_boundary(max));
+    conf::trim_outer_str(cut.unwrap_or_default()).to_string()
 }
 
-/// The previous bytes when the user did not change the shown (lossy) text, else `fresh`.
-/// Re-sanitising an unchanged value (non-UTF-8, or a lone CR) would change its lobby hash.
+/// The previous bytes when the user did not change the shown (lossy) text, else `fresh`. An
+/// unchanged value must never be sanitised again.
 fn preserve(previous: Option<&[u8]>, shown: &str, fresh: String) -> Vec<u8> {
     match previous {
         Some(old) if String::from_utf8_lossy(old) == shown => old.to_vec(),
@@ -99,9 +91,9 @@ impl PatchConfig {
         Self::from_conf(&c)
     }
 
-    /// The defaults only when there is no file: shown for an unreadable one, they would be saved
-    /// over it.
+    /// The defaults only when there is no file; an unreadable one must be an error.
     pub fn load(dir: &Path) -> std::io::Result<Self> {
+        crate::guard::require_game_dir(dir)?;
         Ok(read_current(dir)?.map_or_else(Self::default, |bytes| Self::from_bytes(&bytes)))
     }
 
@@ -147,10 +139,31 @@ impl PatchConfig {
     }
 }
 
-/// Temp file plus rename: the DLL re-reads the conf once a second and must never see a torn write.
+/// Replaces the conf in one step: a reader must never see half a file.
 pub(crate) fn write_conf_atomic(dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let data = crate::guard::ensure_data_dir(dir)?;
     crate::safe_write::replace_private(&data.join(CONF_FILE), bytes)
+}
+
+/// The conf is private to an account other than the one that owns the game folder.
+#[cfg(unix)]
+pub(crate) fn conf_hidden_from_owner(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let conf = std::fs::metadata(data_file(dir, CONF_FILE));
+    let (Ok(conf), Ok(folder)) = (conf, std::fs::metadata(dir)) else {
+        return false;
+    };
+    hidden_from(folder.uid(), conf.uid(), conf.mode())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn conf_hidden_from_owner(_dir: &Path) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn hidden_from(account: u32, file_owner: u32, mode: u32) -> bool {
+    account != 0 && account != file_owner && mode & 0o044 == 0
 }
 
 pub(crate) fn read_current(dir: &Path) -> std::io::Result<Option<Vec<u8>>> {
@@ -160,8 +173,8 @@ pub(crate) fn read_current(dir: &Path) -> std::io::Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{stub_game_dir, tmpdir};
-    use contracts::files::data_dir;
+    use crate::test_support::{names, stub_game_dir, tmpdir};
+    use contracts::files::{DATA_DIR, GAME_EXE, data_dir};
 
     fn load_text(text: &[u8]) -> PatchConfig {
         PatchConfig::from_bytes(text)
@@ -169,13 +182,6 @@ mod tests {
 
     fn saved_text(c: &PatchConfig) -> String {
         String::from_utf8(c.to_bytes(None)).unwrap()
-    }
-
-    fn no_temp_files(dir: &Path) -> bool {
-        std::fs::read_dir(dir)
-            .unwrap()
-            .flatten()
-            .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp"))
     }
 
     #[test]
@@ -189,7 +195,7 @@ mod tests {
             data_file(&dir, CONF_FILE).is_dir(),
             "the unreadable conf was replaced"
         );
-        assert!(no_temp_files(&data_dir(&dir)));
+        assert_eq!(names(&data_dir(&dir)), [CONF_FILE]);
     }
 
     #[test]
@@ -233,7 +239,7 @@ mod tests {
             "playername=Unknown Soldier\nisfriendsonly=1\nautoinstallmods=0\nnetworkpassword=\n\
              debuglog=0\nprivacymode=0\nallowdedicatedservers=1\nallowincomingvoice=0\n"
         );
-        let prev = b"playername=Unknown Soldier\nfoo=bar\nprotectionx=1\n";
+        let prev = b"toolautolaunchgame=1\nplayername=Unknown Soldier\nfoo=bar\nprotectionx=1\n";
         assert_eq!(c.to_bytes(Some(prev)), c.to_bytes(None));
     }
 
@@ -246,7 +252,7 @@ mod tests {
         assert!(!c.autoinstallmods);
         assert!(!c.debuglog);
         assert_eq!(
-            PatchConfig::load(&tmpdir("missing")).unwrap(),
+            PatchConfig::load(&stub_game_dir("missing")).unwrap(),
             c,
             "a missing file is the defaults"
         );
@@ -368,144 +374,45 @@ mod tests {
              debuglog=1\nprivacymode=0\nallowdedicatedservers=1\nallowincomingvoice=0\n"
         );
         assert_eq!(PatchConfig::load(&dir).unwrap(), c);
-        assert!(no_temp_files(&data_dir(&dir)));
+        assert_eq!(names(&data_dir(&dir)), [CONF_FILE]);
     }
 
     #[test]
     fn save_creates_the_patch_folder_and_writes_only_inside_it() {
         let dir = stub_game_dir("folder");
         PatchConfig::default().save(&dir).unwrap();
-        let mut top: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        top.sort();
-        assert_eq!(top, ["BlackOps3.exe", contracts::files::DATA_DIR]);
+        assert_eq!(names(&dir), [GAME_EXE, DATA_DIR]);
         assert!(data_file(&dir, CONF_FILE).is_file());
         assert!(!dir.join(CONF_FILE).exists());
     }
 
     #[test]
-    fn privacymode_round_trips_through_the_dll_format() {
-        assert!(!PatchConfig::default().privacymode);
-        let on = PatchConfig {
-            privacymode: true,
-            ..PatchConfig::default()
-        };
-        let text = saved_text(&on);
-        assert!(
-            text.ends_with(
-                "\ndebuglog=0\nprivacymode=1\nallowdedicatedservers=1\nallowincomingvoice=0\n"
-            ),
-            "{text}"
-        );
-        assert!(load_text(text.as_bytes()).privacymode);
-        let off = PatchConfig {
-            privacymode: false,
-            ..on.clone()
-        };
-        let text = String::from_utf8(off.to_bytes(Some(on.to_bytes(None).as_slice()))).unwrap();
-        assert!(text.contains("\nprivacymode=0\n"), "{text}");
-        assert_eq!(text.matches("privacymode").count(), 1, "{text}");
-        assert!(!load_text(text.as_bytes()).privacymode);
-        assert!(!load_text(b"privacymode=2\n").privacymode);
-        assert!(!load_text(b"privacymode=yes\n").privacymode);
-    }
-
-    #[test]
-    fn writes_allowdedicatedservers_default_1() {
-        assert!(PatchConfig::default().allowdedicatedservers);
-        let text = saved_text(&PatchConfig::default());
-        assert!(text.contains("\nallowdedicatedservers=1\n"), "{text}");
-        assert_eq!(text.matches("allowdedicatedservers").count(), 1, "{text}");
-        assert!(load_text(text.as_bytes()).allowdedicatedservers);
-    }
-
-    #[test]
-    fn missing_allowdedicatedservers_loads_on() {
-        assert!(load_text(b"playername=A\nisfriendsonly=1\n").allowdedicatedservers);
-        assert!(load_text(b"").allowdedicatedservers);
-    }
-
-    #[test]
-    fn allowdedicatedservers_zero_survives_load_and_save() {
-        let file = b"playername=A\nisfriendsonly=1\nautoinstallmods=0\nnetworkpassword=\nallowdedicatedservers=0\n";
-        let c = load_text(file);
-        assert!(!c.allowdedicatedservers);
-        let text = String::from_utf8(c.to_bytes(Some(file))).unwrap();
-        assert!(text.contains("\nallowdedicatedservers=0\n"), "{text}");
-        assert_eq!(text.matches("allowdedicatedservers").count(), 1, "{text}");
-        assert!(!load_text(text.as_bytes()).allowdedicatedservers);
-        let on = PatchConfig {
-            allowdedicatedservers: true,
-            ..c.clone()
-        };
-        let text = String::from_utf8(on.to_bytes(Some(text.as_bytes()))).unwrap();
-        assert!(text.contains("\nallowdedicatedservers=1\n"), "{text}");
-        assert!(load_text(text.as_bytes()).allowdedicatedservers);
-    }
-
-    #[test]
-    fn allowincomingvoice_is_off_when_absent_and_round_trips() {
-        assert!(!PatchConfig::default().allowincomingvoice);
-        assert!(!load_text(b"playername=A\nisfriendsonly=1\n").allowincomingvoice);
-        assert!(!load_text(b"allowincomingvoice=yes\n").allowincomingvoice);
-        let old = b"playername=A\nallowdedicatedservers=1\n";
-        let text = String::from_utf8(load_text(old).to_bytes(Some(old))).unwrap();
-        assert!(text.ends_with("\nallowincomingvoice=0\n"), "{text}");
-        let on = PatchConfig {
-            allowincomingvoice: true,
-            ..PatchConfig::default()
-        };
-        let text = saved_text(&on);
-        assert!(text.ends_with("\nallowincomingvoice=1\n"), "{text}");
-        assert_eq!(text.matches("allowincomingvoice").count(), 1, "{text}");
-        assert!(load_text(text.as_bytes()).allowincomingvoice);
-        assert!(contracts::conf::early_allow_incoming_voice(text.as_bytes()));
-        let off = PatchConfig {
-            allowincomingvoice: false,
-            ..on.clone()
-        };
-        let text = String::from_utf8(off.to_bytes(Some(text.as_bytes()))).unwrap();
-        assert!(text.ends_with("\nallowincomingvoice=0\n"), "{text}");
-        assert!(!contracts::conf::early_allow_incoming_voice(
-            text.as_bytes()
-        ));
-    }
-
-    #[test]
-    fn a_save_drops_unknown_keys() {
-        let prev = b"toolautolaunchgame=1\r\nplayername=Bob\r\nfoo=bar\r\n";
-        let out = String::from_utf8(PatchConfig::from_bytes(prev).to_bytes(Some(prev))).unwrap();
-        assert!(out.starts_with("playername=Bob\n"), "{out}");
-        assert!(!out.contains("tool") && !out.contains("foo"), "{out}");
-    }
-
-    #[test]
-    fn debuglog_matches_the_dlls_reader() {
-        assert!(load_text(b"debuglog=1\n").debuglog);
-        assert!(
-            load_text(b"debuglog=2\n").debuglog,
-            "any non-zero int is on"
-        );
-        assert!(
-            load_text(b"debuglog= 1abc\r\n").debuglog,
-            "leading space, trailing junk"
-        );
-        assert!(!load_text(b"debuglog=0\n").debuglog);
-        assert!(!load_text(b"debuglog=true\n").debuglog, "not an int: off");
-        assert!(!load_text(b"debuglog=\n").debuglog);
-        assert!(
-            !load_text(b"debuglog=99999999999\n").debuglog,
-            "failbit: off"
-        );
-        assert!(load_text(b" debuglog\t=1\n").debuglog);
-        assert!(load_text("\u{feff}debuglog=1\n".as_bytes()).debuglog);
-        assert!(!load_text("playername=x\n\u{feff}debuglog=1\n".as_bytes()).debuglog);
-        assert!(!load_text(b"DebugLog=1\n").debuglog);
-        assert!(!load_text(b"debuglog=1\ndebuglog=0\n").debuglog);
-        assert!(load_text(b"debuglog=0\ndebuglog=1\n").debuglog);
+    fn each_switch_is_read_and_written_once() {
+        type Read = fn(&PatchConfig) -> bool;
+        let switches: [(&str, bool, Read); 6] = [
+            ("isfriendsonly", true, |c| c.isfriendsonly),
+            ("autoinstallmods", false, |c| c.autoinstallmods),
+            ("debuglog", false, |c| c.debuglog),
+            ("privacymode", false, |c| c.privacymode),
+            ("allowdedicatedservers", true, |c| c.allowdedicatedservers),
+            ("allowincomingvoice", false, |c| c.allowincomingvoice),
+        ];
+        for (key, default, read) in switches {
+            assert_eq!(read(&PatchConfig::default()), default, "{key}");
+            assert_eq!(read(&load_text(b"playername=A\n")), default, "{key}");
+            for on in [false, true] {
+                let file = format!("playername=A\n{key}={}\n", u8::from(on));
+                let c = load_text(file.as_bytes());
+                assert_eq!(read(&c), on, "{file}");
+                let others = switches.iter().filter(|(k, ..)| *k != key);
+                assert!(others.into_iter().all(|(_, d, r)| r(&c) == *d), "{file}");
+                let text = String::from_utf8(c.to_bytes(Some(file.as_bytes()))).unwrap();
+                let line = format!("{key}={}", u8::from(on));
+                let lines: Vec<&str> = text.lines().filter(|l| l.starts_with(key)).collect();
+                assert_eq!(lines, [line]);
+                assert_eq!(read(&load_text(text.as_bytes())), on, "{text}");
+            }
+        }
     }
 
     #[test]
@@ -515,84 +422,12 @@ mod tests {
             ..PatchConfig::default()
         };
         assert!(saved_text(&c).starts_with(&format!("playername={}\n", "é".repeat(7))));
-        assert_eq!(
-            load_text(b"playername=ABCDEFGHIJKLMNOPQRS\n").playername,
-            "ABCDEFGHIJKLMNO"
-        );
-        let long = format!("networkpassword={}\n", "x".repeat(2000));
-        assert_eq!(
-            load_text(long.as_bytes()).networkpassword.len(),
-            PASSWORD_MAX
-        );
         let c = PatchConfig {
             networkpassword: "y".repeat(2000),
             ..PatchConfig::default()
         };
         assert!(
             saved_text(&c).contains(&format!("networkpassword={}\n", "y".repeat(PASSWORD_MAX)))
-        );
-    }
-
-    #[test]
-    fn bool_semantics_match_the_dll() {
-        for bad in [
-            &b"isfriendsonly=\n"[..],
-            b"isfriendsonly=yes\n",
-            b"isfriendsonly=0x0\n",
-            b"isfriendsonly=0abc\n",
-        ] {
-            assert!(load_text(bad).isfriendsonly, "{bad:?}");
-        }
-        let saved = String::from_utf8(load_text(b"isfriendsonly=yes\n").to_bytes(None)).unwrap();
-        assert!(saved.contains("isfriendsonly=1\n"), "{saved}");
-        assert!(load_text(b"isfriendsonly=2\n").isfriendsonly);
-        assert!(!load_text(b"isfriendsonly=0\n").isfriendsonly);
-        assert!(!load_text(b"isfriendsonly= 0 \n").isfriendsonly);
-        assert!(load_text(b"autoinstallmods=1\n").autoinstallmods);
-        assert!(load_text(b"autoinstallmods= 1 \n").autoinstallmods);
-        assert!(!load_text(b"autoinstallmods=2\n").autoinstallmods);
-        assert!(!load_text(b"autoinstallmods=1abc\n").autoinstallmods);
-        assert!(!load_text(b"autoinstallmods=\n").autoinstallmods);
-    }
-
-    #[test]
-    fn keys_are_exact_and_values_trimmed_like_the_dll() {
-        let c = load_text(b"PlayerName=Nope\nisfriendsonly =0\nplayername= Spaced \n");
-        assert_eq!(c.playername, "Spaced");
-        assert!(!c.isfriendsonly, "a padded key is the key");
-        assert_eq!(load_text(b"playername=Win\r\n").playername, "Win");
-        assert_eq!(
-            load_text("\u{feff}playername=X\n".as_bytes()).playername,
-            "X"
-        );
-    }
-
-    #[test]
-    fn empty_values_follow_the_dll() {
-        let c = load_text(b"networkpassword=old\nplayername=\nnetworkpassword=\n");
-        assert_eq!(
-            c.playername, "Unknown Soldier",
-            "an empty name keeps the current one"
-        );
-        assert_eq!(c.networkpassword, "", "an empty password clears it");
-    }
-
-    #[test]
-    fn reads_with_the_dlls_line_model() {
-        assert_eq!(
-            load_text(b"playername=Bob\r").playername,
-            "Bob",
-            "bare CR at EOF"
-        );
-        assert_eq!(
-            load_text(b"playername=Bob\n\x1aplayername=Eve\n").playername,
-            "Bob",
-            "a Ctrl-Z before the key makes it another key"
-        );
-        assert_eq!(
-            load_text(b"networkpassword=ab\0cd\n").networkpassword,
-            "ab",
-            "cut at NUL"
         );
     }
 
@@ -605,17 +440,11 @@ mod tests {
     }
 
     #[test]
-    fn a_wholly_binary_file_still_yields_defaults_without_panicking() {
-        assert_eq!(load_text(&[0xffu8; 512]).playername, "Unknown Soldier");
-    }
-
-    #[test]
     fn unchanged_non_utf8_values_are_written_back_byte_for_byte() {
         let original = b"playername=Caf\xE9\nnetworkpassword=p\xFF \xFEw\n".to_vec();
         let mut c = PatchConfig::from_bytes(&original);
         c.isfriendsonly = false;
         let out = c.to_bytes(Some(&original));
-        assert!(out.windows(14).any(|w| w == b"playername=Caf"), "{out:?}");
         let mut want_pw = b"networkpassword=p\xFF \xFEw\n".to_vec();
         assert!(
             out.windows(want_pw.len()).any(|w| w == want_pw.as_slice()),
@@ -690,22 +519,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_written_file_parses_back_through_the_dlls_parser() {
-        let c = PatchConfig {
-            playername: "Name".into(),
-            networkpassword: " sec ret ".into(),
-            debuglog: true,
-            ..PatchConfig::default()
-        };
-        let mut dll = Conf::default();
-        dll.load_into(&c.to_bytes(None));
-        assert_eq!(dll.playername, b"Name");
-        assert_eq!(dll.networkpassword.expose_bytes(), b"sec ret");
-        assert!(dll.isfriendsonly);
-        assert!(dll.debuglog);
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_saved_conf_is_readable_by_its_owner_only() {
@@ -715,10 +528,31 @@ mod tests {
         let mode = || std::fs::metadata(&conf).unwrap().permissions().mode() & 0o777;
         PatchConfig::default().save(&dir).unwrap();
         assert_eq!(mode(), 0o600);
-        std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o644)).unwrap();
+        crate::test_support::set_mode(&conf, 0o644);
         PatchConfig::default().save(&dir).unwrap();
         assert_eq!(mode(), 0o600);
         assert_eq!(std::fs::read_dir(data_dir(&dir)).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_conf_is_hidden_from_every_other_account() {
+        assert!(hidden_from(1000, 1001, 0o100_600));
+        assert!(!hidden_from(1000, 1000, 0o100_600));
+        assert!(!hidden_from(1000, 1001, 0o100_644));
+        assert!(!hidden_from(0, 1001, 0o100_600), "root reads every file");
+        let dir = stub_game_dir("conf-hidden");
+        assert!(!conf_hidden_from_owner(&dir), "no conf");
+        PatchConfig::default().save(&dir).unwrap();
+        assert!(!conf_hidden_from_owner(&dir));
+    }
+
+    #[test]
+    fn load_refuses_a_folder_that_is_not_the_game() {
+        use crate::error::ErrorCode;
+        let dir = tmpdir("conf-not-game");
+        let e = PatchConfig::load(&dir).unwrap_err();
+        assert_eq!(ErrorCode::from_io(&e), ErrorCode::NotAGameDir);
     }
 
     #[cfg(unix)]

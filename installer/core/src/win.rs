@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 
-use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
@@ -22,9 +22,9 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-/// For DLLs loaded by bare name while running; the exe's own imports are covered at link time.
-/// Must run before anything loads a DLL. A refusal leaves the usual search order.
+/// Must run before anything loads a DLL by name. A refusal leaves the usual search order.
 pub fn load_dlls_from_system_only() {
     // SAFETY: takes a flag only.
     unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
@@ -80,7 +80,7 @@ pub fn relaunch_elevated(params: &str) -> bool {
     let verb = wide("runas");
     let file: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     let params = wide(params);
-    // SAFETY: NUL-terminated strings outlive the call; null hwnd/dir allowed. 1 = SW_SHOWNORMAL.
+    // SAFETY: NUL-terminated strings outlive the call; null hwnd/dir allowed.
     let h = unsafe {
         ShellExecuteW(
             core::ptr::null_mut(),
@@ -88,26 +88,25 @@ pub fn relaunch_elevated(params: &str) -> bool {
             file.as_ptr(),
             params.as_ptr(),
             core::ptr::null(),
-            1,
+            SW_SHOWNORMAL,
         )
     };
     (h as isize) > 32
 }
 
-pub fn wait_for_exit(pid: u32, ms: u32) -> bool {
-    // SAFETY: plain call; a failure returns a null handle, checked below.
+pub fn wait_for_exit(pid: u32, ms: u32) {
+    // SAFETY: takes no pointers; a failure returns a null handle, checked below.
     let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     if h.is_null() {
-        return true;
+        return;
     }
     // SAFETY: `h` is a valid process handle opened above with SYNCHRONIZE access.
-    let rc = unsafe { WaitForSingleObject(h, ms) };
+    unsafe { WaitForSingleObject(h, ms) };
     // SAFETY: `h` was opened above and is closed exactly once.
     unsafe { CloseHandle(h) };
-    rc == WAIT_OBJECT_0
 }
 
-/// A token that cannot be read counts as elevated (the stricter rule).
+/// A token that cannot be read counts as elevated.
 pub fn running_elevated() -> bool {
     let mut token = core::ptr::null_mut();
     // SAFETY: pseudo-handle needs no closing; `token` is a valid out pointer.

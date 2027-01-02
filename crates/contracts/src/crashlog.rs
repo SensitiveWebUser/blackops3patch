@@ -2,7 +2,6 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 pub const ENTRY_LEAD: &str = "Crash log v";
-pub const ENTRY_LEAD_UNVERSIONED: &str = "Crash log ";
 pub const FORMAT_VERSION: u32 = 2;
 
 pub const EXCEPTION: &str = "Exception: ";

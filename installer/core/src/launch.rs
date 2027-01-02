@@ -4,20 +4,19 @@
 use std::path::Path;
 
 use contracts::files::GAME_EXE;
+pub use contracts::files::LINUX_LAUNCH_OPTION;
 
 use crate::ErrorCode;
 use crate::gamebuild::game_build;
 
 pub const STEAM_APP_ID: &str = "311210";
 
-pub const LINUX_LAUNCH_OPTION: &str = r#"WINEDLLOVERRIDES="dsound=n,b" %command%"#;
-
-/// Never the exe: a direct launch skips the WINEDLLOVERRIDES launch option.
+/// The game must be started through this URL, never by its exe.
 pub fn steam_run_url() -> String {
     format!("steam://run/{STEAM_APP_ID}")
 }
 
-/// Reads the exe now: Steam may have replaced it, or be replacing it, since the page last asked.
+/// Must read the exe on every call; never reuse an earlier answer.
 pub fn check_game_version(dir: &Path) -> Result<(), ErrorCode> {
     match game_build(&dir.join(GAME_EXE)) {
         None => Err(ErrorCode::GameVersionUnreadable),
@@ -26,7 +25,7 @@ pub fn check_game_version(dir: &Path) -> Result<(), ErrorCode> {
     }
 }
 
-/// A program started from an elevated copy would inherit administrator rights.
+/// Must be called before anything starts another program.
 pub fn refuse_elevated(elevated: bool) -> Result<(), ErrorCode> {
     if elevated {
         Err(ErrorCode::RunsElevated)
@@ -38,13 +37,14 @@ pub fn refuse_elevated(elevated: bool) -> Result<(), ErrorCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{pe64, stub_game_dir};
+    use crate::test_support::stub_game_dir;
     use contracts::game_build::FINGERPRINTS;
+    use pe::test_image::header_only;
     use std::fs;
 
     fn supported_exe() -> Vec<u8> {
         let f = FINGERPRINTS[0];
-        pe64(f.time_date_stamp, f.size_of_image[0], 0)
+        header_only(f.time_date_stamp, f.size_of_image[0], 0)
     }
 
     #[test]
@@ -53,7 +53,7 @@ mod tests {
         let exe = d.join(GAME_EXE);
         fs::write(&exe, supported_exe()).unwrap();
         assert_eq!(check_game_version(&d), Ok(()));
-        fs::write(&exe, pe64(0x1111_1111, 0x2222_2000, 0)).unwrap();
+        fs::write(&exe, header_only(0x1111_1111, 0x2222_2000, 0)).unwrap();
         assert_eq!(
             check_game_version(&d),
             Err(ErrorCode::GameVersionUnsupported)

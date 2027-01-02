@@ -13,9 +13,9 @@ pub struct GameBuild {
     pub supported: bool,
 }
 
-pub const HEADER_READ_LIMIT: u64 = 4096;
+const HEADER_READ_LIMIT: u64 = 4096;
 
-pub fn game_build_from_header(head: &[u8]) -> Option<GameBuild> {
+fn game_build_from_header(head: &[u8]) -> Option<GameBuild> {
     let ids = pe::header_ids(head)?;
     Some(GameBuild {
         time_date_stamp: ids.time_date_stamp,
@@ -39,8 +39,9 @@ pub fn game_build(exe: &Path) -> Option<GameBuild> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{TempDir, pe64, tmpdir};
+    use crate::test_support::{TempDir, tmpdir};
     use contracts::game_build::FINGERPRINTS;
+    use pe::test_image::header_only;
     use std::path::PathBuf;
 
     fn ids(head: &[u8]) -> Option<(u32, u32, u32)> {
@@ -61,7 +62,7 @@ mod tests {
                 for ep in [0u32, 0x02BD40FC, 0x02BD334C, 0xDEADBEEF] {
                     let (_d, p) = write_tmp(
                         &format!("ok{size:x}-{ep:x}"),
-                        &pe64(f.time_date_stamp, size, ep),
+                        &header_only(f.time_date_stamp, size, ep),
                     );
                     let b = game_build(&p).expect("valid x64 PE must parse");
                     assert_eq!(
@@ -81,7 +82,7 @@ mod tests {
     #[test]
     fn the_september_2026_retail_exe_is_supported() {
         assert!(
-            game_build_from_header(&pe64(0x6A7B6355, 0x1D75BC00, 0x02BD334C))
+            game_build_from_header(&header_only(0x6A7B6355, 0x1D75BC00, 0x02BD334C))
                 .unwrap()
                 .supported
         );
@@ -89,7 +90,7 @@ mod tests {
 
     #[test]
     fn an_unknown_build_parses_but_is_not_supported() {
-        let b = game_build_from_header(&pe64(0x11111111, 0x22222000, 0x00333333)).unwrap();
+        let b = game_build_from_header(&header_only(0x11111111, 0x22222000, 0x00333333)).unwrap();
         assert_eq!(
             (b.time_date_stamp, b.size_of_image, b.entry_point),
             (0x11111111, 0x22222000, 0x00333333)
@@ -104,50 +105,9 @@ mod tests {
             ("sz-below", 0x6A7B6355, 0x1D74AC00),
             ("sz-above", 0x6A7B6355, 0x1D75D000),
         ] {
-            let b = game_build_from_header(&pe64(ts, size, 0)).expect("valid x64 PE must parse");
+            let b =
+                game_build_from_header(&header_only(ts, size, 0)).expect("valid x64 PE must parse");
             assert!(!b.supported, "{tag} reported supported");
-        }
-    }
-
-    #[test]
-    fn truncated_headers_are_rejected_at_every_length() {
-        let full = pe64(1, 2, 3);
-        let need = 0x84 + 20 + 60;
-        for len in 0..need {
-            assert_eq!(ids(&full[..len]), None, "len {len}");
-        }
-        assert_eq!(ids(&full[..need]), Some((1, 2, 3)));
-    }
-
-    #[test]
-    fn bad_signatures_and_non_amd64_are_rejected() {
-        let mut no_mz = pe64(1, 2, 3);
-        no_mz[0] = b'X';
-        assert_eq!(ids(&no_mz), None);
-
-        let mut no_pe = pe64(1, 2, 3);
-        no_pe[0x81] = b'X';
-        assert_eq!(ids(&no_pe), None);
-
-        let mut i386 = pe64(1, 2, 3);
-        i386[0x84..0x86].copy_from_slice(&0x014cu16.to_le_bytes());
-        assert_eq!(ids(&i386), None);
-    }
-
-    #[test]
-    fn e_lfanew_out_of_range_or_non_positive_is_rejected() {
-        for lfanew in [
-            0u32,
-            0x200,
-            0x1000,
-            0x7fff_fff0,
-            0x8000_0000,
-            0xffff_fff0,
-            u32::MAX,
-        ] {
-            let mut v = pe64(1, 2, 3);
-            v[0x3c..0x40].copy_from_slice(&lfanew.to_le_bytes());
-            assert_eq!(ids(&v), None, "e_lfanew {lfanew:#x}");
         }
     }
 

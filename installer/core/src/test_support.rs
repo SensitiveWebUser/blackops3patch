@@ -1,82 +1,68 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use contracts::exports::PATCH_EXPORTS;
 use contracts::files::{GAME_EXE, PROXY_MARKER};
+pub use contracts::test_dir::TempDir;
 use pe::Layout;
 use pe::test_image::{Spec, build};
 
 use crate::payload::Payload;
 
-#[derive(Debug)]
-pub struct TempDir(PathBuf);
-
-impl Deref for TempDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for TempDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-        }
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn fresh(kind: &str, tag: &str) -> TempDir {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("bo3p-{kind}-{tag}-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    TempDir(dir)
-}
-
 pub fn tmpdir(tag: &str) -> TempDir {
-    fresh("test", tag)
+    TempDir::new(&format!("test-{tag}"))
 }
 
 pub fn stub_game_dir(tag: &str) -> TempDir {
-    let dir = fresh("game", tag);
+    let dir = TempDir::new(&format!("game-{tag}"));
     std::fs::write(dir.join(GAME_EXE), b"").unwrap();
     dir
-}
-
-pub fn pe64(ts: u32, size: u32, ep: u32) -> Vec<u8> {
-    let mut v = vec![0u8; 0x200];
-    v[0..2].copy_from_slice(b"MZ");
-    v[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
-    v[0x80..0x84].copy_from_slice(b"PE\0\0");
-    let coff = 0x84;
-    v[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes());
-    v[coff + 4..coff + 8].copy_from_slice(&ts.to_le_bytes());
-    let opt = coff + 20;
-    v[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
-    v[opt + 16..opt + 20].copy_from_slice(&ep.to_le_bytes());
-    v[opt + 56..opt + 60].copy_from_slice(&size.to_le_bytes());
-    v
 }
 
 pub fn data_path(game: &Path, name: &str) -> PathBuf {
     std::fs::create_dir_all(contracts::files::data_dir(game)).unwrap();
     contracts::files::data_file(game, name)
+}
+
+pub fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// False if no folder link can be made; anywhere but under Wine that panics.
+pub fn folder_link(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([link, target])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    assert!(made || std::env::var_os("WINEPREFIX").is_some());
+    if !made {
+        eprintln!("skipped: no folder links here");
+    }
+    made
+}
+
+/// Another program reading `path` without sharing it, which lets go after a moment.
+#[cfg(windows)]
+pub fn held_briefly(path: &Path) -> std::thread::JoinHandle<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    let reader = options.read(true).share_mode(0).open(path).unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(reader);
+    })
 }
 
 #[cfg(unix)]
