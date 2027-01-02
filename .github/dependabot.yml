@@ -23,7 +23,7 @@ updates:
       react:
         patterns: ["react", "react-dom", "@types/react*", "babel-plugin-react-compiler"]
       testing:
-        patterns: ["@testing-library/*", "happy-dom", "@happy-dom/*"]
+        patterns: ["@testing-library/*", "@happy-dom/*"]
       tooling:
         patterns: ["vite", "@vitejs/*", "@rolldown/*", "@babel/*", "typescript", "@types/bun", "oxfmt"]
 
@@ -52,7 +52,7 @@ updates:
         update-types: ["version-update:semver-major"]
     groups:
       installer:
-        patterns: ["tauri*", "wry", "tao", "specta*", "tauri-specta"]
+        patterns: ["tauri*", "specta*"]
 
   - package-ecosystem: rust-toolchain
     directory: /
