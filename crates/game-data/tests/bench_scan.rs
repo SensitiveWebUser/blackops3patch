@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
-)]
+#![allow(clippy::expect_used, clippy::indexing_slicing)]
 
 use game_data::arxan::{COLLECTIONS, find_all};
 use std::hint::black_box;

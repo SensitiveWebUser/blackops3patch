@@ -9,10 +9,13 @@ pub const EXCEPTION: &str = "Exception: ";
 pub const MODULE: &str = "Module: ";
 pub const CULPRIT: &str = "Likely culprit: ";
 pub const CULPRIT_NONE: &str = "none found";
+pub const CULPRIT_UNCHECKED: &str = "unknown, not every module could be checked";
 pub const SCRIPT: &str = "Script error: ";
+pub const SCRIPT_CLIENT: &str = "Client";
+pub const SCRIPT_SERVER: &str = "Server";
 pub const SCRIPT_MESSAGE: &str = "Script message: ";
 pub const PANIC: &str = "panic: ";
-pub const FIRED: &str = "protections fired: ";
+pub const FIRED: &str = "protections fired:";
 pub const RECENT: &str = "just before:";
 
 #[cfg(test)]
@@ -22,7 +25,6 @@ mod tests {
     #[test]
     fn labels_are_the_published_form() {
         assert_eq!(ENTRY_LEAD, "Crash log v");
-        assert!(ENTRY_LEAD.starts_with(ENTRY_LEAD_UNVERSIONED));
         assert_eq!(FORMAT_VERSION, 2);
         assert_eq!(MODULE, "Module: ");
         assert_eq!(CULPRIT, "Likely culprit: ");

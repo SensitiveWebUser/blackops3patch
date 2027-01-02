@@ -68,6 +68,10 @@ pub const NETWORKING_READ_P2P_PACKET: usize = 2;
 pub const NETWORKING_ACCEPT_P2P_SESSION: usize = 3;
 pub const NETWORKING_GET_P2P_SESSION_STATE: usize = 6;
 
+pub type IsP2pPacketAvailableFn = unsafe extern "system" fn(usize, *mut u32, i32) -> u8;
+pub type ReadP2pPacketFn =
+    unsafe extern "system" fn(usize, *mut u8, u32, *mut u32, *mut u64, i32) -> u8;
+
 pub mod p2p_session_state {
     pub const SIZE: usize = 0x14;
     pub const CONNECTION_ACTIVE: usize = 0;

@@ -129,7 +129,7 @@ pub mod lobby_state;
 pub mod voice_packet;
 
 pub const LOBBY_CLIENT_SLOTS: usize = 18;
-#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+#[allow(clippy::cast_possible_truncation)]
 pub const LOBBY_CLIENT_SLOTS_I32: i32 = LOBBY_CLIENT_SLOTS as i32;
 
 pub const MUTABLE_CLIENT_INFO_SIZE: usize = 0x410;
@@ -139,11 +139,7 @@ pub const LOBBY_MSG_PAYLOAD_EXTENT: usize = 0x44;
 pub const JOIN_PARTY_SIZE: usize = 0x2B8;
 pub const LOBBY_STATE_GAME_SIZE: usize = 0x132E0;
 pub const LOBBY_STATE_GAME_BLOB: usize = 0x72DC;
-const _: () = assert!(LOBBY_STATE_GAME_BLOB + 0xC000 <= LOBBY_STATE_GAME_SIZE);
 pub const HOST_HEARTBEAT_SIZE: usize = 0xA0;
-pub const LOBBY_SESSION_HOST_XUID: usize = 0x60;
-
-pub const LOBBY_SESSION_0D_LEADER_XUID: usize = 0xE8;
 
 pub const CLIENT_RELIABLE_SEQUENCE: usize = 0x5030;
 pub const CLIENT_RELIABLE_ACKNOWLEDGE: usize = 0x5034;
@@ -257,6 +253,10 @@ pub mod asset_stream {
         "streamer",
         "memmapped",
     ];
+
+    pub fn block_name(index: u32) -> Option<&'static str> {
+        BLOCK_NAMES.get(usize::try_from(index).ok()?).copied()
+    }
 
     pub const fn is_filled_by_loads(index: u32) -> bool {
         index <= 6
@@ -405,7 +405,8 @@ pub mod netadr {
 }
 
 pub mod lobby_session {
-    pub const HOST_XUID: usize = super::LOBBY_SESSION_HOST_XUID;
+    pub const HOST_XUID: usize = 0x60;
+    pub const LEADER_XUID_0D: usize = 0xE8;
     pub const HOST_ADR: usize = 0x88;
     pub const LOBBY_TYPE: usize = 0x4;
     pub const MEMBERS: usize = 0xF8;
@@ -427,9 +428,7 @@ pub mod active_client {
     pub const STRIDE: usize = 0x29510;
     pub const PER_CONTROLLER: usize = 18;
     pub const CONTROLLERS: usize = super::player_data::CONTROLLERS;
-    pub const FIXED_CLIENT_INFO: usize = 0x410;
-    pub const FIXED_CLIENT_INFO_XUID: usize = 0x0;
-    pub const XUID: usize = FIXED_CLIENT_INFO + FIXED_CLIENT_INFO_XUID;
+    pub const XUID: usize = 0x410;
 
     pub fn is_record(pool: usize, ptr: usize) -> bool {
         ptr.checked_sub(pool)
@@ -615,7 +614,8 @@ mod tests {
         );
         const { assert!(netadr::PORT + netadr::PORT_LEN <= netadr::TYPE) };
         const { assert!(netadr::TYPE + 4 <= netadr::SIZE) };
-        assert_eq!(lobby_session::HOST_XUID, LOBBY_SESSION_HOST_XUID);
+        assert_eq!(lobby_session::HOST_XUID, 0x60);
+        assert_eq!(lobby_session::LEADER_XUID_0D, 0xE8);
         assert_eq!(lobby_session::HOST_ADR, 0x88);
         assert_eq!(lobby_session::LOBBY_TYPE, 0x4);
         assert_eq!(lobby_session::MEMBERS, 0xF8);

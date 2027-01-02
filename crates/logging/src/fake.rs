@@ -21,6 +21,7 @@ pub struct MemorySink {
     pub previous: Vec<u8>,
     pub rotations: u32,
     pub opens: u32,
+    pub refused: u32,
     pub closes: u32,
     pub open: bool,
     pub fail_open: bool,
@@ -31,6 +32,7 @@ pub struct MemorySink {
 impl Sink for MemorySink {
     fn ensure_open(&mut self) -> std::io::Result<u64> {
         if self.fail_open {
+            self.refused = self.refused.saturating_add(1);
             return Err(std::io::Error::other("MemorySink: open refused"));
         }
         if !self.open {

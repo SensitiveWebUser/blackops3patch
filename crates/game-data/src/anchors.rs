@@ -72,6 +72,29 @@ pub const NET_WORKER: Anchor = ("network worker", Rva(0x211DF20));
 pub const BUNDLE_FLUSH: Anchor = ("bundle flush", Rva(0x211E580));
 pub const RECORD_RECEIVER: Anchor = ("fragment record receiver", Rva(0x211C920));
 pub const SV_CONNECTIONLESS: Anchor = ("server connectionless dispatcher", Rva(0x21F72D0));
+pub const SV_ASSEMBLED_MESSAGE: Anchor = ("server assembled-message handler", Rva(0x21F7C20));
+pub const SV_MESSAGE_PUMP: Anchor = ("server message pump", Rva(0x20F0BB0));
+pub const SV_DATAGRAM: Anchor = ("server datagram handler", Rva(0x211B2A0));
+pub const SV_SNAPSHOT_SENDER: Anchor = ("server snapshot sender", Rva(0x21FE830));
+pub const CL_INPUT_SENDER: Anchor = ("client input sender", Rva(0x1340800));
+pub const LOBBY_PUMPS: [Anchor; 4] = [
+    ("lobby message pump", Rva(0x1EEB340)),
+    ("lobby message pump", Rva(0x1EEB4F0)),
+    ("lobby message pump", Rva(0x1EEB6A0)),
+    ("lobby message pump", Rva(0x1EEBAD0)),
+];
+pub const LOBBY_SENDERS: [Anchor; 5] = [
+    ("lobby message sender", Rva(0x1EEBDB0)),
+    LOBBY_MSG_TRANSPORT_SEND_TO_ADR,
+    ("lobby message sender", Rva(0x1EEC1B0)),
+    ("lobby message sender", Rva(0x1EEC340)),
+    ("lobby message sender", Rva(0x1EEC520)),
+];
+pub const LOBBY_DISPATCH: Anchor = ("lobby message dispatcher", Rva(0x1EEB860));
+pub const LOBBY_OOB_MESSAGE: Anchor = ("out-of-band lobby message handler", Rva(0x1EEBA10));
+pub const MSG_INIT: Anchor = ("message initialiser", Rva(0x20FC4C0));
+pub const MSG_SHORT_READER: Anchor = ("message 16-bit reader", Rva(0x20FE470));
+pub const MSG_SHORT_WRITER: Anchor = ("message 16-bit writer", Rva(0x2119C10));
 pub const LOBBY_MSG_TRANSPORT_SEND_TO_ADR: Anchor =
     ("lobby message send to an address", Rva(0x1EEC080));
 pub const DW_INSTANT_HANDLE_LOBBY_MESSAGE: Anchor =
@@ -105,10 +128,14 @@ pub const LOBBY_IM_DELIVERY: Anchor = ("lobby instant-message delivery", Rva(0x2
 pub const LOBBY_LAST_SLOT_CALLER: Anchor = ("lobby listener's last-slot caller", Rva(0x289A1D0));
 
 pub const STEAM_SLOT_CALLERS: [(&str, Rva, Rva); 9] = [
-    ("GetPersonaName", Rva(0x1EA42A0), addr::STEAM_FRIENDS_IFACE),
+    (
+        "GetPersonaName",
+        addr::LIVE_BASE_USER_GET_NAME,
+        addr::STEAM_FRIENDS_IFACE,
+    ),
     (
         "GetFriendPersonaName",
-        Rva(0x1EA3A30),
+        FRIEND_NAME_GETTER.1,
         addr::STEAM_FRIENDS_IFACE,
     ),
     ("BIsDlcInstalled", Rva(0x1EA3DE0), addr::STEAM_APPS_IFACE),
@@ -124,8 +151,16 @@ pub const STEAM_SLOT_CALLERS: [(&str, Rva, Rva); 9] = [
         Rva(0x1EA6D80),
         addr::STEAM_MATCHMAKING_IFACE,
     ),
-    ("CreateLobby", Rva(0x1EA5950), addr::STEAM_MATCHMAKING_IFACE),
-    ("GetFriendCount", Rva(0x1E881B0), addr::STEAM_FRIENDS_IFACE),
+    (
+        "CreateLobby",
+        addr::LOBBY_CREATE_AGAIN,
+        addr::STEAM_MATCHMAKING_IFACE,
+    ),
+    (
+        "GetFriendCount",
+        FRIENDS_REFRESH.1,
+        addr::STEAM_FRIENDS_IFACE,
+    ),
 ];
 pub const FRIEND_BY_INDEX_CALLER: Rva = Rva(0x1DEDD40);
 

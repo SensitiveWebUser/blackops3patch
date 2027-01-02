@@ -25,7 +25,6 @@ pub const FREE_BETAS: &[&str] = &[
     "STEAM-040",
     "NET-057",
 ];
-/// The free betas that enforce unless the conf says otherwise.
 pub const ENFORCED_BETAS: &[&str] = &["NET-057"];
 pub const RECORD_ONLY_BETAS: &[&str] = &["STEAM-035", "STEAM-037", "STEAM-040"];
 pub const UNCOUNTED_BETAS: &[&str] = &["CFG-017"];
@@ -55,7 +54,7 @@ impl Mode {
             .find(|m| v.eq_ignore_ascii_case(m.as_str().as_bytes()))
     }
 
-    /// Anything but 0 and 1 reads as Enforce, so a corrupt value fails closed.
+    /// Anything but 0 and 1 must read as Enforce.
     pub fn from_u8(v: u8) -> Mode {
         match v {
             0 => Mode::Off,
@@ -113,6 +112,71 @@ pub struct Overrides {
     pub beta_bad: bool,
 }
 
+impl Overrides {
+    pub fn mode_of(&self, id: &str) -> Option<Mode> {
+        let own = self.by_id.iter().find(|(i, _)| i.eq_str(id));
+        own.map(|&(_, mode)| mode)
+    }
+
+    pub fn has_bad_value(&self, id: &str) -> bool {
+        self.bad_values.iter().any(|i| i.eq_str(id))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stage {
+    Stable,
+    Beta,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lock {
+    Enforce,
+    Free,
+}
+
+impl Lock {
+    pub const fn allows(self, m: Mode) -> bool {
+        match self {
+            Lock::Enforce => matches!(m, Mode::Enforce),
+            Lock::Free => true,
+        }
+    }
+}
+
+/// Default, then `protection.beta` (beta only), then the per-id line. Also returns the refused step,
+/// unless a later one was allowed. A bad value, with no good line for the id, never ends the
+/// enforcement that is `running`.
+pub fn effective(
+    id: &str,
+    stage: Stage,
+    default: Mode,
+    lock: Lock,
+    running: Mode,
+    o: &Overrides,
+) -> (Mode, Option<Mode>) {
+    let own = o.mode_of(id);
+    let beta = match stage {
+        Stage::Beta => o.beta,
+        Stage::Stable => None,
+    };
+    let mut mode = default;
+    let mut refused = None;
+    for step in [beta, own].into_iter().flatten() {
+        if lock.allows(step) {
+            mode = step;
+            refused = None;
+        } else {
+            refused = Some(step);
+        }
+    }
+    let bad_beta = o.beta_bad && o.beta.is_none() && stage == Stage::Beta;
+    if own.is_none() && (bad_beta || o.has_bad_value(id)) && running == Mode::Enforce {
+        mode = Mode::Enforce;
+    }
+    (mode, refused)
+}
+
 pub fn parse_overrides(file: &[u8]) -> Overrides {
     let mut o = Overrides::default();
     for line in lines(file) {
@@ -156,11 +220,7 @@ pub fn parse_overrides(file: &[u8]) -> Overrides {
 
 pub fn override_line_id(line: &[u8]) -> Option<Id> {
     let (token, _) = key_value(line)?;
-    let suffix = token.strip_prefix(KEY_PREFIX)?;
-    if token == BETA_KEY {
-        return None;
-    }
-    Id::parse(suffix)
+    Id::parse(token.strip_prefix(KEY_PREFIX)?)
 }
 
 #[cfg(test)]
@@ -170,11 +230,6 @@ mod tests {
 
     fn id(s: &str) -> Id {
         Id::parse(s.as_bytes()).unwrap()
-    }
-
-    #[test]
-    fn summary_module_is_the_published_form() {
-        assert_eq!(SUMMARY_MODULE, "protections");
     }
 
     #[test]
@@ -212,6 +267,74 @@ mod tests {
         assert!(Id::parse(b"ABCDEFGHIJKL-123").is_none());
         assert!(Id::parse(b"NET-0123456789012345").is_none());
         assert!(Id::parse(b"LOBBY-001").is_some());
+    }
+
+    #[test]
+    fn effective_table() {
+        use Lock::{Enforce as LE, Free};
+        use Mode::{Enforce, Observe, Off};
+        use Stage::{Beta, Stable};
+        const ID: &str = "NET-001";
+        let modes = [None, Some(Off), Some(Observe), Some(Enforce)];
+        let all = |beta, own: Option<Mode>, bad_id, beta_bad| Overrides {
+            beta,
+            by_id: own.map(|m| (id(ID), m)).into_iter().collect(),
+            bad_values: if bad_id { vec![id(ID)] } else { vec![] },
+            beta_bad,
+            ..Overrides::default()
+        };
+        let bools = [false, true];
+        for stage in [Stable, Beta] {
+            for default in [Off, Observe, Enforce] {
+                for lock in [LE, Free] {
+                    if !lock.allows(default) {
+                        continue;
+                    }
+                    for (beta, own) in modes.iter().flat_map(|b| modes.map(|m| (*b, m))) {
+                        let allows = |m: Mode| lock == Free || m == Enforce;
+                        let mut want = (default, None);
+                        let seen = if stage == Beta { beta } else { None };
+                        for step in [seen, own].into_iter().flatten() {
+                            want = if allows(step) {
+                                (step, None)
+                            } else {
+                                (want.0, Some(step))
+                            };
+                        }
+                        for (bad_id, beta_bad) in bools.iter().flat_map(|b| bools.map(|c| (*b, c)))
+                        {
+                            let bad = bad_id || (beta_bad && beta.is_none() && stage == Beta);
+                            for running in [Off, Observe, Enforce] {
+                                let kept = own.is_none() && bad && running == Enforce;
+                                let want = if kept { (Enforce, want.1) } else { want };
+                                let o = all(beta, own, bad_id, beta_bad);
+                                assert_eq!(
+                                    effective(ID, stage, default, lock, running, &o),
+                                    want,
+                                    "{stage:?} {default:?} {lock:?} {running:?} {o:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (stage, default, lock, beta, own, want) in [
+            (Beta, Observe, Free, Some(Enforce), None, (Enforce, None)),
+            (Stable, Enforce, LE, None, Some(Off), (Enforce, Some(Off))),
+            (Stable, Enforce, Free, Some(Off), None, (Enforce, None)),
+            (Beta, Observe, Free, Some(Enforce), Some(Off), (Off, None)),
+        ] {
+            let o = all(beta, own, false, false);
+            assert_eq!(effective(ID, stage, default, lock, default, &o), want);
+        }
+        let o = parse_overrides(b"protection.beta=off\nprotection.NET-001=bogus\n");
+        let read = |running| effective(ID, Beta, Enforce, Free, running, &o).0;
+        assert_eq!((read(Enforce), read(Observe)), (Enforce, Off));
+        assert_eq!(
+            effective("NET-002", Beta, Enforce, Free, Enforce, &o).0,
+            Off
+        );
     }
 
     #[test]

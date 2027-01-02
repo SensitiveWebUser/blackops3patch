@@ -221,6 +221,23 @@ fn a_failed_open_drops_the_line_and_the_next_written_line_reports_it() {
 }
 
 #[test]
+fn an_event_reports_the_events_dropped_before_it() {
+    let l = logger(MAX_BYTES);
+    sink(&l, |s| s.fail_open = true);
+    l.event("START", format_args!("lost 1"));
+    l.event("START", format_args!("lost 2"));
+    sink(&l, |s| s.fail_open = false);
+    l.event("START", format_args!("kept"));
+    l.event("START", format_args!("next"));
+    assert_eq!(
+        text(&l),
+        format!(
+            "{OPENED}{HEAD}WARN  t4321  logging      logging: 2 line(s) dropped\r\n{HEAD}START       kept\r\n{HEAD}START       next\r\n"
+        )
+    );
+}
+
+#[test]
 fn a_failed_rotation_drops_the_line_rather_than_growing_past_the_bound() {
     let l = logger(256);
     l.emit(Level::Info, "a", format_args!("first"));
@@ -233,12 +250,65 @@ fn a_failed_rotation_drops_the_line_rather_than_growing_past_the_bound() {
 }
 
 #[test]
+fn a_blocked_rotation_is_tried_once_a_second() {
+    let mut l = logger(256);
+    l.emit(Level::Info, "a", format_args!("first"));
+    sink(&l, |s| s.fail_rotate = true);
+    let long = "y".repeat(200);
+    for _ in 0..50 {
+        l.emit(Level::Info, "a", format_args!("{long}"));
+    }
+    assert_eq!(sink(&l, |s| s.opens), 1);
+    l.clock.time.second += 1;
+    for _ in 0..50 {
+        l.emit(Level::Info, "a", format_args!("{long}"));
+    }
+    assert_eq!(sink(&l, |s| s.opens), 2);
+    assert_eq!(text(&l).matches("log opened").count(), 1);
+    assert!(text(&l).ends_with("logging: 50 line(s) dropped\r\n"));
+    assert_eq!(l.pending_dropped.load(Ordering::Relaxed), 50);
+
+    sink(&l, |s| s.fail_rotate = false);
+    l.rest();
+    l.emit(Level::Info, "a", format_args!("kept"));
+    assert_eq!(sink(&l, |s| s.rotations), 1);
+    assert!(text(&l).contains("logging: 50 line(s) dropped"));
+    assert!(text(&l).ends_with("kept\r\n"));
+}
+
+#[test]
+fn a_failed_open_is_tried_once_for_each_line() {
+    let l = logger(MAX_BYTES);
+    sink(&l, |s| s.fail_open = true);
+    l.emit(Level::Info, "a", format_args!("lost 1"));
+    let before = sink(&l, |s| s.refused);
+    l.emit(Level::Info, "a", format_args!("lost 2"));
+    assert_eq!(sink(&l, |s| s.refused), before + 1);
+}
+
+#[test]
 fn a_failed_append_is_counted() {
     let l = logger(MAX_BYTES);
     l.emit(Level::Info, "a", format_args!("ok"));
     sink(&l, |s| s.fail_append = true);
     l.emit(Level::Info, "a", format_args!("lost"));
     assert_eq!(l.pending_dropped.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_failed_first_append_leaves_the_version_line_to_the_next_write() {
+    let l = logger(MAX_BYTES);
+    sink(&l, |s| s.fail_append = true);
+    l.emit(Level::Info, "a", format_args!("lost"));
+    sink(&l, |s| s.fail_append = false);
+    assert!(!l.try_emit(Level::Error, "panic", format_args!("not open yet")));
+    l.emit(Level::Info, "a", format_args!("kept"));
+    assert_eq!(
+        text(&l),
+        format!(
+            "{OPENED}{HEAD}WARN  t4321  logging      logging: 1 line(s) dropped\r\n{HEAD}INFO  t4321  a            kept\r\n"
+        )
+    );
 }
 
 #[test]
@@ -326,6 +396,7 @@ pub(crate) static GLOBAL: StdMutex<()> = StdMutex::new(());
 struct Probe {
     lines: StdMutex<Vec<(Level, &'static str, String)>>,
     closes: AtomicU32,
+    rests: AtomicU32,
     reopens: AtomicU32,
     noted: AtomicU32,
     reenter: AtomicBool,
@@ -364,6 +435,9 @@ impl Target for Probe {
     }
     fn close(&self) {
         self.closes.fetch_add(1, Ordering::Relaxed);
+    }
+    fn rest(&self) {
+        self.rests.fetch_add(1, Ordering::Relaxed);
     }
     fn reopen_if_missing(&self) {
         self.reopens.fetch_add(1, Ordering::Relaxed);
@@ -416,6 +490,24 @@ fn disabled_macro_does_not_evaluate_arguments() {
 }
 
 #[test]
+fn always_writes_while_logging_is_off() {
+    let (_g, p) = global();
+    always!(Level::Info, "x");
+    assert_eq!(taken(p), vec![(Level::Info, "tests", "x".to_owned())]);
+}
+
+#[test]
+fn rest_reaches_the_target_only_while_logging_is_off() {
+    let (_g, p) = global();
+    let before = p.rests.load(Ordering::Relaxed);
+    rest();
+    assert_eq!(p.rests.load(Ordering::Relaxed), before + 1);
+    set_enabled(true);
+    rest();
+    assert_eq!(p.rests.load(Ordering::Relaxed), before + 1);
+}
+
+#[test]
 fn enabled_macros_reach_the_target_with_level_and_short_module() {
     let (_g, p) = global();
     set_enabled(true);
@@ -441,6 +533,8 @@ fn disabling_closes_the_file_so_the_user_can_delete_it() {
     let (_g, p) = global();
     set_enabled(true);
     let before = p.closes.load(Ordering::Relaxed);
+    set_enabled(false);
+    assert_eq!(p.closes.load(Ordering::Relaxed), before + 1);
     set_enabled(false);
     assert_eq!(p.closes.load(Ordering::Relaxed), before + 1);
     info!("off");
@@ -595,6 +689,19 @@ fn a_rested_file_continues_without_a_second_opening_line() {
 }
 
 #[test]
+fn a_log_deleted_while_rested_is_started_again() {
+    let dir = TempDir::new("rested");
+    let l = file_logger(&dir);
+    let path = dir.path().join("trace.log");
+    l.event("START", format_args!("one"));
+    l.rest();
+    std::fs::remove_file(&path).unwrap();
+    l.event("START", format_args!("two"));
+    let again = format!("{OPENED}{HEAD}START       two\r\n");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), again);
+}
+
+#[test]
 fn events_are_written_while_logging_is_off_and_details_are_not() {
     let (_g, p) = global();
     event("START", format_args!("shown"));
@@ -606,14 +713,4 @@ fn events_are_written_while_logging_is_off_and_details_are_not() {
     set_enabled(true);
     detail_event("BLOCKED", format_args!("now written"));
     assert_eq!(taken(p).len(), 1);
-}
-
-#[test]
-fn turning_logging_off_twice_closes_the_file_once() {
-    let (_g, p) = global();
-    set_enabled(true);
-    let before = p.closes.load(Ordering::Relaxed);
-    set_enabled(false);
-    set_enabled(false);
-    assert_eq!(p.closes.load(Ordering::Relaxed), before + 1);
 }

@@ -16,8 +16,8 @@ impl PasswordHash {
     pub const NONE: Self = Self(0);
 
     /// Empty gives NONE; else the first 8 bytes of SHA-256 (never zero). Untrimmed, case-sensitive.
-    pub fn of(pass: Option<&[u8]>) -> Self {
-        let bytes = pass.map_or(&[][..], crate::conf::until_nul);
+    pub fn of(pass: &[u8]) -> Self {
+        let bytes = crate::conf::until_nul(pass);
         if bytes.is_empty() {
             return Self::NONE;
         }
@@ -30,11 +30,6 @@ impl PasswordHash {
 
     pub fn is_set(self) -> bool {
         self.0 != 0
-    }
-
-    #[cfg(test)]
-    pub fn expose_raw(self) -> i64 {
-        self.0
     }
 }
 
@@ -61,50 +56,40 @@ mod tests {
 
     #[test]
     fn of_semantics() {
-        assert_eq!(PasswordHash::of(None), PasswordHash::NONE);
-        assert_eq!(PasswordHash::of(Some(b"")), PasswordHash::NONE);
+        assert_eq!(PasswordHash::of(b""), PasswordHash::NONE);
         assert_eq!(
-            PasswordHash::of(Some(b"hunter2")).expose_raw(),
+            PasswordHash::of(b"hunter2").0,
             i64::from_le_bytes([0xf5, 0x2f, 0xbd, 0x32, 0xb2, 0xb3, 0xb8, 0x6f])
         );
-        assert_eq!(
-            PasswordHash::of(Some(b"pw\0x")),
-            PasswordHash::of(Some(b"pw"))
-        );
-        assert_ne!(
-            PasswordHash::of(Some(b" pw")),
-            PasswordHash::of(Some(b"pw"))
-        );
-        assert!(PasswordHash::of(Some(b"pw")).is_set());
+        assert_eq!(PasswordHash::of(b"pw\0x"), PasswordHash::of(b"pw"));
+        assert_ne!(PasswordHash::of(b" pw"), PasswordHash::of(b"pw"));
+        assert!(PasswordHash::of(b"pw").is_set());
         assert!(!PasswordHash::NONE.is_set());
     }
 
     #[test]
     fn of_is_case_sensitive() {
-        let lower = PasswordHash::of(Some(b"hunter2"));
-        assert_ne!(PasswordHash::of(Some(b"Hunter2")), lower);
-        assert_ne!(PasswordHash::of(Some(b"HUNTER2")), lower);
-        assert_ne!(
-            PasswordHash::of(Some(b"\xC4")),
-            PasswordHash::of(Some(b"\xE4"))
-        );
+        let lower = PasswordHash::of(b"hunter2");
+        assert_ne!(PasswordHash::of(b"Hunter2"), lower);
+        assert_ne!(PasswordHash::of(b"HUNTER2"), lower);
+        assert_ne!(PasswordHash::of(b"\xC4"), PasswordHash::of(b"\xE4"));
     }
 
     #[test]
     fn of_a_string_that_starts_with_nul_is_none() {
-        assert_eq!(PasswordHash::of(Some(b"\0pw")), PasswordHash::NONE);
+        assert_eq!(PasswordHash::of(b"\0pw"), PasswordHash::NONE);
     }
 
     #[test]
     fn debug_is_redacted() {
-        let h = PasswordHash::of(Some(b"hunter2"));
+        let h = PasswordHash::of(b"hunter2");
         assert_eq!(format!("{h:?}"), "<redacted>");
     }
 
     #[test]
     fn last_password_replace_returns_the_previous_value() {
-        let hunter = PasswordHash::of(Some(b"hunter2"));
-        let pw = PasswordHash::of(Some(b"pw"));
+        let hunter = PasswordHash::of(b"hunter2");
+        let pw = PasswordHash::of(b"pw");
         let l = LastPassword::new();
         assert_eq!(l.current(), PasswordHash::NONE);
         assert_eq!(l.replace(hunter), PasswordHash::NONE);

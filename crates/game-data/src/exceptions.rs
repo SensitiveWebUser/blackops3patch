@@ -116,12 +116,11 @@ pub const REDIRECTS: &[Redirect] = &[
 ];
 
 // EXC-001 to EXC-018: Known crash sites the game can continue from.
-/// Index of the first row with a fault at `fault_addr`; an index because `REDIRECTS` is a
-/// `const` and two uses need not share an address.
-pub fn redirect_index(game: &Game, fault_addr: usize) -> Option<usize> {
+pub fn redirect_index(game: &Game, fault_addr: usize) -> Option<(usize, &'static Redirect)> {
     REDIRECTS
         .iter()
-        .position(|r| r.faults.iter().any(|&f| game.addr(f) == fault_addr))
+        .enumerate()
+        .find(|(_, r)| r.faults.iter().any(|&f| game.addr(f) == fault_addr))
 }
 
 pub const CLIENTFIELD_DOES_NOT_EXIST: &core::ffi::CStr = c"Clientfield does not exist";
@@ -139,7 +138,10 @@ mod tests {
     };
 
     fn row_of(game: &Game, fault: usize) -> Option<usize> {
-        redirect_index(game, fault)
+        redirect_index(game, fault).map(|(i, row)| {
+            assert_eq!(*row, REDIRECTS[i]);
+            i
+        })
     }
 
     #[test]
@@ -235,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn redirect_for_matches_live_addresses() {
+    fn redirect_index_matches_live_addresses() {
         assert_eq!(row_of(&SEP, B + 0x22D284D), Some(0));
         assert_eq!(
             row_of(&SEP, B + 0x22D2F0D),
@@ -256,10 +258,5 @@ mod tests {
             panic!()
         };
         assert_eq!(SEP.addr(rip), B + 0x22D31DE);
-    }
-
-    #[test]
-    fn sentinels_and_message() {
-        assert_eq!(CLIENTFIELD_DOES_NOT_EXIST, c"Clientfield does not exist");
     }
 }

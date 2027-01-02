@@ -85,10 +85,12 @@ pub mod host_disconnect {
     ];
 }
 
-const _: () = assert!(rows_end(reliable_data::FIELDS) <= reliable_data::SIZE);
-const _: () = assert!(rows_end(content_relay::FIELDS) <= content_relay::SIZE);
-const _: () = assert!(rows_end(peer_info::FIELDS) <= peer_info::SIZE);
-const _: () = assert!(rows_end(agreement_response::FIELDS) <= agreement_response::SIZE);
-const _: () = assert!(rows_end(migrate_test::FIELDS) <= migrate_test::SIZE);
-const _: () = assert!(rows_end(migrate_start::FIELDS) <= migrate_start::SIZE);
-const _: () = assert!(rows_end(host_disconnect::FIELDS) <= host_disconnect::SIZE);
+const _: () = assert!(rows_end(reliable_data::FIELDS).next_multiple_of(8) == reliable_data::SIZE);
+const _: () = assert!(rows_end(content_relay::FIELDS).next_multiple_of(8) == content_relay::SIZE);
+const _: () = assert!(rows_end(peer_info::FIELDS).next_multiple_of(8) == peer_info::SIZE);
+const _: () =
+    assert!(rows_end(agreement_response::FIELDS).next_multiple_of(8) == agreement_response::SIZE);
+const _: () = assert!(rows_end(migrate_test::FIELDS).next_multiple_of(8) == migrate_test::SIZE);
+const _: () = assert!(rows_end(migrate_start::FIELDS).next_multiple_of(8) == migrate_start::SIZE);
+const _: () =
+    assert!(rows_end(host_disconnect::FIELDS).next_multiple_of(8) == host_disconnect::SIZE);

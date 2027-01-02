@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-#![deny(unsafe_op_in_unsafe_fn)]
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -11,19 +10,20 @@ mod line;
 mod recent;
 mod sink;
 
+pub use head::{MODULE_WIDTH, TID_WIDTH};
 pub use line::LineBuf;
-pub use recent::{RECENT_BYTES, Recent};
+pub use recent::RECENT_BYTES;
 pub use sink::FileSink;
 
 #[cfg(test)]
-pub mod fake;
-#[cfg(test)]
-pub use fake::{FakeClock, MemorySink};
+mod fake;
 
 #[cfg(windows)]
 pub mod os;
 #[cfg(windows)]
 pub use os::SystemClock;
+
+use recent::Recent;
 
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const LINE_MAX: usize = 512;
@@ -57,7 +57,7 @@ pub fn set_enabled(on: bool) {
     }
 }
 
-/// Lets go of the file while logging is off, so nothing is held open or checked during play.
+/// Closes the file while logging is off.
 pub fn rest() {
     if !enabled()
         && let Some(t) = TARGET.get()
@@ -71,7 +71,8 @@ pub fn event(tag: &'static str, args: fmt::Arguments<'_>) {
     __private::event(tag, args, true);
 }
 
-/// An event that reaches the file only while logging is on. A crash entry always shows it.
+/// An event that reaches the file only while logging is on. The last few are also kept for a crash
+/// entry.
 pub fn detail_event(tag: &'static str, args: fmt::Arguments<'_>) {
     __private::event(tag, args, enabled());
 }
@@ -146,15 +147,14 @@ pub fn render_line<const N: usize>(
     args: fmt::Arguments<'_>,
 ) {
     use fmt::Write as _;
-    let _ = out.write_str(head::Head::new(ts, level, thread_id).as_str());
-    let _ = head::write_padded(out, module, head::MODULE_WIDTH);
+    let _ = out.write_str(head::head(ts, level, thread_id).as_str());
+    let _ = head::write_padded(out, module, MODULE_WIDTH);
     let _ = out.write_str(" ");
     let _ = fmt::Write::write_fmt(&mut head::Escape(&mut *out), args);
     let _ = out.push_reserved("\r\n");
 }
 
-/// Column 24 holds the tag where a detail line has its level, thread and module, so neither kind
-/// can be read as the other.
+/// Puts the tag where a detail line has its level. The two must never read alike.
 pub fn render_event<const N: usize>(
     out: &mut LineBuf<N>,
     ts: Timestamp,
@@ -188,6 +188,7 @@ struct State<S> {
     len: Option<u64>,
     banner: LineBuf<BANNER_MAX>,
     marked: bool,
+    rotate_failed: Option<Timestamp>,
 }
 
 pub struct Logger<S: Sink, C: Clock> {
@@ -203,6 +204,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn whole_second(ts: Timestamp) -> Timestamp {
+    Timestamp { millis: 0, ..ts }
+}
+
 impl<S: Sink, C: Clock> Logger<S, C> {
     pub const fn new(sink: S, clock: C, max_bytes: u64) -> Self {
         Self {
@@ -211,6 +216,7 @@ impl<S: Sink, C: Clock> Logger<S, C> {
                 len: None,
                 banner: LineBuf::new(),
                 marked: false,
+                rotate_failed: None,
             }),
             clock,
             max_bytes,
@@ -242,10 +248,13 @@ impl<S: Sink, C: Clock> Logger<S, C> {
         len > 0 && len.saturating_add(u64::try_from(extra).unwrap_or(u64::MAX)) > self.max_bytes
     }
 
-    fn rotate(&self, st: &mut State<S>) -> std::io::Result<()> {
+    fn rotate(&self, st: &mut State<S>, ts: Timestamp) -> std::io::Result<()> {
         st.len = None;
+        st.rotate_failed = Some(whole_second(ts));
+        st.sink.rotate()?;
+        st.rotate_failed = None;
         st.marked = false;
-        st.sink.rotate()
+        Ok(())
     }
 
     fn render_event(&self, ts: Timestamp, tag: &str, args: fmt::Arguments<'_>) -> Line {
@@ -271,10 +280,9 @@ impl<S: Sink, C: Clock> Logger<S, C> {
             format_args!("log opened{}", Parenthesised(st.banner.as_str())),
         );
         if self.needs_rotation(len, marker.len()) {
-            self.rotate(st)?;
+            self.rotate(st, ts)?;
             len = st.sink.ensure_open()?;
         }
-        st.len = Some(len);
         st.sink.append(marker.as_bytes())?;
         st.marked = true;
         let len = len.saturating_add(marker.len() as u64);
@@ -282,43 +290,54 @@ impl<S: Sink, C: Clock> Logger<S, C> {
         Ok(len)
     }
 
+    /// After a failed rotation, fails without touching the file until the clock's second changes.
     fn write(&self, st: &mut State<S>, line: &[u8], ts: Timestamp) -> std::io::Result<()> {
+        if st.rotate_failed == Some(whole_second(ts)) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
         let mut len = self.open(st, ts)?;
         if self.needs_rotation(len, line.len()) {
-            self.rotate(st)?;
+            self.rotate(st, ts)?;
             len = self.open(st, ts)?;
         }
         st.sink.append(line)?;
         st.len = Some(len.saturating_add(line.len() as u64));
         Ok(())
     }
+
+    fn put(&self, ts: Timestamp, line: &Line) {
+        let mut st = lock(&self.state);
+        if !self.report_dropped(&mut st, ts) || self.write(&mut st, line.as_bytes(), ts).is_err() {
+            self.pending_dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// False when the file cannot be written now.
+    fn report_dropped(&self, st: &mut State<S>, ts: Timestamp) -> bool {
+        if self.pending_dropped.load(Ordering::Relaxed) == 0 {
+            return true;
+        }
+        let pending = self.pending_dropped.swap(0, Ordering::Relaxed);
+        let note = self.render(
+            ts,
+            self.clock.thread_id(),
+            Level::Warn,
+            SELF_MODULE,
+            format_args!("logging: {pending} line(s) dropped"),
+        );
+        let written = self.write(st, note.as_bytes(), ts).is_ok();
+        if !written {
+            self.pending_dropped.fetch_add(pending, Ordering::Relaxed);
+        }
+        written
+    }
 }
 
 impl<S: Sink + Send, C: Clock> Target for Logger<S, C> {
     fn emit(&self, level: Level, module: &'static str, args: fmt::Arguments<'_>) {
         let ts = self.clock.now();
-        let tid = self.clock.thread_id();
-        let line = self.render(ts, tid, level, module, args);
-        let mut st = lock(&self.state);
-        let pending = match self.pending_dropped.load(Ordering::Relaxed) {
-            0 => 0,
-            _ => self.pending_dropped.swap(0, Ordering::Relaxed),
-        };
-        if pending != 0 {
-            let note = self.render(
-                ts,
-                tid,
-                Level::Warn,
-                SELF_MODULE,
-                format_args!("logging: {pending} line(s) dropped"),
-            );
-            if self.write(&mut st, note.as_bytes(), ts).is_err() {
-                self.pending_dropped.fetch_add(pending, Ordering::Relaxed);
-            }
-        }
-        if self.write(&mut st, line.as_bytes(), ts).is_err() {
-            self.note_dropped();
-        }
+        let line = self.render(ts, self.clock.thread_id(), level, module, args);
+        self.put(ts, &line);
     }
 
     fn try_emit(&self, level: Level, module: &'static str, args: fmt::Arguments<'_>) -> bool {
@@ -347,10 +366,7 @@ impl<S: Sink + Send, C: Clock> Target for Logger<S, C> {
     fn event(&self, tag: &'static str, args: fmt::Arguments<'_>) {
         let ts = self.clock.now();
         let line = self.render_event(ts, tag, args);
-        let mut st = lock(&self.state);
-        if self.write(&mut st, line.as_bytes(), ts).is_err() {
-            self.note_dropped();
-        }
+        self.put(ts, &line);
     }
 
     fn now(&self) -> Timestamp {
@@ -362,12 +378,14 @@ impl<S: Sink + Send, C: Clock> Target for Logger<S, C> {
         st.sink.close();
         st.len = None;
         st.marked = false;
+        st.rotate_failed = None;
     }
 
     fn rest(&self) {
         let mut st = lock(&self.state);
         st.sink.close();
         st.len = None;
+        st.rotate_failed = None;
     }
 
     fn reopen_if_missing(&self) {

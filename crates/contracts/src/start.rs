@@ -2,8 +2,9 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 pub const TAG: &str = "START";
-/// Columns a tag fills in the log.
 pub const TAG_WIDTH: usize = 11;
+pub const TID_WIDTH: usize = 5;
+pub const MODULE_WIDTH: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
@@ -24,24 +25,6 @@ impl Start {
         Start::HookingFailed,
         Start::IntegrityFailed,
     ];
-
-    pub const fn code(self) -> &'static str {
-        match self {
-            Start::Unfinished => "unfinished",
-            Start::Active => "active",
-            Start::Degraded => "degraded",
-            Start::UnsupportedBuild => "unsupported-build",
-            Start::HookingFailed => "hooking-failed",
-            Start::IntegrityFailed => "integrity-failed",
-        }
-    }
-
-    pub const fn failed(self) -> bool {
-        matches!(
-            self,
-            Start::UnsupportedBuild | Start::HookingFailed | Start::IntegrityFailed
-        )
-    }
 
     /// What the log says after [`TAG`].
     pub const fn text(self) -> &'static str {
@@ -68,7 +51,11 @@ mod tests {
     fn every_outcome_reads_back() {
         for s in Start::ALL {
             assert_eq!(Start::parse(s.text()), Some(s));
-            assert_eq!(s.text().starts_with("NOT PROTECTED"), s.failed());
+            let failed = matches!(
+                s,
+                Start::UnsupportedBuild | Start::HookingFailed | Start::IntegrityFailed
+            );
+            assert_eq!(s.text().starts_with("NOT PROTECTED"), failed);
         }
     }
 
@@ -77,18 +64,5 @@ mod tests {
         for bad in ["", "protected ", "Protected", "start v1: active"] {
             assert_eq!(Start::parse(bad), None, "{bad:?}");
         }
-    }
-
-    #[test]
-    fn only_a_start_without_protection_counts_as_failed() {
-        let failed: Vec<Start> = Start::ALL.into_iter().filter(|s| s.failed()).collect();
-        assert_eq!(
-            failed,
-            [
-                Start::UnsupportedBuild,
-                Start::HookingFailed,
-                Start::IntegrityFailed
-            ]
-        );
     }
 }

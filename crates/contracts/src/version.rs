@@ -51,6 +51,7 @@ mod tests {
 
     #[test]
     fn version_full_names_the_dll_stem() {
-        assert!(VERSION_FULL.starts_with("blackops3patch "));
+        let stem = crate::files::PATCH_DLL.strip_suffix(".dll").unwrap();
+        assert_eq!(VERSION_FULL, format!("{stem} {VERSION}"));
     }
 }

@@ -41,7 +41,6 @@ pub const MAIN_MODE_CAMPAIGN: i32 = 0;
 pub mod session_mode {
     use core::ffi::CStr;
 
-    pub const CAMPAIGN_ID: i32 = 2;
     pub const CAMPAIGN: &CStr = c"CP";
 }
 

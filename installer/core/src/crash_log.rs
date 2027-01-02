@@ -154,7 +154,7 @@ fn field(entries: &mut [CrashEntry], line: &str, legacy: bool) {
     } else if let Some(rest) = line.strip_prefix(fmt::SCRIPT_MESSAGE) {
         e.script_message = Some(clip(rest));
     } else if let Some(rest) = line.strip_prefix(fmt::FIRED) {
-        e.fired = Some(clip(rest));
+        e.fired = Some(clip(rest.trim_start()));
     } else if legacy
         && let Some(offset) = legacy_offset(line)
         && let Some(m) = e.module.as_mut().filter(|m| !m.contains('+'))

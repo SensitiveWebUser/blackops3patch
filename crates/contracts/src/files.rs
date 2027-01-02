@@ -12,21 +12,20 @@ pub const MODS_ANSWERS_FILE: &str = "blackops3patch-mods.conf";
 pub const TRACE_LOG: &str = "blackops3patch.log";
 pub const TRACE_LOG_ROTATED: &str = "blackops3patch.old.log";
 pub const CRASH_LOG: &str = "crash.log";
-/// Names from older versions. An install removes them.
-pub const RETIRED_FILES: [&str; 5] = [
+pub const CRASH_LOG_BEFORE: &str = "crashes.log";
+pub const RETIRED_FILES: [&str; 4] = [
     "blackops3patch_trace.log",
     "blackops3patch_trace.log.1",
-    "crashes.log",
     "last-start.txt",
     "blackops3patch-dsound.log",
 ];
 pub const PROXY_BACKUP: &str = "dsound.dll.before-blackops3patch";
-pub const PROXY_MARKER: &[u8] = b"blackops3patch.dll";
+pub const PROXY_MARKER: &[u8; 18] = b"blackops3patch.dll";
+pub const LINUX_LAUNCH_OPTION: &str = r#"WINEDLLOVERRIDES="dsound=n,b" %command%"#;
 pub const DEVDUMP_MARKER: &[u8] = b"BO3P-DEVDUMP";
 pub const HANG_MARKER: &[u8] = b"BO3P-HANGDUMP";
 pub const DEVDUMP_FILE: &str = "BlackOps3.devdump.bin";
 
-/// The folder a developer dump of a game version is kept in, named by its TimeDateStamp.
 pub fn dump_folder(time_date_stamp: u32) -> String {
     format!("dump-{time_date_stamp:08X}")
 }
@@ -76,7 +75,7 @@ mod tests {
 
     #[test]
     fn no_retired_name_is_in_use() {
-        for name in RETIRED_FILES {
+        for name in RETIRED_FILES.into_iter().chain([CRASH_LOG_BEFORE]) {
             assert!(
                 ![
                     CONF_FILE,

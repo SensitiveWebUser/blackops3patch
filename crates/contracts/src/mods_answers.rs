@@ -231,10 +231,10 @@ mod tests {
     use super::*;
     use crate::sha256::sha256;
 
-    const A: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    const B: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    pub(super) const A: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    pub(super) const B: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-    fn h(s: &str) -> [u8; 32] {
+    pub(super) fn h(s: &str) -> [u8; 32] {
         parse_hex(s.as_bytes()).unwrap()
     }
 

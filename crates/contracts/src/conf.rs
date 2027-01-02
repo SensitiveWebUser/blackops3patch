@@ -38,17 +38,13 @@ impl SecretBytes {
     pub fn expose_bytes(&self) -> &[u8] {
         &self.0
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Conf {
     pub playername: Vec<u8>,
-    pub isfriendsonly: i32,
-    pub autoinstallmods: i32,
+    pub isfriendsonly: bool,
+    pub autoinstallmods: bool,
     pub networkpassword: SecretBytes,
     pub debuglog: bool,
     pub protections: crate::protect::Overrides,
@@ -61,8 +57,8 @@ impl Default for Conf {
     fn default() -> Self {
         Self {
             playername: DEFAULT_PLAYERNAME.to_vec(),
-            isfriendsonly: 1,
-            autoinstallmods: 0,
+            isfriendsonly: true,
+            autoinstallmods: false,
             networkpassword: SecretBytes::default(),
             debuglog: false,
             protections: crate::protect::Overrides::default(),
@@ -107,13 +103,13 @@ pub fn trim_outer_str(s: &str) -> &str {
     s.trim_matches(|c: char| u8::try_from(c).is_ok_and(is_trim_byte))
 }
 
-/// Trim, cap at `max`, cut at NUL, trim again (a cut can expose inner whitespace).
-/// Keep the order in sync with the installer's `sanitize`.
+/// Trims, caps at `max`, cuts at NUL, then trims again. Keep this order the same as the installer's
+/// `sanitize`.
 pub fn clean_value(raw: &[u8], max: usize) -> &[u8] {
     trim_outer(until_nul(truncate(trim_outer(raw), max)))
 }
 
-pub(crate) fn until_nul(b: &[u8]) -> &[u8] {
+pub fn until_nul(b: &[u8]) -> &[u8] {
     b.split(|&c| c == 0).next().unwrap_or(b)
 }
 
@@ -131,9 +127,8 @@ pub fn key_value(line: &[u8]) -> Option<(&[u8], &[u8])> {
 impl Conf {
     // CFG-001: Over-long values in the settings file.
     // CFG-002: A typo turning friends-only mode off.
-    /// Last line for a key wins. `debuglog`, `privacymode`, `allowdedicatedservers`,
-    /// `allowincomingvoice` and `protection.*` reset to their defaults on every call; a missing
-    /// file must not reach this.
+    /// The last line for a key wins. Some settings go back to their defaults when the file leaves
+    /// them out, so never call this for a missing file.
     pub fn load_into(&mut self, file: &[u8]) {
         self.debuglog = false;
         self.allowincomingvoice = false;
@@ -153,11 +148,9 @@ impl Conf {
                     }
                 }
                 ISFRIENDSONLY_KEY => {
-                    self.isfriendsonly = parse_flag(val).unwrap_or(friends_now);
+                    self.isfriendsonly = parse_flag(val).map_or(friends_now, |n| n != 0);
                 }
-                AUTOINSTALLMODS_KEY => {
-                    self.autoinstallmods = i32::from(parse_flag(val) == Some(1));
-                }
+                AUTOINSTALLMODS_KEY => self.autoinstallmods = parse_flag(val) == Some(1),
                 NETWORKPASSWORD_KEY => {
                     self.networkpassword =
                         SecretBytes::new(clean_value(val, PASSWORD_MAX).to_vec());
@@ -195,11 +188,8 @@ impl Conf {
         };
         let flag = |on: bool| -> &'static [u8] { if on { b"1" } else { b"0" } };
         line(PLAYERNAME_KEY, trim_outer(until_nul(&self.playername)));
-        line(ISFRIENDSONLY_KEY, self.isfriendsonly.to_string().as_bytes());
-        line(
-            AUTOINSTALLMODS_KEY,
-            self.autoinstallmods.to_string().as_bytes(),
-        );
+        line(ISFRIENDSONLY_KEY, flag(self.isfriendsonly));
+        line(AUTOINSTALLMODS_KEY, flag(self.autoinstallmods));
         line(
             NETWORKPASSWORD_KEY,
             trim_outer(until_nul(self.networkpassword.expose_bytes())),
@@ -216,41 +206,20 @@ fn truncate(b: &[u8], max: usize) -> &[u8] {
     b.get(..max).unwrap_or(b)
 }
 
-#[derive(Clone, Debug)]
-struct Lines<'a> {
-    rest: &'a [u8],
-}
-
-impl<'a> Iterator for Lines<'a> {
-    type Item = &'a [u8];
-
-    fn next(&mut self) -> Option<&'a [u8]> {
-        if self.rest.is_empty() {
-            return None;
-        }
-        let line = match self.rest.iter().position(|&c| c == b'\n') {
-            Some(lf) => {
-                let (line, tail) = self.rest.split_at(lf);
-                self.rest = tail.get(1..).unwrap_or_default();
-                line
-            }
-            None => core::mem::take(&mut self.rest),
-        };
-        Some(line.strip_suffix(b"\r").unwrap_or(line))
-    }
-}
-
 pub fn lines(file: &[u8]) -> impl Iterator<Item = &[u8]> {
-    Lines {
-        rest: file.strip_prefix(UTF8_BOM).unwrap_or(file),
-    }
+    file.strip_prefix(UTF8_BOM)
+        .unwrap_or(file)
+        .split_inclusive(|&c| c == b'\n')
+        .map(|line| {
+            let line = line.strip_suffix(b"\n").unwrap_or(line);
+            line.strip_suffix(b"\r").unwrap_or(line)
+        })
 }
 
 fn debuglog_on(value: &[u8]) -> bool {
     istream_int(value).is_some_and(|n| n != 0)
 }
 
-/// Reads ONLY debuglog: anything else before the build check would write an unverified exe.
 pub fn early_debuglog(file: &[u8]) -> Option<bool> {
     last_value(file, DEBUGLOG_KEY).map(debuglog_on)
 }
@@ -307,6 +276,13 @@ pub use change::{ChangeDetector, FileStamp, Stat};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn until_nul_stops_at_the_first_nul() {
+        assert_eq!(until_nul(b"ab\0cd"), b"ab");
+        assert_eq!(until_nul(b"abc"), b"abc");
+        assert_eq!(until_nul(b""), b"");
+    }
 
     #[test]
     fn allowincomingvoice_is_on_only_for_exactly_1() {
@@ -589,7 +565,7 @@ mod tests {
         assert_eq!(pw(&c), b"pw");
         assert_eq!(pw(&loaded(b"networkpassword= pw \r\n")), b"pw");
         assert_eq!(pw(&loaded(b"networkpassword=pw \r")), b"pw");
-        assert_eq!(loaded(b"isfriendsonly= 0 \n").isfriendsonly, 0);
+        assert!(!loaded(b"isfriendsonly= 0 \n").isfriendsonly);
     }
 
     #[test]
@@ -644,8 +620,8 @@ mod tests {
     fn defaults() {
         let c = Conf::default();
         assert_eq!(c.playername, b"Unknown Soldier");
-        assert_eq!(c.isfriendsonly, 1);
-        assert_eq!(c.autoinstallmods, 0);
+        assert!(c.isfriendsonly);
+        assert!(!c.autoinstallmods);
         assert!(pw(&c).is_empty());
         assert!(!c.debuglog);
         assert!(!c.privacymode);
@@ -669,7 +645,8 @@ mod tests {
     fn writer_writes_every_key_in_order() {
         let c = Conf {
             debuglog: true,
-            isfriendsonly: -1,
+            isfriendsonly: false,
+            autoinstallmods: true,
             networkpassword: SecretBytes::new(b"p w".to_vec()),
             privacymode: true,
             allowdedicatedservers: false,
@@ -678,7 +655,7 @@ mod tests {
         };
         assert_eq!(
             c.to_bytes(Eol::Lf),
-            b"playername=Unknown Soldier\nisfriendsonly=-1\nautoinstallmods=0\nnetworkpassword=p w\n\
+            b"playername=Unknown Soldier\nisfriendsonly=0\nautoinstallmods=1\nnetworkpassword=p w\n\
               debuglog=1\nprivacymode=1\nallowdedicatedservers=0\nallowincomingvoice=1\n"
         );
         assert_eq!(
@@ -871,7 +848,7 @@ mod tests {
             b"playername=Tester\nisfriendsonly=0\nautoinstallmods=1\nnetworkpassword=pa=ss word\n",
         );
         assert_eq!(c.playername, b"Tester");
-        assert_eq!((c.isfriendsonly, c.autoinstallmods), (0, 1));
+        assert_eq!((c.isfriendsonly, c.autoinstallmods), (false, true));
         assert_eq!(pw(&c), b"pa=ss word");
         assert!(!c.debuglog);
     }
@@ -880,7 +857,7 @@ mod tests {
     fn keys_are_case_sensitive_trimmed_and_last_wins() {
         let c = loaded(b"PlayerName=Nope\nisfriendsonly =0\n\tplayername= Spaced \n");
         assert_eq!(c.playername, b"Spaced");
-        assert_eq!(c.isfriendsonly, 0);
+        assert!(!c.isfriendsonly);
         let c = loaded(b"networkpassword=x\nnetworkpassword=y\n");
         assert_eq!(pw(&c), b"y");
         assert_eq!(loaded(b"player name=X\n").playername, b"Unknown Soldier");
@@ -890,7 +867,7 @@ mod tests {
     fn bom_is_stripped_before_the_first_key() {
         let c = loaded(b"\xEF\xBB\xBFplayername=X\nisfriendsonly=0\n");
         assert_eq!(c.playername, b"X");
-        assert_eq!(c.isfriendsonly, 0);
+        assert!(!c.isfriendsonly);
         assert_eq!(
             loaded(b"\xEF\xBB\xBF\xEF\xBB\xBFplayername=X\n").playername,
             b"Unknown Soldier"
@@ -921,15 +898,8 @@ mod tests {
     }
 
     #[test]
-    fn empty_playername_keeps_empty_password_clears() {
-        let c = loaded(b"playername=\nnetworkpassword=\n");
-        assert_eq!(c.playername, b"Unknown Soldier");
-        assert!(pw(&c).is_empty());
-    }
-
-    #[test]
     fn friends_only_bad_value_keeps_the_current_value() {
-        let cases: &[(&[u8], Option<i32>)] = &[
+        let cases: &[(&[u8], Option<bool>)] = &[
             (b"isfriendsonly=yes\nplayername=a\n", None),
             (b"isfriendsonly=true\n", None),
             (b"isfriendsonly=\n", None),
@@ -941,15 +911,15 @@ mod tests {
             (b" isfriendsonly=x\n", None),
             (b"a\nisfriendsonly=x", None),
             (b"playername=b\n", None),
-            (b"isfriendsonly=x\nisfriendsonly=0\n", Some(0)),
-            (b"isfriendsonly= 2 \r\n", Some(2)),
-            (b"isfriendsonly=-1\n", Some(-1)),
-            (b"isfriendsonly=0\n", Some(0)),
+            (b"isfriendsonly=x\nisfriendsonly=0\n", Some(false)),
+            (b"isfriendsonly= 2 \r\n", Some(true)),
+            (b"isfriendsonly=-1\n", Some(true)),
+            (b"isfriendsonly=0\n", Some(false)),
         ];
-        let befores: [(Option<&[u8]>, i32); 3] = [
-            (None, 1),
-            (Some(b"isfriendsonly=0\n"), 0),
-            (Some(b"isfriendsonly=7\n"), 7),
+        let befores: [(Option<&[u8]>, bool); 3] = [
+            (None, true),
+            (Some(b"isfriendsonly=0\n"), false),
+            (Some(b"isfriendsonly=7\n"), true),
         ];
         for &(file, sets) in cases {
             for (before, kept) in befores {
@@ -971,28 +941,21 @@ mod tests {
     #[test]
     fn autoinstallmods_is_on_only_for_exactly_one() {
         for (v, want) in [
-            (&b"1"[..], 1),
-            (b" +1 ", 1),
-            (b"01", 1),
-            (b"2", 0),
-            (b"-1", 0),
-            (b"0", 0),
-            (b"1abc", 0),
-            (b"yes", 0),
-            (b"", 0),
-            (b"99999999999", 0),
+            (&b"1"[..], true),
+            (b" +1 ", true),
+            (b"01", true),
+            (b"2", false),
+            (b"-1", false),
+            (b"0", false),
+            (b"1abc", false),
+            (b"yes", false),
+            (b"", false),
+            (b"99999999999", false),
         ] {
             let mut c = loaded(b"autoinstallmods=1\n");
             c.load_into(&[b"autoinstallmods=".as_slice(), v, b"\n"].concat());
             assert_eq!(c.autoinstallmods, want, "{v:?}");
         }
-    }
-
-    #[test]
-    fn crlf_is_removed_and_outer_spaces_are_trimmed() {
-        let c = loaded(b"playername=Win\r\nnetworkpassword= pw \r\n");
-        assert_eq!(c.playername, b"Win");
-        assert_eq!(pw(&c), b"pw");
     }
 
     #[test]
@@ -1030,7 +993,7 @@ mod tests {
         );
         c.load_into(b"foo=bar\ndevdump=1\n");
         assert_eq!(c.playername, b"Tester");
-        assert_eq!((c.isfriendsonly, c.autoinstallmods), (0, 1));
+        assert_eq!((c.isfriendsonly, c.autoinstallmods), (false, true));
         assert_eq!(pw(&c), b"pa=ss word");
         c.load_into(b"debuglog=1\n");
         assert!(c.debuglog);
@@ -1039,20 +1002,6 @@ mod tests {
         assert_eq!(c.playername, b"Tester");
         assert!(pw(&c).is_empty());
         assert!(!c.debuglog);
-    }
-
-    #[test]
-    fn save_then_load_round_trips() {
-        let mut c = Conf::default();
-        c.load_into(b"playername=Tester\nisfriendsonly=-7\nautoinstallmods=1\nnetworkpassword= a=b \ndebuglog=1\n");
-        for eol in [Eol::Lf, Eol::CrLf] {
-            let back = loaded(&c.to_bytes(eol));
-            assert_eq!(back.playername, c.playername);
-            assert_eq!(back.isfriendsonly, c.isfriendsonly);
-            assert_eq!(back.autoinstallmods, c.autoinstallmods);
-            assert_eq!(pw(&back), pw(&c));
-            assert!(back.debuglog);
-        }
     }
 
     #[test]
@@ -1071,15 +1020,52 @@ mod tests {
 
     mod props {
         use super::super::*;
+        use proptest::collection::vec;
         use proptest::prelude::*;
+        use proptest::sample::select;
 
-        fn written(c: &Conf, eol: Eol) -> Vec<u8> {
-            c.to_bytes(eol)
+        fn value_byte() -> impl Strategy<Value = u8> {
+            any::<u8>().prop_map(|b| match b {
+                0 | b'\n' | b'\r' => b'x',
+                b => b,
+            })
+        }
+
+        /// Mostly lines with the keys `load_into` reads; sometimes only random bytes.
+        fn settings_file() -> impl Strategy<Value = Vec<u8>> {
+            let key = prop_oneof![
+                8 => select(vec![
+                    PLAYERNAME_KEY,
+                    ISFRIENDSONLY_KEY,
+                    AUTOINSTALLMODS_KEY,
+                    NETWORKPASSWORD_KEY,
+                    DEBUGLOG_KEY,
+                    PRIVACYMODE_KEY,
+                    ALLOWDEDICATED_KEY,
+                    ALLOWINCOMINGVOICE_KEY,
+                ])
+                .prop_map(<[u8]>::to_vec),
+                1 => vec(any::<u8>(), 0..8),
+            ];
+            let blanks = || vec(select(b" \t\x0B\x0C".to_vec()), 0..3);
+            let text = prop_oneof![vec(value_byte(), 0..40), vec(value_byte(), 1000..1100)];
+            let value = prop_oneof![
+                (blanks(), text, blanks()).prop_map(|(a, b, c)| [a, b, c].concat()),
+                vec(any::<u8>(), 0..24),
+                (-2i32..3).prop_map(|n| n.to_string().into_bytes()),
+            ];
+            let eol = select(vec![&b"\n"[..], b"\r\n"]);
+            let line = (key, value, eol).prop_map(|(k, v, e)| [&k[..], b"=", &v, e].concat());
+            let bom = select(vec![&b""[..], UTF8_BOM]);
+            prop_oneof![
+                9 => (bom, vec(line, 0..8)).prop_map(|(b, lines)| [b, &lines.concat()].concat()),
+                1 => vec(any::<u8>(), 0..2048),
+            ]
         }
 
         proptest! {
             #[test]
-            fn parsers_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
+            fn parsers_never_panic(bytes in settings_file()) {
                 let mut c = Conf::default();
                 c.load_into(&bytes);
                 prop_assert!(!c.playername.is_empty());
@@ -1087,7 +1073,6 @@ mod tests {
                 prop_assert!(!c.playername.contains(&0));
                 prop_assert!(c.networkpassword.expose_bytes().len() <= PASSWORD_MAX);
                 prop_assert!(!c.networkpassword.expose_bytes().contains(&0));
-                prop_assert!(matches!(c.autoinstallmods, 0 | 1));
                 prop_assert_eq!(trim_outer(&c.playername), c.playername.as_slice());
                 prop_assert_eq!(trim_outer(c.networkpassword.expose_bytes()), c.networkpassword.expose_bytes());
                 let _ = istream_int(&bytes);
@@ -1099,10 +1084,10 @@ mod tests {
 
             #[test]
             fn round_trip(
-                name in proptest::collection::vec(any::<u8>().prop_filter("no line bytes", |b| !matches!(*b, 0 | b'\n' | b'\r')), 1..=15),
-                fo in any::<i32>(),
-                am in 0..=1i32,
-                pass in proptest::collection::vec(any::<u8>().prop_filter("no line bytes", |b| !matches!(*b, 0 | b'\n' | b'\r')), 0..=1023),
+                name in vec(value_byte(), 1..=15),
+                fo in any::<bool>(),
+                am in any::<bool>(),
+                pass in vec(value_byte(), 0..=1023),
                 eol_crlf in any::<bool>(),
                 dl in any::<bool>(),
                 pm in any::<bool>(),
@@ -1122,7 +1107,7 @@ mod tests {
                 };
                 let eol = if eol_crlf { Eol::CrLf } else { Eol::Lf };
                 let mut back = Conf::default();
-                back.load_into(&written(&c, eol));
+                back.load_into(&c.to_bytes(eol));
                 let name = match trim_outer(&c.playername) {
                     [] => DEFAULT_PLAYERNAME,
                     t => t,
@@ -1134,22 +1119,22 @@ mod tests {
                 prop_assert_eq!(back.privacymode, c.privacymode);
                 prop_assert_eq!(back.allowdedicatedservers, c.allowdedicatedservers);
                 prop_assert_eq!(back.allowincomingvoice, c.allowincomingvoice);
-                prop_assert_eq!(early_allow_incoming_voice(&written(&c, eol)), c.allowincomingvoice);
+                prop_assert_eq!(early_allow_incoming_voice(&c.to_bytes(eol)), c.allowincomingvoice);
                 prop_assert_eq!(back.networkpassword.expose_bytes(), trim_outer(c.networkpassword.expose_bytes()));
             }
 
             #[test]
             fn load_of_the_written_file_is_a_fixed_point(
-                bytes in proptest::collection::vec(any::<u8>(), 0..512),
+                bytes in settings_file(),
                 eol_crlf in any::<bool>(),
             ) {
                 let eol = if eol_crlf { Eol::CrLf } else { Eol::Lf };
                 let mut once = Conf::default();
                 once.load_into(&bytes);
-                let first = written(&once, eol);
+                let first = once.to_bytes(eol);
                 let mut twice = Conf::default();
                 twice.load_into(&first);
-                prop_assert_eq!(written(&twice, eol), first);
+                prop_assert_eq!(twice.to_bytes(eol), first);
             }
 
             #[test]

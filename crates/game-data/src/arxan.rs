@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use crate::memory::{RegionInfo, executable_protection, executable_section};
 use core::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,40 +37,11 @@ const _: () = {
     assert!(collection_fits(a) && collection_fits(b) && collection_fits(c));
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct RegionInfo {
-    pub base: usize,
-    pub size: usize,
-    pub committed: bool,
-    pub protect: u32,
-}
-
-const PAGE_NOACCESS: u32 = 0x01;
-const PAGE_EXECUTE: u32 = 0x10;
-const PAGE_EXECUTE_READ: u32 = 0x20;
-const PAGE_EXECUTE_READWRITE: u32 = 0x40;
-const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
-const PAGE_GUARD: u32 = 0x100;
-pub const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
-
-pub fn executable_protection(protect: u32) -> bool {
-    if protect & (PAGE_GUARD | PAGE_NOACCESS) != 0 {
-        return false;
-    }
-    matches!(
-        protect & 0xFF,
-        PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
-    )
-}
-
-pub fn range_ok(info: &RegionInfo, addr: usize, len: usize, require_exec: bool) -> bool {
+pub fn range_ok(info: &RegionInfo, addr: usize, len: usize) -> bool {
     if addr == 0 || len == 0 {
         return false;
     }
-    if !info.committed
-        || info.protect & (PAGE_GUARD | PAGE_NOACCESS) != 0
-        || (require_exec && !executable_protection(info.protect))
-    {
+    if !info.committed || !executable_protection(info.protect) {
         return false;
     }
     let Some(offset) = addr.checked_sub(info.base) else {
@@ -80,8 +52,8 @@ pub fn range_ok(info: &RegionInfo, addr: usize, len: usize, require_exec: bool) 
         .is_some_and(|room| len <= room)
 }
 
-/// The executable ranges the scan reads, region by region. Ranges are **not merged**: a pattern
-/// straddling two regions is not counted, and the expected counts were measured that way.
+/// The executable ranges to scan, one per memory region. Never merge them: the expected counts are
+/// per region.
 pub fn scan_ranges(
     sections: &[pe::Section],
     base: usize,
@@ -92,7 +64,7 @@ pub fn scan_ranges(
     let image_size = size_of_image as usize;
     for section in sections {
         let va = section.virtual_address as usize;
-        if section.characteristics & IMAGE_SCN_MEM_EXECUTE == 0 || va >= image_size {
+        if !executable_section(section) || va >= image_size {
             continue;
         }
         let remaining_image = image_size.saturating_sub(va);
@@ -121,26 +93,16 @@ pub fn scan_ranges(
     out
 }
 
-/// Every (overlapping) match offset of `pattern` in `hay`, appended to `out`. Anchored on the
-/// pattern's last byte, which is rare in x86 code; the first bytes (`8B`, `48`) are common.
+/// Appends every match offset of `pattern` in `hay` to `out`, overlapping ones too.
 pub fn find_all(hay: &[u8], pattern: &[u8], out: &mut Vec<usize>) {
     let Some((&anchor, _)) = pattern.split_last() else {
         return;
     };
-    let last_start = match hay.len().checked_sub(pattern.len()) {
-        Some(n) => n,
-        None => return,
+    let Some(ends) = hay.get(pattern.len().saturating_sub(1)..) else {
+        return;
     };
-    let k = pattern.len().saturating_sub(1);
     let mut at = 0usize;
-    while at <= last_start {
-        let window = at
-            .checked_add(k)
-            .zip(last_start.checked_add(k))
-            .and_then(|(lo, hi)| hay.get(lo..=hi));
-        let Some(skip) = window.and_then(|h| position_of(h, anchor)) else {
-            return;
-        };
+    while let Some(skip) = ends.get(at..).and_then(|h| position_of(h, anchor)) {
         let Some(pos) = at.checked_add(skip) else {
             return;
         };
@@ -203,12 +165,16 @@ pub mod messages {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::{
+        PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS,
+    };
     use core::ops::Range;
+    use proptest::bool::weighted;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
 
     const PAGE_READONLY: u32 = 0x02;
     const PAGE_READWRITE: u32 = 0x04;
-    const PAGE_WRITECOPY: u32 = 0x08;
-    const PAGE_NOCACHE: u32 = 0x200;
     const SCN_CODE_EXEC: u32 = 0x6000_0020;
     const SCN_DATA: u32 = 0xC000_0040;
 
@@ -239,34 +205,6 @@ mod tests {
         assert_eq!(p1, &p2[..p1.len()]);
     }
 
-    #[test]
-    fn executable_protection_matches_the_four_execute_values() {
-        for p in [
-            PAGE_EXECUTE,
-            PAGE_EXECUTE_READ,
-            PAGE_EXECUTE_READWRITE,
-            PAGE_EXECUTE_WRITECOPY,
-        ] {
-            assert!(executable_protection(p), "{p:#X}");
-            assert!(
-                executable_protection(p | PAGE_NOCACHE),
-                "modifier bits are masked off"
-            );
-            assert!(!executable_protection(p | PAGE_GUARD), "guard");
-        }
-        for p in [
-            0,
-            PAGE_NOACCESS,
-            PAGE_READONLY,
-            PAGE_READWRITE,
-            PAGE_WRITECOPY,
-            0x30,
-        ] {
-            assert!(!executable_protection(p), "{p:#X}");
-        }
-        assert!(!executable_protection(PAGE_EXECUTE_READ | PAGE_NOACCESS));
-    }
-
     fn region(base: usize, size: usize, committed: bool, protect: u32) -> RegionInfo {
         RegionInfo {
             base,
@@ -279,43 +217,36 @@ mod tests {
     #[test]
     fn range_ok_bounds_the_write() {
         let rx = region(0x1000, 0x1000, true, PAGE_EXECUTE_READ);
-        assert!(range_ok(&rx, 0x1000, 0x1000, true));
-        assert!(
-            range_ok(&rx, 0x1FF8, 8, true),
-            "ends exactly at the region end"
-        );
-        assert!(!range_ok(&rx, 0x1FF9, 8, true), "one byte past the end");
-        assert!(!range_ok(&rx, 0, 8, false), "null address");
-        assert!(!range_ok(&rx, 0x1000, 0, false), "empty range");
-        assert!(!range_ok(&rx, 0x0FFF, 1, false), "before the region");
-        assert!(!range_ok(&rx, 0x2000, 1, false), "after the region");
+        assert!(range_ok(&rx, 0x1000, 0x1000));
+        assert!(range_ok(&rx, 0x1FF8, 8), "ends exactly at the region end");
+        assert!(!range_ok(&rx, 0x1FF9, 8), "one byte past the end");
+        assert!(!range_ok(&rx, 0, 8), "null address");
+        assert!(!range_ok(&rx, 0x1000, 0), "empty range");
+        assert!(!range_ok(&rx, 0x0FFF, 1), "before the region");
+        assert!(!range_ok(&rx, 0x2000, 1), "after the region");
         let rw = region(0x1000, 0x1000, true, PAGE_READWRITE);
-        assert!(range_ok(&rw, 0x1000, 4, false));
-        assert!(!range_ok(&rw, 0x1000, 4, true), "exec required");
+        assert!(!range_ok(&rw, 0x1000, 4), "exec required");
         assert!(!range_ok(
             &region(0x1000, 0x1000, false, PAGE_EXECUTE_READ),
             0x1000,
-            4,
-            false
+            4
         ));
         assert!(!range_ok(
-            &region(0x1000, 0x1000, true, PAGE_READWRITE | PAGE_GUARD),
+            &region(0x1000, 0x1000, true, PAGE_EXECUTE_READ | PAGE_GUARD),
             0x1000,
-            4,
-            false
+            4
         ));
         assert!(!range_ok(
             &region(0x1000, 0x1000, true, PAGE_NOACCESS),
             0x1000,
-            4,
-            false
+            4
         ));
         let top = region(usize::MAX - 0xFFF, 0x1000, true, PAGE_EXECUTE);
         assert!(
-            range_ok(&top, usize::MAX, 1, true),
+            range_ok(&top, usize::MAX, 1),
             "no overflow at the top of memory"
         );
-        assert!(!range_ok(&top, usize::MAX, 2, true));
+        assert!(!range_ok(&top, usize::MAX, 2));
     }
 
     fn section(va: u32, vsize: u32, characteristics: u32) -> pe::Section {
@@ -417,7 +348,13 @@ mod tests {
         ];
         let all = |a: usize| Some(region(a, usize::MAX - a, true, PAGE_EXECUTE));
         let got = scan_ranges(&sections, usize::MAX - 0x10, u32::MAX, all);
-        assert!(got.iter().all(|r| r.start < r.end));
+        assert!(got.is_empty());
+        let to_the_top = |a: usize| Some(region(a, usize::MAX, true, PAGE_EXECUTE));
+        let sections = [section(0, 0x10, SCN_CODE_EXEC)];
+        assert_eq!(
+            scan_ranges(&sections, usize::MAX - 0x10, u32::MAX, to_the_top),
+            vec![usize::MAX - 0x10..usize::MAX]
+        );
     }
 
     #[test]
@@ -533,7 +470,7 @@ mod tests {
             assert!(
                 found
                     .iter()
-                    .all(|&a| r.iter().any(|reg| range_ok(reg, a, len, true)))
+                    .all(|&a| r.iter().any(|reg| range_ok(reg, a, len)))
             );
         }
         let (s, r, bytes) = synthetic([259, 258, 847], 0);
@@ -603,21 +540,78 @@ mod tests {
         }
     }
 
-    proptest::proptest! {
+    type Image = (usize, u32, Vec<(u32, u32, bool)>, Vec<RegionInfo>);
+
+    fn near_image() -> impl Strategy<Value = Image> {
+        let size = prop_oneof![3 => 0u32..0x1_0000, 1 => any::<u32>()];
+        let section = (0u32..0x8000, 0u32..0x4000, any::<bool>());
+        let protect = prop_oneof![3 => Just(PAGE_EXECUTE_READ), 1 => 0u32..0x400];
+        let fields = (0usize..0x8000, 0usize..0x4000, weighted(0.9), protect);
+        (size, vec(section, 0..4), vec(fields, 0..6)).prop_map(|(size, secs, regions)| {
+            let regions = regions.into_iter();
+            let regions = regions.map(|(at, s, c, p)| region(B + at, s, c, p));
+            (B, size, secs, regions.collect())
+        })
+    }
+
+    fn any_image() -> impl Strategy<Value = Image> {
+        let fields = (any::<usize>(), any::<usize>(), any::<bool>(), 0u32..0x400);
+        let regions = fields.prop_map(|(b, s, c, p)| region(b, s, c, p));
+        (
+            any::<usize>(),
+            any::<u32>(),
+            vec(any::<(u32, u32, bool)>(), 0..4),
+            vec(regions, 0..6),
+        )
+    }
+
+    /// Scans with `answers` given in turn, checks every range and returns how many there were.
+    fn ranges_in_sections(
+        base: usize,
+        size: u32,
+        secs: &[(u32, u32, bool)],
+        answers: &[RegionInfo],
+    ) -> usize {
+        let sections: Vec<pe::Section> = secs
+            .iter()
+            .map(|&(va, vs, x)| section(va, vs, if x { SCN_CODE_EXEC } else { SCN_DATA }))
+            .collect();
+        let mut answers = answers.iter().copied();
+        let ranges = scan_ranges(&sections, base, size, |_| answers.next());
+        for r in &ranges {
+            assert!(r.start < r.end, "{r:?}");
+            assert!(r.end - base <= size as usize, "{r:?}");
+            let inside = sections.iter().filter(|s| executable_section(s)).any(|s| {
+                let start = base.wrapping_add(s.virtual_address as usize);
+                r.start >= start && r.end - start <= s.virtual_size as usize
+            });
+            assert!(inside, "{r:?}");
+        }
+        ranges.len()
+    }
+
+    #[test]
+    fn regions_past_their_section_and_the_image_are_cut() {
+        let wide = region(B, 0x1_0000, true, PAGE_EXECUTE_READ);
+        let secs = [(0x1000, 0x1000, true), (0x3000, 0x3000, true)];
+        assert_eq!(ranges_in_sections(B, 0x4000, &secs, &[wide; 2]), 2);
+    }
+
+    proptest! {
         #[test]
         fn position_of_equals_iter_position(
-            hay in proptest::collection::vec(proptest::num::u8::ANY, 0..100),
-            byte in proptest::num::u8::ANY,
+            hay in vec(any::<u8>(), 0..100),
+            byte in any::<u8>(),
             skew in 0usize..8,
         ) {
             let hay = hay.get(skew.min(hay.len())..).unwrap();
-            proptest::prop_assert_eq!(position_of(hay, byte), hay.iter().position(|&b| b == byte));
+            prop_assert_eq!(position_of(hay, byte), hay.iter().position(|&b| b == byte));
         }
 
         #[test]
         fn find_all_equals_the_naive_scan(
-            hay in proptest::collection::vec(0u8..4, 0..200),
-            pattern in proptest::collection::vec(0u8..4, 0..5),
+            hay in vec(0u8..4, 0..200),
+            pattern in vec(0u8..4, 0..5),
         ) {
             let mut got = Vec::new();
             find_all(&hay, &pattern, &mut got);
@@ -627,33 +621,14 @@ mod tests {
                 hay.windows(pattern.len()).enumerate()
                     .filter(|(_, w)| *w == pattern.as_slice()).map(|(i, _)| i).collect()
             };
-            proptest::prop_assert_eq!(got, want);
+            prop_assert_eq!(got, want);
         }
 
         #[test]
         fn scan_ranges_never_panics_and_stays_in_sections(
-            base in proptest::num::usize::ANY,
-            size in proptest::num::u32::ANY,
-            secs in proptest::collection::vec((proptest::num::u32::ANY, proptest::num::u32::ANY, proptest::bool::ANY), 0..4),
-            answers in proptest::collection::vec((proptest::num::usize::ANY, proptest::num::usize::ANY, proptest::bool::ANY, 0u32..0x400), 0..6),
+            (base, size, secs, answers) in prop_oneof![9 => near_image(), 1 => any_image()],
         ) {
-            let sections: Vec<pe::Section> = secs.iter()
-                .map(|&(va, vs, x)| section(va, vs, if x { SCN_CODE_EXEC } else { SCN_DATA }))
-                .collect();
-            let mut i = 0;
-            let query = |_a: usize| {
-                let r = answers.get(i).map(|&(b, s, c, p)| region(b, s, c, p));
-                i += 1;
-                r
-            };
-            for r in scan_ranges(&sections, base, size, query) {
-                proptest::prop_assert!(r.start < r.end);
-                let inside = sections.iter().any(|s| {
-                    let start = base.wrapping_add(s.virtual_address as usize);
-                    r.start >= start && r.end - start <= s.virtual_size as usize
-                });
-                proptest::prop_assert!(inside, "{:?}", r);
-            }
+            ranges_in_sections(base, size, &secs, &answers);
         }
     }
 }

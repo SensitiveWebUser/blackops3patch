@@ -105,9 +105,9 @@ fn bench_disabled_macro() {
 #[test]
 #[ignore = "benchmark"]
 fn bench_head() {
-    time("head::Head::new (timestamp, level, tid)", 5_000_000, || {
+    time("head::head (timestamp, level, tid)", 5_000_000, || {
         black_box(
-            head::Head::new(black_box(TS), Level::Info, black_box(4321))
+            head::head(black_box(TS), Level::Info, black_box(4321))
                 .as_str()
                 .len(),
         );
