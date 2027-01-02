@@ -4,9 +4,11 @@
 use core::fmt;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use contracts::checklist::{FORMAT_VERSION, VERDICT_LEAD};
+use contracts::checklist::{Row, RowState, Verdict};
+use game_data::patches::MEMORY_PATCHES;
 use logging::Level;
 
+use crate::lifecycle::writes::DVAR_WRITES;
 use crate::protections::Mode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,45 +27,32 @@ pub const PATCH_EXCEPTION_HOOK: &str = "exception-hook";
 pub const PATCH_IAT_HOOK: &str = "fast-fail-iat-hook";
 pub const PATCH_LOBBY_VMT: &str = "lobby-vmt";
 
-pub const DVAR_PATCH_NAMES: [&str; 3] = [
-    "ui_error_callstack_ship",
-    "g_allowvote",
-    "maxvoicepacketsperframe",
-];
+const RECORDED: usize = MEMORY_PATCHES.len() + DVAR_WRITES.len() + 2;
 
-pub const RECORDED: [&str; 13] = [
-    "sl-com-error-1",
-    "sl-com-error-2",
-    "readglob-movzx",
-    "cmd-tokenize",
-    "process-priority-1",
-    "process-priority-2",
-    "movzx-1",
-    "movzx-2",
-    DVAR_PATCH_NAMES[0],
-    DVAR_PATCH_NAMES[1],
-    DVAR_PATCH_NAMES[2],
-    PATCH_LOBBY_VMT,
-    crate::image_load_policy::PATCH_NAME,
-];
+/// The names of the install writes, in the order of their slots.
+pub fn recorded() -> impl Iterator<Item = &'static str> {
+    let patches = MEMORY_PATCHES.iter().map(|p| p.name);
+    let dvars = DVAR_WRITES.iter().filter_map(|w| w.name.to_str().ok());
+    let rest = [PATCH_LOBBY_VMT, crate::image_load_policy::PATCH_NAME];
+    patches.chain(dvars).chain(rest)
+}
 
 pub struct InstallResults {
-    applied: [AtomicBool; RECORDED.len()],
+    applied: [AtomicBool; RECORDED],
     image_policy_skipped: AtomicBool,
 }
 
 impl InstallResults {
     pub const fn new() -> Self {
         Self {
-            applied: [const { AtomicBool::new(false) }; RECORDED.len()],
+            applied: [const { AtomicBool::new(false) }; RECORDED],
             image_policy_skipped: AtomicBool::new(false),
         }
     }
 
     fn slot(&self, name: &str) -> Option<&AtomicBool> {
-        RECORDED
-            .iter()
-            .position(|&n| n == name)
+        recorded()
+            .position(|n| n == name)
             .and_then(|i| self.applied.get(i))
     }
 
@@ -328,21 +317,13 @@ pub struct World<'a> {
     pub image_policy_skipped: bool,
     pub arxan_ok: bool,
     pub arxan_pending: bool,
-    pub auth: Result<(), &'a crate::report::AuthDown>,
+    pub auth: Result<(), crate::report::AuthDown>,
     pub watcher_ok: bool,
     pub mode: &'a dyn Fn(&str) -> Option<Mode>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Verdict {
-    pub counted: usize,
-    pub not_active: usize,
-    pub off: usize,
-    pub online_refused: bool,
-}
-
 pub fn is_active_row(line: &str) -> bool {
-    line.ends_with(" active")
+    Row::parse(line).is_some_and(|r| matches!(r.state, RowState::Active { .. }))
 }
 
 pub fn render(world: &World<'_>, out: &mut impl FnMut(Level, fmt::Arguments<'_>)) -> Verdict {
@@ -356,7 +337,7 @@ pub fn patches_missing(patch_ok: &dyn Fn(&str) -> bool) -> Vec<&'static str> {
             Part::Patch(n) if n != crate::image_load_policy::PATCH_NAME => Some(n),
             _ => None,
         })
-        .filter(|n| RECORDED.contains(n) && !patch_ok(n))
+        .filter(|n| recorded().any(|r| r == *n) && !patch_ok(n))
         .collect()
 }
 
@@ -365,7 +346,7 @@ fn first_missing(parts: &[Part], world: &World<'_>) -> Option<Missing> {
         Part::Hook(h) if !(world.hook_live)(h) => Some(Missing::Hook(h, (world.hook_status)(h))),
         Part::Patch(n) if !(world.patch_ok)(n) => Some(Missing::Patch(n)),
         Part::ArxanBypass if !world.arxan_ok => Some(Missing::Patch(ARXAN_BYPASS)),
-        Part::AuthWorker => world.auth.err().map(|&d| Missing::Auth(d)),
+        Part::AuthWorker => world.auth.err().map(Missing::Auth),
         Part::ArxanUpkeep if world.arxan_pending && !world.watcher_ok => Some(Missing::Watcher),
         Part::Watcher if !world.watcher_ok => Some(Missing::Watcher),
         _ => None,
@@ -403,61 +384,46 @@ fn render_rows(
     world: &World<'_>,
     out: &mut impl FnMut(Level, fmt::Arguments<'_>),
 ) -> Verdict {
-    let mut v = Verdict {
-        online_refused: world.auth.is_err(),
-        ..Verdict::default()
-    };
+    let (mut counted, mut not_active, mut off) = (0u32, 0u32, 0u32);
     for &(id, parts) in rows {
         let mode = (world.mode)(id).unwrap_or(Mode::Enforce);
         let m = mode.as_str();
-        if mode == Mode::Off {
-            v.off = v.off.saturating_add(1);
-            out(Level::Info, format_args!("protect: {id} off"));
-            continue;
-        }
-        if world.image_policy_skipped && parts.contains(&IMAGE_POLICY) {
-            out(
-                Level::Info,
-                format_args!("protect: {id} {m} skipped: game or patch folder is not local"),
-            );
-            continue;
-        }
-        v.counted = v.counted.saturating_add(1);
-        match first_missing(parts, world) {
-            None => out(Level::Info, format_args!("protect: {id} {m} active")),
-            Some(why) => {
-                v.not_active = v.not_active.saturating_add(1);
-                out(
-                    Level::Warn,
-                    format_args!("protect: {id} {m} NOT ACTIVE: {why}"),
-                );
-            }
-        }
-    }
-    if v.not_active == 0 {
-        out(
-            Level::Info,
-            format_args!(
-                "{VERDICT_LEAD}{FORMAT_VERSION}: all {} protections active ({} off by conf)",
-                v.counted, v.off
-            ),
-        );
-    } else {
-        out(
-            Level::Warn,
-            format_args!(
-                "{VERDICT_LEAD}{FORMAT_VERSION}: {} of {} NOT ACTIVE; online play {}",
-                v.not_active,
-                v.counted,
-                if v.online_refused {
-                    "refused"
-                } else {
-                    "unaffected"
+        let state = if mode == Mode::Off {
+            off = off.saturating_add(1);
+            RowState::Off
+        } else if world.image_policy_skipped && parts.contains(&IMAGE_POLICY) {
+            RowState::NotLocal { mode: m }
+        } else {
+            counted = counted.saturating_add(1);
+            match first_missing(parts, world) {
+                None => RowState::Active { mode: m },
+                Some(reason) => {
+                    not_active = not_active.saturating_add(1);
+                    RowState::NotActive { mode: m, reason }
                 }
-            ),
-        );
+            }
+        };
+        let level = match state {
+            RowState::NotActive { .. } => Level::Warn,
+            _ => Level::Info,
+        };
+        out(level, format_args!("{}", Row { id, state }));
     }
-    v
+    let (level, verdict) = if not_active == 0 {
+        (Level::Info, Verdict::AllActive { counted, off })
+    } else {
+        let online_refused = world.auth.is_err();
+        (
+            Level::Warn,
+            Verdict::NotActive {
+                not_active,
+                counted,
+                online_refused,
+            },
+        )
+    };
+    out(level, format_args!("{verdict}"));
+    verdict
 }
 
 #[cfg(test)]
@@ -465,19 +431,17 @@ mod tests {
     use super::*;
     use crate::report::AuthDown;
 
-    struct Lines(Vec<(Level, String)>);
-
     fn run(rows: &[(&str, &[Part])], w: &World<'_>) -> (Verdict, Vec<String>) {
-        let mut lines = Lines(Vec::new());
-        let v = render_rows(rows, w, &mut |l, a| lines.0.push((l, a.to_string())));
-        (v, lines.0.into_iter().map(|(_, s)| s).collect())
+        let mut lines = Vec::new();
+        let v = render_rows(rows, w, &mut |_, a| lines.push(a.to_string()));
+        (v, lines)
     }
 
     fn world<'a>(
         live: &'a dyn Fn(&str) -> bool,
         status: &'a dyn Fn(&str) -> Option<i32>,
         patch: &'a dyn Fn(&str) -> bool,
-        auth: Result<(), &'a AuthDown>,
+        auth: Result<(), AuthDown>,
         mode: &'a dyn Fn(&str) -> Option<Mode>,
     ) -> World<'a> {
         World {
@@ -502,6 +466,12 @@ mod tests {
         ("TST-006", &[Part::ArxanBypass]),
     ];
 
+    const ONE_DOWN: Verdict = Verdict::NotActive {
+        not_active: 1,
+        counted: 1,
+        online_refused: false,
+    };
+
     #[test]
     fn all_live_reads_all_active() {
         let (v, lines) = run(
@@ -520,15 +490,7 @@ mod tests {
                 "protect: checklist v1: all 6 protections active (0 off by conf)",
             ]
         );
-        assert_eq!(
-            v,
-            Verdict {
-                counted: 6,
-                not_active: 0,
-                off: 0,
-                online_refused: false
-            }
-        );
+        assert_eq!(v, Verdict::AllActive { counted: 6, off: 0 });
     }
 
     #[test]
@@ -541,7 +503,7 @@ mod tests {
             lines[0],
             "protect: TST-001 enforce NOT ACTIVE: hook hkA not installed (MH_STATUS=9)"
         );
-        assert_eq!(v.not_active, 1);
+        assert_eq!(v, ONE_DOWN);
     }
 
     #[test]
@@ -566,7 +528,7 @@ mod tests {
             lines[0],
             "protect: TST-002 enforce NOT ACTIVE: hook hkB not installed (MH_STATUS=3)"
         );
-        assert_eq!(v.not_active, 1);
+        assert_eq!(v, ONE_DOWN);
     }
 
     #[test]
@@ -582,33 +544,32 @@ mod tests {
         );
         assert_eq!(lines[0], "protect: TST-001 off");
         assert!(lines[1].starts_with("protect: TST-002 observe NOT ACTIVE"));
-        assert_eq!(
-            v,
-            Verdict {
-                counted: 1,
-                not_active: 1,
-                off: 1,
-                online_refused: false
-            }
-        );
+        assert_eq!(v, ONE_DOWN);
     }
 
     #[test]
     fn auth_worker_down_names_the_reason() {
-        let down = AuthDown::Worker;
+        let down = Err(AuthDown::Worker);
         let (v, lines) = run(
             &ROWS[3..4],
-            &world(&|_| true, &|_| None, &|_| true, Err(&down), &|_| None),
+            &world(&|_| true, &|_| None, &|_| true, down, &|_| None),
         );
         assert_eq!(
             lines[0],
             "protect: TST-004 enforce NOT ACTIVE: peer authentication not running (handshake worker not started)"
         );
-        assert!(v.online_refused);
-        let down = AuthDown::Hooks(crate::hooks::MissingHooks(0b11));
+        assert_eq!(
+            v,
+            Verdict::NotActive {
+                not_active: 1,
+                counted: 1,
+                online_refused: true
+            }
+        );
+        let down = Err(AuthDown::Hooks(crate::hooks::MissingHooks(0b11)));
         let (_, lines) = run(
             &ROWS[3..4],
-            &world(&|_| true, &|_| None, &|_| true, Err(&down), &|_| None),
+            &world(&|_| true, &|_| None, &|_| true, down, &|_| None),
         );
         assert_eq!(
             lines[0],
@@ -629,7 +590,7 @@ mod tests {
             lines[0],
             "protect: TST-003 enforce NOT ACTIVE: patch p1 not applied"
         );
-        assert_eq!(v.not_active, 1);
+        assert_eq!(v, ONE_DOWN);
         let w = World {
             arxan_ok: false,
             ..world(&|_| true, &|_| None, &|_| true, Ok(()), &|_| None)
@@ -649,10 +610,10 @@ mod tests {
             lines.last().unwrap(),
             "protect: checklist v1: all 5 protections active (1 off by conf)"
         );
-        let down = AuthDown::Steam;
+        let down = Err(AuthDown::Steam);
         let (_, lines) = run(
             ROWS,
-            &world(&|n| n != "hkB", &|_| None, &|_| true, Err(&down), &|_| None),
+            &world(&|n| n != "hkB", &|_| None, &|_| true, down, &|_| None),
         );
         assert_eq!(
             lines.last().unwrap(),
@@ -666,6 +627,19 @@ mod tests {
             lines.last().unwrap(),
             "protect: checklist v1: 1 of 6 NOT ACTIVE; online play unaffected"
         );
+    }
+
+    #[test]
+    fn only_an_active_row_counts_as_active() {
+        assert!(is_active_row("protect: TST-001 enforce active"));
+        for other in [
+            "protect: TST-001 off",
+            "protect: TST-001 enforce NOT ACTIVE: its worker is not active",
+            "protect: TST-001 observe skipped: game or patch folder is not local",
+            "protect: checklist v1: all 1 protections active (0 off by conf)",
+        ] {
+            assert!(!is_active_row(other), "{other}");
+        }
     }
 
     #[test]
@@ -698,7 +672,7 @@ mod tests {
                 match p {
                     Part::Hook(h) => assert!(hooks.contains(h), "{id}: {h}"),
                     Part::Patch(n) => assert!(
-                        RECORDED.contains(n)
+                        recorded().any(|r| r == *n)
                             || [PATCH_STEAM_SWAPS, PATCH_EXCEPTION_HOOK, PATCH_IAT_HOOK]
                                 .contains(n),
                         "{id}: {n}"
@@ -711,13 +685,12 @@ mod tests {
 
     #[test]
     fn every_line_fits_a_log_line() {
-        let down = AuthDown::Filters(21);
         let mut longest = 0;
         let w = world(
             &|_| false,
             &|_| Some(i32::MIN),
             &|_| false,
-            Err(&down),
+            Err(AuthDown::Filters(21)),
             &|_| None,
         );
         render(&w, &mut |_, a| longest = longest.max(a.to_string().len()));
@@ -736,31 +709,14 @@ mod tests {
             lines[0],
             "protect: TST-007 enforce NOT ACTIVE: config watcher not running"
         );
-        assert_eq!(v.not_active, 1);
-    }
-
-    #[test]
-    fn recorded_names_are_the_install_data() {
-        let patches: Vec<&str> = game_data::patches::MEMORY_PATCHES
-            .iter()
-            .map(|p| p.name)
-            .collect();
-        let dvars: Vec<&str> = crate::lifecycle::writes::DVAR_WRITES
-            .iter()
-            .map(|w| w.name.to_str().unwrap())
-            .collect();
-        assert_eq!(DVAR_PATCH_NAMES[..], dvars[..]);
-        let mut want = patches;
-        want.extend(dvars);
-        want.push(PATCH_LOBBY_VMT);
-        want.push(crate::image_load_policy::PATCH_NAME);
-        assert_eq!(RECORDED[..], want[..]);
+        assert_eq!(v, ONE_DOWN);
     }
 
     #[test]
     fn install_results_start_unapplied_and_keep_what_is_recorded() {
         let r = InstallResults::new();
-        assert!(RECORDED.iter().all(|n| !r.applied(n)));
+        assert_eq!(recorded().count(), RECORDED);
+        assert!(recorded().all(|n| !r.applied(n)));
         r.record("g_allowvote", true);
         assert!(r.applied("g_allowvote"));
         r.record("g_allowvote", false);

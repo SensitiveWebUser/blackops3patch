@@ -30,8 +30,8 @@ pub fn all() -> Vec<Entry> {
             SCR_GSC_OBJ_LINK,
             scr_gsc_obj_link_hook
         ),
-        row!(crate::net::prefix, PREP_WRITE_MSG, hk_prep_write_msg),
-        row!(crate::net::prefix, PREP_READ_MSG, hk_prep_read_msg),
+        row!(crate::net::prep_msg, PREP_WRITE_MSG, hk_prep_write_msg),
+        row!(crate::net::prep_msg, PREP_READ_MSG, hk_prep_read_msg),
         row!(crate::game::misc_hooks, BUILD_TITLE, hk_build_title),
         row!(crate::game::misc_hooks, SYSTEM_INFO, hk_system_info),
         row!(crate::net::print, GET_MSG_TYPE_NAME, hk_get_msg_type_name),
@@ -363,6 +363,25 @@ mod tests {
     }
 
     #[test]
+    fn a_gated_hook_is_in_its_protections_checklist_row() {
+        use crate::lifecycle::checklist::{NEEDS, Part};
+        let mut seen = 0;
+        for e in all() {
+            for sw in e.gate {
+                seen += 1;
+                let row = NEEDS.iter().find(|(id, _)| *id == sw.id());
+                let hook = Part::Hook(e.slot.name());
+                assert!(
+                    row.is_some_and(|(_, parts)| parts.contains(&hook)),
+                    "{}: {hook:?}",
+                    sw.id()
+                );
+            }
+        }
+        assert!(seen > 0);
+    }
+
+    #[test]
     fn the_creation_order_holds() {
         let have = names();
         assert_eq!(have.first().copied(), Some("hkScr_GscObjLink"));
@@ -650,7 +669,7 @@ mod tests {
             (
                 "hkHks_IoProcessOpen",
                 a::HKS_IO_PROCESS_OPEN,
-                N,
+                P,
                 &[&STEAM_036],
             ),
             ("hkLoad_Stream", a::LOAD_STREAM, N, &[&STEAM_037]),
@@ -690,15 +709,13 @@ mod tests {
     }
 
     #[test]
-    fn auth_set_names_exist_in_the_table() {
-        let all = all();
-        for name in crate::hooks::AUTH_SET {
-            let rows: Vec<&Entry> = all.iter().filter(|e| e.slot.name() == name).collect();
-            assert_eq!(rows.len(), 1, "{name}");
-            let [e] = rows.as_slice() else { unreachable!() };
-            assert!(e.slot.protective(), "{name}");
-            assert!(e.gate.is_empty(), "{name}");
-        }
+    fn the_hooked_addresses_are_the_ones_marked_as_hooks() {
+        let hooks = a::ALL.iter().filter(|e| e.kind == a::Kind::Hook);
+        let mut marked: Vec<u32> = hooks.map(|e| e.rva.0).collect();
+        let mut hooked: Vec<u32> = all().iter().map(|e| e.slot.target().0).collect();
+        marked.sort_unstable();
+        hooked.sort_unstable();
+        assert_eq!(hooked, marked);
     }
 
     #[test]
@@ -721,24 +738,9 @@ mod tests {
 
     #[test]
     fn every_ungated_protective_hook_is_online_or_left_out_on_purpose() {
-        const LEFT_OUT: [&str; 32] = [
-            "hkqmemcpy",
-            "hkflsomeWeirdCharacterIndex",
+        const LEFT_OUT: [&str; 17] = [
             "hkUI_CountTextLines",
             "hkLiveSteam_InitServer",
-            "hkUI_Model_GetModelFromPath_0",
-            "hkUI_Model_GetModelFromPath",
-            "hkUI_Model_CreateModelFromPath",
-            "hkUI_Model_AllocateNode",
-            "hkLobbyMsgRW_PrintMessage",
-            "hkLobbyMsgRW_PrintDebugMessage",
-            "hkExecLuaCMD",
-            "hkLivePresence_Serialize",
-            "hkLiveInvites_AcceptInvite",
-            "hkLiveInvites_SendJoinInfo",
-            "hkLiveInvites_JoinMessageAction",
-            "hkUI_BrowserOpen",
-            "hkCinematic_StartPlayback",
             "hkDemo_AddXAnim",
             "hkHks_PackageLoadlib",
             "hkHavokVisualDebugger_serve",
@@ -765,12 +767,27 @@ mod tests {
     }
 
     #[test]
+    fn only_a_beta_has_a_gated_hook() {
+        for e in all() {
+            for sw in e.gate {
+                assert_eq!(
+                    sw.stage(),
+                    crate::protections::Stage::Beta,
+                    "{}: remove the gate of {} and mark the hook `.protective()`, then add it to \
+                     ONLINE_EXTRA when it filters remote input, or else to LEFT_OUT",
+                    sw.id(),
+                    e.slot.name()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_connect_worker_is_outside_the_online_set() {
         assert_eq!(
             crate::net::auth::dedicated::INITIATION_SET,
             ["hkLobbyJoinSource_IP"]
         );
-        assert!(!crate::hooks::ONLINE_EXTRA.contains(&"hkLobbyJoinSource_IP"));
         assert!(!crate::hooks::online_set().any(|n| n == "hkLobbyJoinSource_IP"));
     }
 }

@@ -3,6 +3,7 @@
 
 use contracts::conf::{istream_int, last_value};
 use game_data::{Memory, MemoryExt};
+use pe::header::*;
 use std::io::{self, Write};
 
 pub const PAGE: usize = 4096;
@@ -11,20 +12,13 @@ pub fn partial_name(file: &str) -> String {
     format!("{file}.partial")
 }
 
-/// A dump that is encrypted or has holes has its own name, so it never replaces a good one.
+/// The name for a dump. One that is encrypted or has holes must never get the name of a good one.
 pub fn dump_file(decrypted: bool, unreadable: u32) -> &'static str {
     if decrypted && unreadable == 0 {
         contracts::files::DEVDUMP_FILE
     } else {
         "BlackOps3.unusable.devdump.bin"
     }
-}
-
-const PAGE_NOACCESS: u32 = 0x01;
-const PAGE_GUARD: u32 = 0x100;
-
-pub fn region_readable(r: &game_data::arxan::RegionInfo) -> bool {
-    r.committed && r.protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,8 +29,7 @@ pub enum Plan {
     DrillCrash,
 }
 
-/// A build the patch does not know cannot be installed on, so it is dumped without being asked.
-/// The drills run paths that a normal start never reaches.
+/// What to do for the `devdump` setting. A build the patch does not know is always dumped.
 pub fn plan(conf: Option<&[u8]>, known_build: bool) -> Plan {
     let asked = conf
         .and_then(|c| last_value(c, contracts::conf::DEVDUMP_KEY))
@@ -185,7 +178,6 @@ pub fn run_image_only(env: &impl ImageOnly) {
     }
 }
 
-/// What to check for the errors a dump is likely to meet.
 pub fn failure_hint(kind: io::ErrorKind) -> &'static str {
     use io::ErrorKind as K;
     match kind {
@@ -199,37 +191,9 @@ pub fn failure_hint(kind: io::ErrorKind) -> &'static str {
     }
 }
 
-const E_LFANEW: usize = 60;
-const COFF_FROM_NT: usize = 4;
-const OPT_FROM_NT: usize = 24;
-const COFF_NUMBER_OF_SECTIONS: usize = 2;
-const COFF_SIZE_OF_OPTIONAL_HEADER: usize = 16;
 const OPT_SECTION_ALIGNMENT: usize = 32;
 const OPT_FILE_ALIGNMENT: usize = 36;
-const OPT_SIZE_OF_HEADERS: usize = 60;
-const OPT_NUMBER_OF_RVA_AND_SIZES: usize = 108;
-const OPT_DATA_DIRECTORIES: usize = 112;
 const DIR_SECURITY: usize = 4;
-const SECTION_HEADER_SIZE: usize = 40;
-const SEC_VIRTUAL_SIZE: usize = 8;
-const SEC_VIRTUAL_ADDRESS: usize = 12;
-const SEC_SIZE_OF_RAW_DATA: usize = 16;
-const SEC_POINTER_TO_RAW_DATA: usize = 20;
-
-fn field<const N: usize>(b: &[u8], at: usize) -> Result<[u8; N], pe::Error> {
-    at.checked_add(N)
-        .and_then(|end| b.get(at..end))
-        .and_then(|s| s.try_into().ok())
-        .ok_or(pe::Error::Truncated)
-}
-
-fn get_u16(b: &[u8], at: usize) -> Result<u16, pe::Error> {
-    field(b, at).map(u16::from_le_bytes)
-}
-
-fn get_u32(b: &[u8], at: usize) -> Result<u32, pe::Error> {
-    field(b, at).map(u32::from_le_bytes)
-}
 
 fn put_u32(b: &mut [u8], at: usize, v: u32) -> Result<(), pe::Error> {
     at.checked_add(4)
@@ -239,44 +203,45 @@ fn put_u32(b: &mut [u8], at: usize, v: u32) -> Result<(), pe::Error> {
     Ok(())
 }
 
-fn at(base: usize, off: usize) -> Result<usize, pe::Error> {
-    base.checked_add(off).ok_or(pe::Error::Truncated)
-}
-
-/// Headers rewritten for the mapped-layout file. The certificate directory is cleared: it holds
-/// a file offset, not an RVA, so it would point at unrelated bytes.
+/// The headers for a file laid out as in memory, with the certificate directory cleared.
 pub fn rebuild_headers(headers: &[u8]) -> Result<Vec<u8>, pe::Error> {
-    pe::Pe::parse(headers, pe::Layout::Mapped)?;
+    let parsed = pe::Pe::parse(headers, pe::Layout::Mapped)?;
     let mut out = headers.to_vec();
-    let nt = usize::try_from(get_u32(headers, E_LFANEW)?).map_err(|_| pe::Error::BadLfanew)?;
-    let coff = at(nt, COFF_FROM_NT)?;
-    let opt = at(nt, OPT_FROM_NT)?;
-    let sections = get_u16(headers, at(coff, COFF_NUMBER_OF_SECTIONS)?)?;
-    let size_of_opt = get_u16(headers, at(coff, COFF_SIZE_OF_OPTIONAL_HEADER)?)?;
+    let nt = usize::try_from(read_u32(headers, E_LFANEW)?).map_err(|_| pe::Error::BadLfanew)?;
+    let coff = offset(nt, COFF_FROM_NT)?;
+    let opt = offset(nt, OPT_FROM_NT)?;
+    let size_of_opt = read_u16(headers, offset(coff, COFF_SIZE_OF_OPTIONAL_HEADER)?)?;
 
-    let section_alignment = get_u32(headers, at(opt, OPT_SECTION_ALIGNMENT)?)?;
-    put_u32(&mut out, at(opt, OPT_FILE_ALIGNMENT)?, section_alignment)?;
+    let section_alignment = read_u32(headers, offset(opt, OPT_SECTION_ALIGNMENT)?)?;
+    put_u32(
+        &mut out,
+        offset(opt, OPT_FILE_ALIGNMENT)?,
+        section_alignment,
+    )?;
 
-    let dirs = get_u32(headers, at(opt, OPT_NUMBER_OF_RVA_AND_SIZES)?)?;
+    let dirs = read_u32(headers, offset(opt, OPT_NUMBER_OF_RVA_AND_SIZES)?)?;
     if usize::try_from(dirs).is_ok_and(|n| n > DIR_SECURITY) {
-        let entry = at(opt, OPT_DATA_DIRECTORIES + DIR_SECURITY * 8)?;
+        let entry = offset(opt, OPT_DATA_DIRECTORIES + DIR_SECURITY * 8)?;
         put_u32(&mut out, entry, 0)?;
-        put_u32(&mut out, at(entry, 4)?, 0)?;
+        put_u32(&mut out, offset(entry, 4)?, 0)?;
     }
 
-    let mut s = at(opt, usize::from(size_of_opt))?;
+    let mut s = offset(opt, usize::from(size_of_opt))?;
     let mut first_va = u32::MAX;
-    for _ in 0..sections {
-        let virtual_size = get_u32(headers, at(s, SEC_VIRTUAL_SIZE)?)?;
-        let virtual_address = get_u32(headers, at(s, SEC_VIRTUAL_ADDRESS)?)?;
-        put_u32(&mut out, at(s, SEC_SIZE_OF_RAW_DATA)?, virtual_size)?;
-        put_u32(&mut out, at(s, SEC_POINTER_TO_RAW_DATA)?, virtual_address)?;
-        first_va = first_va.min(virtual_address);
-        s = at(s, SECTION_HEADER_SIZE)?;
+    for section in parsed.sections() {
+        let rva = section.virtual_address;
+        put_u32(
+            &mut out,
+            offset(s, SEC_SIZE_OF_RAW_DATA)?,
+            section.virtual_size,
+        )?;
+        put_u32(&mut out, offset(s, SEC_POINTER_TO_RAW_DATA)?, rva)?;
+        first_va = first_va.min(rva);
+        s = offset(s, SECTION_HEADER_SIZE)?;
     }
 
-    let soh_at = at(opt, OPT_SIZE_OF_HEADERS)?;
-    let soh = get_u32(headers, soh_at)?;
+    let soh_at = offset(opt, OPT_SIZE_OF_HEADERS)?;
+    let soh = read_u32(headers, soh_at)?;
     let rounded = match section_alignment {
         0 => soh,
         a => soh.div_ceil(a).saturating_mul(a),
@@ -332,12 +297,7 @@ pub mod live {
 
     impl ImageOnly for LiveImage {
         fn show_unprotected_notice(&self) {
-            let spawned = std::thread::Builder::new()
-                .name(String::from("blackops3patch-notice"))
-                .spawn(|| crate::report::show_warning_box(UNPROTECTED_NOTICE));
-            if let Err(e) = spawned {
-                logging::warn!("devdump: unprotected notice not shown ({e})");
-            }
+            crate::report::spawn_warning_box(UNPROTECTED_NOTICE.to_owned());
         }
         fn show_failed_notice(&self) {
             crate::report::show_warning_box(FAILED_NOTICE);
@@ -366,13 +326,15 @@ pub mod live {
             Plan::Install => crate::lifecycle::run_patching(lc, act),
             _ if STARTED.swap(true, Ordering::AcqRel) => {}
             Plan::Dump => start_image_only(base),
-            Plan::DrillUnknownVersion => {
-                crate::paths::create_data_dir();
-                act.record_start(contracts::start::Start::UnsupportedBuild);
-                act.report_install_failure(false, "drill");
-            }
+            Plan::DrillUnknownVersion => drill_unknown_version(act),
             Plan::DrillCrash => drill_crash(lc, act),
         }
+    }
+
+    pub(super) fn drill_unknown_version(act: &impl crate::lifecycle::Activation) {
+        start_log();
+        act.record_start(contracts::start::Start::UnsupportedBuild);
+        act.report_install_failure(false, "drill");
     }
 
     const DRILL_CRASH_STEP_S: u64 = 10;
@@ -399,17 +361,21 @@ pub mod live {
         note(format_args!(
             "exception hook in place: {hook}, last-chance filter in place: {filter}"
         ));
-        crate::mem::raise_access_violation("devdump: crash drill")
+        crate::mem::raise_access_violation()
     }
 
     fn note(line: core::fmt::Arguments<'_>) {
         crate::exceptions::write_log_line(format_args!("devdump: crash drill, {line}"));
     }
 
-    fn start_image_only(base: usize) {
+    fn start_log() {
         crate::paths::create_data_dir();
         crate::log_target().set_banner(format_args!("{}", contracts::version::VERSION_FULL));
         logging::install(crate::log_target());
+    }
+
+    fn start_image_only(base: usize) {
+        start_log();
         logging::set_enabled(true);
         logging::event(
             contracts::start::TAG,
@@ -446,9 +412,7 @@ pub mod live {
 
     fn save(base: usize, data_dir: &Path, decrypted: bool) -> io::Result<u32> {
         logging::info!("devdump: reading the game's header");
-        let mem = crate::mem::ProbedMemory;
-        let ids = pe::header_ids(&game_data::memory::MappedImage { mem: &mem, base })
-            .ok_or(io::ErrorKind::InvalidData)?;
+        let ids = pe::header_ids(&crate::mem::image_at(base)).ok_or(io::ErrorKind::InvalidData)?;
         let folder = contracts::files::dump_folder(ids.time_date_stamp);
         let dir = data_dir.join(&folder);
         logging::info!("devdump: creating the folder {folder}");
@@ -491,7 +455,7 @@ pub mod live {
             if done.is_multiple_of(PROGRESS_BYTES) {
                 logging::info!("devdump: at {done} of {size} bytes");
             }
-            crate::mem::query(addr).is_some_and(|r| region_readable(&r))
+            crate::mem::query(addr).is_some_and(|r| r.accessible())
         };
         let unreadable = copy_pages(&mem, readable, base, size, &headers, &mut w)?;
         w.into_inner()?.sync_all()?;
@@ -504,6 +468,8 @@ mod tests {
     use super::*;
     use game_data::memory::fake::FakeMemory;
     use pe::test_image::{Spec, build};
+
+    const BASE: usize = 0x1_4000_0000;
 
     fn mapped() -> pe::test_image::Built {
         build(
@@ -529,7 +495,7 @@ mod tests {
         }
         let opt = img.offsets.opt;
         assert_eq!(
-            get_u32(&rebuilt, opt + OPT_FILE_ALIGNMENT),
+            read_u32(&rebuilt[..], opt + OPT_FILE_ALIGNMENT),
             Ok(pe::test_image::SECTION_ALIGN)
         );
         let mut dump = img.bytes.clone();
@@ -550,8 +516,8 @@ mod tests {
         put_u32(&mut hdr, entry, 0x3000).unwrap();
         put_u32(&mut hdr, entry + 4, 0x80).unwrap();
         let rebuilt = rebuild_headers(&hdr).unwrap();
-        assert_eq!(get_u32(&rebuilt, entry), Ok(0));
-        assert_eq!(get_u32(&rebuilt, entry + 4), Ok(0));
+        assert_eq!(read_u32(&rebuilt[..], entry), Ok(0));
+        assert_eq!(read_u32(&rebuilt[..], entry + 4), Ok(0));
     }
 
     #[test]
@@ -563,7 +529,6 @@ mod tests {
 
     #[test]
     fn unreadable_page_is_zero_filled_and_counted() {
-        const BASE: usize = 0x1_4000_0000;
         let mut mem = FakeMemory::new();
         mem.map(BASE, &[0xAA; PAGE]);
         mem.map(BASE + 2 * PAGE, &[0xCC; PAGE]);
@@ -581,7 +546,6 @@ mod tests {
 
     #[test]
     fn page_the_region_check_rejects_is_skipped_unread() {
-        const BASE: usize = 0x1_4000_0000;
         let mut mem = FakeMemory::new();
         mem.map(BASE, &[0xAA; 3 * PAGE]);
         let mut out = Vec::new();
@@ -597,29 +561,20 @@ mod tests {
     }
 
     #[test]
-    fn region_readable_rejects_guard_noaccess_and_uncommitted() {
-        let r = |committed, protect| game_data::arxan::RegionInfo {
-            base: 0,
-            size: PAGE,
-            committed,
-            protect,
-        };
-        assert!(region_readable(&r(true, 0x02)));
-        assert!(region_readable(&r(true, 0x20)));
-        assert!(!region_readable(&r(true, 0x01)));
-        assert!(!region_readable(&r(true, 0x104)));
-        assert!(!region_readable(&r(false, 0x02)));
-    }
-
-    #[test]
     fn size_of_headers_rounds_up_to_the_new_alignment_capped_at_the_first_section() {
         let img = mapped();
-        let soh = img.offsets.opt + 60;
+        let soh = img.offsets.opt + OPT_SIZE_OF_HEADERS;
         let hdr = &img.bytes[..pe::test_image::SIZE_OF_HEADERS as usize];
-        assert_eq!(get_u32(&rebuild_headers(hdr).unwrap(), soh), Ok(0x1000));
+        assert_eq!(
+            read_u32(&rebuild_headers(hdr).unwrap()[..], soh),
+            Ok(0x1000)
+        );
         let mut big = hdr.to_vec();
         put_u32(&mut big, img.offsets.opt + OPT_SECTION_ALIGNMENT, 0x4000).unwrap();
-        assert_eq!(get_u32(&rebuild_headers(&big).unwrap(), soh), Ok(0x1000));
+        assert_eq!(
+            read_u32(&rebuild_headers(&big).unwrap()[..], soh),
+            Ok(0x1000)
+        );
     }
 
     #[test]
@@ -656,8 +611,6 @@ mod tests {
             assert!(bad.ends_with(".devdump.bin"));
         }
     }
-
-    const BASE: usize = 0x1_4000_0000;
 
     fn with_functions(starts: [u8; 4]) -> FakeMemory {
         const TEXT: u32 = 0x1000;
@@ -704,7 +657,7 @@ mod tests {
     struct Env<F: Fn(u32) -> Option<u32>> {
         percent: F,
         slept: core::cell::Cell<u32>,
-        dumps: core::cell::Cell<u32>,
+        dumps: core::cell::RefCell<Vec<bool>>,
         written: Option<u32>,
         warned: core::cell::Cell<bool>,
         notices: core::cell::Cell<u32>,
@@ -714,7 +667,7 @@ mod tests {
 
     impl<F: Fn(u32) -> Option<u32>> ImageOnly for Env<F> {
         fn show_unprotected_notice(&self) {
-            assert_eq!((self.slept.get(), self.dumps.get()), (0, 0));
+            assert!(self.slept.get() == 0 && self.dumps.borrow().is_empty());
             self.notices.set(self.notices.get() + 1);
         }
         fn show_failed_notice(&self) {
@@ -724,7 +677,7 @@ mod tests {
             (self.percent)(self.slept.get())
         }
         fn sleep_one_second(&self) {
-            assert_eq!(self.dumps.get(), 0);
+            assert!(self.dumps.borrow().is_empty());
             self.slept.set(self.slept.get() + 1);
         }
         fn log(&self, level: logging::Level, line: core::fmt::Arguments<'_>) {
@@ -732,8 +685,8 @@ mod tests {
                 .set(self.warned.get() || level != logging::Level::Info);
             self.lines.borrow_mut().push(line.to_string());
         }
-        fn dump(&self, _decrypted: bool) -> Option<u32> {
-            self.dumps.set(self.dumps.get() + 1);
+        fn dump(&self, decrypted: bool) -> Option<u32> {
+            self.dumps.borrow_mut().push(decrypted);
             self.written
         }
     }
@@ -753,10 +706,10 @@ mod tests {
         e
     }
 
-    fn wait(percent: impl Fn(u32) -> Option<u32>) -> (u32, u32, bool) {
+    fn wait(percent: impl Fn(u32) -> Option<u32>) -> (u32, usize, bool) {
         let e = run(percent, Some(0));
         assert_eq!(e.notices.get(), 1, "one notice, whatever the wait does");
-        (e.slept.get(), e.dumps.get(), e.warned.get())
+        (e.slept.get(), e.dumps.borrow().len(), e.warned.get())
     }
 
     #[test]
@@ -821,6 +774,7 @@ mod tests {
             let lines = e.lines.borrow();
             assert!(lines.last().unwrap().starts_with(want), "{lines:#?}");
             assert_eq!(e.failures.get(), failures);
+            assert_eq!(*e.dumps.borrow(), [percent >= DECRYPTED_PERCENT]);
         }
     }
 
@@ -849,7 +803,7 @@ mod tests {
     fn dump_in(tag: &str, prepare: impl Fn(&std::path::Path)) -> (bool, Vec<(String, Vec<u8>)>) {
         let base = crate::paths::exe_base();
         let ids = game_data::build_detect::report_ids(&crate::mem::ProbedMemory, base).unwrap();
-        let data = std::env::temp_dir().join(format!("bo3p-devdump-{tag}-{}", std::process::id()));
+        let data = crate::test_dir::TempDir::new(&format!("devdump-{tag}"));
         let dir = data.join(contracts::files::dump_folder(ids.time_date_stamp));
         std::fs::create_dir_all(&dir).unwrap();
         prepare(&dir);
@@ -864,7 +818,6 @@ mod tests {
             })
             .collect();
         files.sort();
-        std::fs::remove_dir_all(&data).unwrap();
         (ok, files)
     }
 
@@ -905,5 +858,28 @@ mod tests {
         });
         assert!(!ok);
         assert!(files.iter().all(|(name, _)| !name.ends_with(".partial")));
+    }
+
+    #[cfg(windows)]
+    const CASE: &str = "BO3P_DEVDUMP_CASE";
+
+    #[cfg(windows)]
+    #[test]
+    fn child() {
+        if std::env::var_os(CASE).is_some() {
+            live::drill_unknown_version(&crate::lifecycle::live::Live);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_unknown_version_drill_is_logged() {
+        let test = "devdump::tests::child";
+        let mut child = crate::test_child::TestChild::start_in_own_folder(test, CASE, "drill");
+        let start = contracts::start::Start::UnsupportedBuild.text();
+        child.until(|c| {
+            let log = c.read(contracts::files::TRACE_LOG);
+            (log.contains(start) && log.contains(crate::journal::NOTE)).then_some(())
+        });
     }
 }

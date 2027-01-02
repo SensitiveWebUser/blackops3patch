@@ -25,30 +25,3 @@ impl fmt::Display for Session {
         )
     }
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HookCounts {
-    pub created: usize,
-    pub failed: usize,
-    pub protective_failed: usize,
-}
-
-impl HookCounts {
-    pub fn of(r: &crate::hooks::Report) -> Self {
-        Self {
-            created: r.created,
-            failed: r.failed,
-            protective_failed: r.protective_not_live(),
-        }
-    }
-}
-
-impl fmt::Display for HookCounts {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "session: hooks created={} failed={} protective_failed={}",
-            self.created, self.failed, self.protective_failed
-        )
-    }
-}

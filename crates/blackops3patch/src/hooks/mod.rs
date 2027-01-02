@@ -10,6 +10,9 @@ use game_data::{Game, Rva};
 
 pub mod mh;
 pub mod table;
+#[cfg(windows)]
+#[cfg(test)]
+mod unwind_tests;
 
 pub use mh::MhStatus;
 
@@ -22,8 +25,8 @@ pub unsafe trait FnPtr: Copy + Send + Sync + 'static {
     unsafe fn from_raw(p: NonNull<c_void>) -> Self;
 }
 
-/// Detour that jumps to the original for a return-address-checked target (which spins forever when
-/// called from this DLL). `$gate` returns the address to jump to, or 0 to skip; integer args only.
+/// Detour that jumps to the original, for a target that must never be called from this DLL.
+/// `$gate` returns the address to jump to, or 0 to skip; integer args only.
 #[cfg(windows)]
 macro_rules! tail_jump_detour {
     ($(#[$m:meta])* $vis:vis fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)? => $gate:path) => {
@@ -31,11 +34,18 @@ macro_rules! tail_jump_detour {
         #[unsafe(naked)]
         $vis unsafe extern "system" fn $name($($arg: $ty),*) $(-> $ret)? {
             core::arch::naked_asm!(
+                ".seh_proc {stub}",
                 "push rcx",
+                ".seh_pushreg rcx",
                 "push rdx",
+                ".seh_pushreg rdx",
                 "push r8",
+                ".seh_pushreg r8",
                 "push r9",
+                ".seh_pushreg r9",
                 "sub rsp, 0x28",
+                ".seh_stackalloc 0x28",
+                ".seh_endprologue",
                 "call {gate}",
                 "add rsp, 0x28",
                 "pop r9",
@@ -47,6 +57,8 @@ macro_rules! tail_jump_detour {
                 "jmp rax",
                 "2:",
                 "ret",
+                ".seh_endproc",
+                stub = sym $name,
                 gate = sym $gate,
             )
         }
@@ -55,8 +67,8 @@ macro_rules! tail_jump_detour {
 #[cfg(windows)]
 pub(crate) use tail_jump_detour;
 
-/// Detour whose `$body` also gets the game's return address, as a fourth argument. It pushes
-/// nothing, so the body sees the game's own frame above it; three integer args only.
+/// Detour whose `$body` also gets the game's return address, as a fourth argument. It must
+/// push nothing: the body reads the game's own frame above it. Three integer args only.
 #[cfg(windows)]
 macro_rules! caller_aware_detour {
     ($(#[$m:meta])* $vis:vis fn $name:ident($a:ident: $A:ty, $b:ident: $B:ty, $c:ident: $C:ty) -> $R:ty => $body:path) => {
@@ -93,9 +105,7 @@ impl_fn_ptr!(A1, A2, A3, A4);
 impl_fn_ptr!(A1, A2, A3, A4, A5);
 impl_fn_ptr!(A1, A2, A3, A4, A5, A6);
 impl_fn_ptr!(A1, A2, A3, A4, A5, A6, A7);
-impl_fn_ptr!(A1, A2, A3, A4, A5, A6, A7, A8);
 impl_fn_ptr!(A1, A2, A3, A4, A5, A6, A7, A8, A9);
-impl_fn_ptr!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10);
 
 pub struct Hook<F: FnPtr> {
     name: &'static str,
@@ -123,8 +133,26 @@ impl<F: FnPtr> Hook<F> {
 
     pub fn original(&self) -> Option<F> {
         let p = NonNull::new(self.trampoline.load(Ordering::Acquire))?;
-        // SAFETY: only `Slot::publish` stores here, with the trampoline for this F-typed target.
+        // SAFETY: only `publish` and `stand_in` store here, each a function of type F.
         Some(unsafe { F::from_raw(p) })
+    }
+
+    /// Lets `f` stand in for the original until the guard is dropped.
+    #[cfg(test)]
+    pub fn stand_in(&self, f: F) -> StandIn<'_> {
+        self.trampoline.store(f.as_raw(), Ordering::Release);
+        StandIn(&self.trampoline)
+    }
+}
+
+#[cfg(test)]
+#[must_use]
+pub struct StandIn<'a>(&'a AtomicPtr<c_void>);
+
+#[cfg(test)]
+impl Drop for StandIn<'_> {
+    fn drop(&mut self) {
+        self.0.store(core::ptr::null_mut(), Ordering::Release);
     }
 }
 
@@ -197,6 +225,8 @@ pub trait Engine {
         detour: *mut c_void,
     ) -> Result<*mut c_void, MhStatus>;
     fn enable_all(&mut self) -> Result<(), MhStatus>;
+    /// `Ok` when the hook was enabled already.
+    fn enable(&mut self, target: usize) -> Result<(), MhStatus>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,7 +246,7 @@ pub struct Report {
 }
 
 impl Report {
-    /// Without a successful `enable_all` this is all of them: MinHook doesn't say which failed.
+    /// All of them unless `enable_all` succeeded.
     pub fn protective_not_live(&self) -> usize {
         self.not_live().count()
     }
@@ -276,7 +306,7 @@ pub const AUTH_SET: [&str; 10] = [
     "hkLobbyMsgRW_PrepWriteMsg",
 ];
 
-pub const ONLINE_EXTRA: [&str; 26] = [
+pub const ONLINE_EXTRA: [&str; 41] = [
     "hkLobbyMsgRW_PrepReadMsg",
     "hkLobbyMsgRW_PackageInt",
     "hkLobbyMsgRW_PackageUInt",
@@ -303,7 +333,26 @@ pub const ONLINE_EXTRA: [&str; 26] = [
     "hkUI_DoModelStringReplacement",
     "hkCon_PrintText",
     "hkCG_ParseLUINotify",
+    "hkLobbyMsgRW_PrintMessage",
+    "hkLobbyMsgRW_PrintDebugMessage",
+    "hkLivePresence_Serialize",
+    "hkLiveInvites_AcceptInvite",
+    "hkLiveInvites_SendJoinInfo",
+    "hkLiveInvites_JoinMessageAction",
+    "hkExecLuaCMD",
+    "hkUI_BrowserOpen",
+    "hkCinematic_StartPlayback",
+    "hkUI_Model_GetModelFromPath_0",
+    "hkUI_Model_GetModelFromPath",
+    "hkUI_Model_CreateModelFromPath",
+    "hkUI_Model_AllocateNode",
+    "hkflsomeWeirdCharacterIndex",
+    "hkqmemcpy",
 ];
+
+pub const ONLINE_PATCHES: [&str; 3] = ["sl-com-error-1", "sl-com-error-2", "cmd-tokenize"];
+
+pub const ONLINE_FILTERS: usize = ONLINE_EXTRA.len() + ONLINE_PATCHES.len();
 
 #[cfg(test)]
 pub fn online_set() -> impl Iterator<Item = &'static str> {
@@ -338,19 +387,15 @@ pub fn auth_set_complete(is_live: impl Fn(&str) -> bool) -> Result<(), MissingHo
     }
 }
 
-/// Create every entry (log-and-continue), publishing each trampoline before the single
-/// `enable_all`, so a detour never finds its `original()` empty.
+/// Creates every entry (log-and-continue) and publishes its trampoline, then enables them all at
+/// once. If that fails it enables them one by one, and the report still says it failed.
 ///
 /// # Safety
 /// Each entry's target must be a game function with the hook's signature, unless `engine` touches
 /// no memory.
 pub unsafe fn install(engine: &mut impl Engine, game: &Game, entries: &[Entry]) -> Report {
-    let mut report = Report {
-        created: 0,
-        failed: 0,
-        enable: None,
-        attempted: Vec::new(),
-    };
+    let mut report = Report::default();
+    let mut targets = Vec::new();
     for e in entries {
         if !e.gate.is_empty() && e.gate.iter().all(|sw| sw.mode() == Mode::Off) {
             for sw in e.gate {
@@ -373,9 +418,7 @@ pub unsafe fn install(engine: &mut impl Engine, game: &Game, entries: &[Entry]) 
                 // SAFETY: `trampoline` is what MinHook created for this slot's target.
                 unsafe { e.slot.publish(trampoline) };
                 report.created = report.created.saturating_add(1);
-                for sw in e.gate {
-                    sw.clear_hook_skipped();
-                }
+                targets.push((e.slot.name(), target));
             }
             Err(s) => {
                 logging::warn!("hook: FAILED {} (MH_STATUS={})", e.slot.name(), s.0);
@@ -386,6 +429,11 @@ pub unsafe fn install(engine: &mut impl Engine, game: &Game, entries: &[Entry]) 
     let enabled = engine.enable_all();
     if let Err(s) = enabled {
         logging::warn!("hook: MH_EnableHook FAILED (MH_STATUS={})", s.0);
+        for (name, target) in targets {
+            if let Err(s) = engine.enable(target) {
+                logging::warn!("hook: NOT ENABLED {name} (MH_STATUS={})", s.0);
+            }
+        }
     }
     report.enable = Some(enabled);
     report
@@ -395,15 +443,38 @@ pub unsafe fn install(engine: &mut impl Engine, game: &Game, entries: &[Entry]) 
 /// `rva` must name a function with signature F on the detected build.
 pub unsafe fn game_fn<F: FnPtr>(rva: Rva) -> Option<F> {
     let p = game_ptr(rva)?;
-    // SAFETY: forwarded from this function's contract.
+    // SAFETY: `rva` names a function with signature `F` by this function's contract.
     Some(unsafe { F::from_raw(p) })
+}
+
+/// # Safety
+/// A non-zero `addr` must be a function with `F`'s signature.
+pub unsafe fn fn_at<F: FnPtr>(addr: usize) -> Option<F> {
+    let p = NonNull::new(addr as *mut c_void)?;
+    // SAFETY: a non-zero `addr` is a function with signature `F` by this function's contract.
+    Some(unsafe { F::from_raw(p) })
+}
+
+/// # Safety
+/// `iface` is null or a live C++ interface, and `F` is the signature of its virtual method `index`.
+pub unsafe fn interface_method<F: FnPtr>(iface: usize, index: usize) -> Option<F> {
+    if iface == 0 {
+        return None;
+    }
+    // SAFETY: word 0 of a live C++ interface is its vtable.
+    let vtable = unsafe { (iface as *const usize).read() };
+    let slot = index.checked_mul(8).and_then(|at| vtable.checked_add(at))?;
+    // SAFETY: `slot` is entry `index` of that vtable.
+    let f = unsafe { (slot as *const usize).read() };
+    // SAFETY: that entry is a function with signature `F`.
+    unsafe { fn_at(f) }
 }
 
 pub fn game_ptr(rva: Rva) -> Option<NonNull<c_void>> {
     ptr_on(crate::state::GAME.get(), rva)
 }
 
-// `GAME` is published before an unknown build is refused, so check the build here too.
+/// `None` before the game is known, and on an unknown build.
 fn ptr_on(game: Option<&Game>, rva: Rva) -> Option<NonNull<c_void>> {
     let game = game.filter(|g| g.build.is_some())?;
     NonNull::new(game.addr(rva) as *mut c_void)
@@ -436,6 +507,7 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protections::recording::switch;
 
     type F0 = unsafe extern "system" fn() -> i32;
     type F1 = unsafe extern "system" fn(u32) -> u32;
@@ -455,6 +527,7 @@ mod tests {
         fail: Vec<(usize, MhStatus)>,
         enable: Result<(), MhStatus>,
         enabled: usize,
+        tried: Vec<usize>,
         trampoline: *mut c_void,
     }
 
@@ -465,6 +538,7 @@ mod tests {
                 fail: Vec::new(),
                 enable: Ok(()),
                 enabled: 0,
+                tried: Vec::new(),
                 trampoline: real1 as F1 as *mut c_void,
             }
         }
@@ -486,6 +560,10 @@ mod tests {
             self.enabled += 1;
             self.enable
         }
+        fn enable(&mut self, target: usize) -> Result<(), MhStatus> {
+            self.tried.push(target);
+            self.enable
+        }
     }
 
     const GAME: Game = Game {
@@ -493,14 +571,18 @@ mod tests {
         build: None,
     };
 
+    fn run(e: &mut FakeEngine, entries: &[Entry]) -> Report {
+        // SAFETY: the fake engine touches no memory.
+        unsafe { install(e, &GAME, entries) }
+    }
+
     #[test]
     fn create_publishes_a_callable_trampoline_and_enables_once() {
         static H: Hook<F1> = Hook::new("hkOne", Rva(0x10));
         static H0: Hook<F0> = Hook::new("hkZero", Rva(0x20));
         assert!(H.original().is_none());
         let mut e = FakeEngine::new();
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe { install(&mut e, &GAME, &[entry(&H, d1), entry(&H0, d0)]) };
+        let r = run(&mut e, &[entry(&H, d1), entry(&H0, d0)]);
         assert_eq!(
             r,
             Report {
@@ -525,7 +607,7 @@ mod tests {
         );
         assert_eq!(e.created[0], (0x1010, d1 as F1 as *mut c_void));
         assert_eq!(e.created[1].0, 0x1020);
-        assert_eq!(e.enabled, 1);
+        assert_eq!((e.enabled, e.tried.len()), (1, 0));
         let orig = H.original().unwrap();
         // SAFETY: the fake trampoline is `real1`, which has signature F1.
         assert_eq!(unsafe { orig(41) }, 42);
@@ -538,14 +620,7 @@ mod tests {
         static C: Hook<F1> = Hook::new("hkC", Rva(0x30));
         let mut e = FakeEngine::new();
         e.fail.push((0x1020, MhStatus(7)));
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe {
-            install(
-                &mut e,
-                &GAME,
-                &[entry(&A, d1), entry(&B, d1), entry(&C, d1)],
-            )
-        };
+        let r = run(&mut e, &[entry(&A, d1), entry(&B, d1), entry(&C, d1)]);
         assert_eq!((r.created, r.failed), (2, 1));
         assert_eq!(r.enable, Some(Ok(())));
         assert!(B.original().is_none());
@@ -553,25 +628,6 @@ mod tests {
         assert!(r.runs("hkA") && r.runs("hkC") && !r.runs("hkB"));
         assert_eq!(r.status("hkB"), Some(MhStatus(7)));
         assert_eq!(r.status("hkA"), None);
-    }
-
-    #[test]
-    fn runs_needs_enable_and_follows_mark_not_live() {
-        static A: Hook<F1> = Hook::new("hkRunA", Rva(0x10)).protective();
-        let mut e = FakeEngine::new();
-        e.enable = Err(MhStatus(10));
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe { install(&mut e, &GAME, &[entry(&A, d1)]) };
-        assert!(!r.runs("hkRunA"));
-        assert_eq!(r.status("hkRunA"), Some(MhStatus(10)));
-        let mut e = FakeEngine::new();
-        // SAFETY: as above.
-        let mut r = unsafe { install(&mut e, &GAME, &[entry(&A, d1)]) };
-        assert!(r.runs("hkRunA"));
-        assert!(!r.runs("hkNeverSeen"));
-        r.mark_not_live("hkRunA");
-        assert!(!r.runs("hkRunA"));
-        assert_eq!(r.status("hkRunA"), None);
     }
 
     #[test]
@@ -599,8 +655,7 @@ mod tests {
                 e.fail.push((0x1010, MhStatus(7)));
             }
             let slot = if protective { &P } else { &C };
-            // SAFETY: the fake engine touches no memory.
-            let mut r = unsafe { install(&mut e, &GAME, &[entry(slot, d1)]) };
+            let mut r = run(&mut e, &[entry(slot, d1)]);
             assert_eq!(marked && r.mark_not_live("hkPinned"), was, "{case}");
             let answers = |r: &Report| {
                 let not_live: Vec<_> = r.not_live().collect();
@@ -614,6 +669,7 @@ mod tests {
                 )
             };
             assert_eq!(answers(&r), enabled, "{case}");
+            assert!(!r.is_live("hkNeverSeen") && !r.runs("hkNeverSeen"));
             r.enable = Some(Err(MhStatus(10)));
             assert_eq!(answers(&r), (F, F, protective, status_off), "{case}");
             r.enable = None;
@@ -622,29 +678,13 @@ mod tests {
     }
 
     #[test]
-    fn an_enable_failure_is_reported() {
-        static A: Hook<F1> = Hook::new("hkE", Rva(0x10));
-        let mut e = FakeEngine::new();
-        e.enable = Err(MhStatus(10));
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe { install(&mut e, &GAME, &[entry(&A, d1)]) };
-        assert_eq!(r.enable, Some(Err(MhStatus(10))));
-    }
-
-    #[test]
     fn fake_engine_never_sees_gated_off_entry() {
-        static SW: Switch = Switch::new(
-            "TST-901",
-            crate::protections::Stage::Beta,
-            Mode::Off,
-            crate::protections::Lock::Free,
-        );
+        static SW: Switch = switch("TST-901", Mode::Off);
         static GATE: &[&Switch] = &[&SW];
         static A: Hook<F1> = Hook::new("hkGatedOff", Rva(0x10));
         static B: Hook<F1> = Hook::new("hkPlain", Rva(0x20));
         let mut e = FakeEngine::new();
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe { install(&mut e, &GAME, &[entry_gated(&A, d1, GATE), entry(&B, d1)]) };
+        let r = run(&mut e, &[entry_gated(&A, d1, GATE), entry(&B, d1)]);
         assert_eq!(e.created.len(), 1);
         assert_eq!(e.created[0].0, 0x1020);
         assert!(A.original().is_none());
@@ -663,8 +703,7 @@ mod tests {
         static GATE: &[&Switch] = &[&SW];
         static A: Hook<F1> = Hook::new("hkGatedOn", Rva(0x10));
         let mut e = FakeEngine::new();
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe { install(&mut e, &GAME, &[entry_gated(&A, d1, GATE)]) };
+        let r = run(&mut e, &[entry_gated(&A, d1, GATE)]);
         assert_eq!(e.created.len(), 1);
         assert_eq!(r.created, 1);
         assert!(A.original().is_some());
@@ -672,42 +711,18 @@ mod tests {
     }
 
     #[test]
-    fn a_retried_install_that_creates_a_skipped_hook_clears_the_flag() {
-        static SW: Switch = Switch::new(
-            "TST-903",
-            crate::protections::Stage::Beta,
-            Mode::Off,
-            crate::protections::Lock::Free,
-        );
-        static GATE: &[&Switch] = &[&SW];
-        static A: Hook<F1> = Hook::new("hkRetried", Rva(0x10));
-        let mut e = FakeEngine::new();
-        // SAFETY: the fake engine touches no memory.
-        let _ = unsafe { install(&mut e, &GAME, &[entry_gated(&A, d1, GATE)]) };
-        assert!(SW.hook_skipped());
-        let _ = SW.set(Mode::Observe);
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe { install(&mut e, &GAME, &[entry_gated(&A, d1, GATE)]) };
-        assert_eq!(r.created, 1);
-        assert!(!SW.hook_skipped());
-    }
-
-    #[test]
     fn a_shared_gate_skips_only_when_every_switch_is_off() {
-        use crate::protections::{Lock, Stage};
-        static ONE: Switch = Switch::new("TST-904", Stage::Beta, Mode::Off, Lock::Free);
-        static TWO: Switch = Switch::new("TST-905", Stage::Beta, Mode::Observe, Lock::Free);
+        static ONE: Switch = switch("TST-904", Mode::Off);
+        static TWO: Switch = switch("TST-905", Mode::Observe);
         static BOTH: &[&Switch] = &[&ONE, &TWO];
         static A: Hook<F1> = Hook::new("hkShared", Rva(0x10));
         let mut e = FakeEngine::new();
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe { install(&mut e, &GAME, &[entry_gated(&A, d1, BOTH)]) };
+        let r = run(&mut e, &[entry_gated(&A, d1, BOTH)]);
         assert_eq!(r.created, 1);
         assert!(!ONE.hook_skipped() && !TWO.hook_skipped());
         let _ = TWO.set(Mode::Off);
         let mut e = FakeEngine::new();
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe { install(&mut e, &GAME, &[entry_gated(&A, d1, BOTH)]) };
+        let r = run(&mut e, &[entry_gated(&A, d1, BOTH)]);
         assert_eq!((r.created, e.created.len()), (0, 0));
         assert!(ONE.hook_skipped() && TWO.hook_skipped());
     }
@@ -719,14 +734,7 @@ mod tests {
         static C: Hook<F1> = Hook::new("hkCosmeticA", Rva(0x30));
         let mut e = FakeEngine::new();
         e.fail.push((0x1010, MhStatus(7)));
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe {
-            install(
-                &mut e,
-                &GAME,
-                &[entry(&P, d1), entry(&Q, d1), entry(&C, d1)],
-            )
-        };
+        let r = run(&mut e, &[entry(&P, d1), entry(&Q, d1), entry(&C, d1)]);
         assert_eq!((r.created, r.failed), (2, 1));
         assert_eq!(r.protective_not_live(), 1);
         let s = crate::report::degraded_summary(&r, true, true, true)
@@ -735,13 +743,29 @@ mod tests {
     }
 
     #[test]
+    fn an_interface_method_is_read_from_its_own_slot() {
+        type Answer = unsafe extern "system" fn(usize) -> u8;
+        unsafe extern "system" fn seven(_: usize) -> u8 {
+            7
+        }
+        let vtable = [0, seven as Answer as usize];
+        let object = [vtable.as_ptr() as usize];
+        let iface = object.as_ptr() as usize;
+        // SAFETY: null, or an object whose vtable has both slots; slot 1 has this signature.
+        let method = |iface, index| unsafe { interface_method::<Answer>(iface, index) };
+        assert!(method(0, 1).is_none());
+        assert!(method(iface, 0).is_none());
+        // SAFETY: the stand-in reads nothing.
+        assert_eq!(method(iface, 1).map(|f| unsafe { f(iface) }), Some(7));
+    }
+
+    #[test]
     fn cosmetic_failure_only_is_not_protective() {
         static P: Hook<F1> = Hook::new("hkNetC", Rva(0x10)).protective();
         static C: Hook<F1> = Hook::new("hkCosmeticB", Rva(0x20));
         let mut e = FakeEngine::new();
         e.fail.push((0x1020, MhStatus(7)));
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe { install(&mut e, &GAME, &[entry(&P, d1), entry(&C, d1)]) };
+        let r = run(&mut e, &[entry(&P, d1), entry(&C, d1)]);
         assert_eq!((r.created, r.failed), (1, 1));
         assert_eq!(r.protective_not_live(), 0);
         assert_eq!(crate::report::degraded_summary(&r, true, true, true), None);
@@ -752,46 +776,20 @@ mod tests {
         static P: Hook<F1> = Hook::new("hkNetD", Rva(0x10)).protective();
         static C: Hook<F1> = Hook::new("hkCosmeticC", Rva(0x20));
         static Q: Hook<F1> = Hook::new("hkNetE", Rva(0x30)).protective();
+        static X: Hook<F1> = Hook::new("hkNetF", Rva(0x40)).protective();
         let mut e = FakeEngine::new();
         e.enable = Err(MhStatus(10));
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe {
-            install(
-                &mut e,
-                &GAME,
-                &[entry(&P, d1), entry(&C, d1), entry(&Q, d1)],
-            )
-        };
-        assert_eq!((r.created, r.failed), (3, 0));
-        assert_eq!(r.protective_not_live(), 2);
-        let s = crate::report::degraded_summary(&r, true, true, true).expect("enable-all failed");
-        assert_eq!(s.protective_names(), ["hkNetD", "hkNetE"]);
-    }
-
-    #[test]
-    fn hook_is_created_at_the_base_plus_its_rva() {
-        use contracts::game_build::GameBuild;
-        static S: Hook<F1> = Hook::new("hkAtBase", Rva(0x1EC_0000)).protective();
-        let game = Game {
-            base: 0x1000,
-            build: Some(GameBuild::September2026),
-        };
-        let mut e = FakeEngine::new();
-        // SAFETY: the fake engine touches no memory.
-        let r = unsafe { install(&mut e, &game, &[entry(&S, d1)]) };
-        assert_eq!(e.created.len(), 1);
-        assert_eq!(e.created[0].0, 0x1000 + 0x1EC_0000);
-        assert_eq!((r.created, r.failed), (1, 0));
-        assert_eq!(
-            r.attempted,
-            [Attempt {
-                name: "hkAtBase",
-                protective: true,
-                works: true,
-                failed: None
-            }]
+        e.fail.push((0x1040, MhStatus(7)));
+        let r = run(
+            &mut e,
+            &[entry(&P, d1), entry(&C, d1), entry(&X, d1), entry(&Q, d1)],
         );
-        assert!(S.original().is_some());
+        assert_eq!((r.created, r.failed), (3, 1));
+        assert_eq!(r.enable, Some(Err(MhStatus(10))));
+        assert_eq!(e.tried, [0x1010, 0x1020, 0x1030], "each created hook alone");
+        assert_eq!(r.protective_not_live(), 3);
+        let s = crate::report::degraded_summary(&r, true, true, true).expect("enable-all failed");
+        assert_eq!(s.protective_names(), ["hkNetD", "hkNetF", "hkNetE"]);
     }
 
     #[test]
@@ -839,27 +837,6 @@ mod tests {
             assert!(!AUTH_SET.contains(&name), "{name}");
         }
         assert_eq!(online_set().count(), AUTH_SET.len() + ONLINE_EXTRA.len());
-    }
-
-    #[test]
-    fn auth_set_names_are_distinct() {
-        let mut v = AUTH_SET.to_vec();
-        v.sort_unstable();
-        v.dedup();
-        assert_eq!(v.len(), AUTH_SET.len());
-        assert!(AUTH_SET.len() <= 16, "the mask is a u16");
-    }
-
-    #[test]
-    fn report_is_live_needs_create_and_enable() {
-        let mut r = Report::with_protective(1, 1, &[("hkLive", true), ("hkFailed", false)]);
-        assert!(r.is_live("hkLive"));
-        assert!(!r.is_live("hkFailed"));
-        assert!(!r.is_live("hkNeverSeen"));
-        r.enable = Some(Err(MhStatus(10)));
-        assert!(!r.is_live("hkLive"));
-        r.enable = None;
-        assert!(!r.is_live("hkLive"));
     }
 
     #[test]

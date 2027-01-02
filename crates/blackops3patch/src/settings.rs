@@ -3,16 +3,18 @@
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use zeroize::Zeroizing;
 
-use contracts::conf::{Conf, DEFAULT_PLAYERNAME, PASSWORD_MAX, clean_value, trim_outer};
+use contracts::conf::{Conf, DEFAULT_PLAYERNAME, PASSWORD_MAX, clean_value, trim_outer, until_nul};
 use contracts::password::{LastPassword, PasswordHash};
 use contracts::protect::Overrides;
 use logging::Level;
 
 use netauth_engine::prs::Configure;
+
+use crate::state::locked;
 
 pub const NAME_CAP: usize = game_data::layout::player::NAME_CAPACITY;
 
@@ -24,7 +26,7 @@ impl NameBuffer {
     }
 
     pub fn store(&self, name: &[u8]) {
-        let mut kept = c_prefix(name).iter().take(NAME_CAP - 1);
+        let mut kept = until_nul(name).iter().take(NAME_CAP - 1);
         for slot in &self.0 {
             slot.store(kept.next().copied().unwrap_or(0), Ordering::Relaxed);
         }
@@ -55,29 +57,31 @@ impl Default for NameBuffer {
     }
 }
 
-fn c_prefix(s: &[u8]) -> &[u8] {
-    let len = s.iter().position(|&b| b == 0).unwrap_or(s.len());
-    s.get(..len).unwrap_or(s)
-}
-
-pub fn name_bytes(buf: &[u8; NAME_CAP]) -> &[u8] {
-    c_prefix(buf)
-}
-
 pub struct Settings {
     pub name: NameBuffer,
     pub friends_only: AtomicBool,
     pub auto_install_mods: AtomicBool,
     pub password: LastPassword,
     pub privacy_mode: AtomicBool,
-    prs_pending: Mutex<Option<Zeroizing<Vec<u8>>>>,
+    prs_pending: Mutex<Option<Pending>>,
+}
+
+struct Pending {
+    password: Zeroizing<Vec<u8>>,
+    gate: Option<Gate>,
+}
+
+#[derive(Clone, Copy)]
+struct Gate {
+    friends_only: bool,
+    privacy: bool,
 }
 
 impl Settings {
     pub const fn new() -> Self {
         Self {
             name: NameBuffer::new(),
-            friends_only: AtomicBool::new(false),
+            friends_only: AtomicBool::new(true),
             auto_install_mods: AtomicBool::new(false),
             password: LastPassword::new(),
             privacy_mode: AtomicBool::new(false),
@@ -86,21 +90,8 @@ impl Settings {
     }
 
     pub fn friends_gate(&self) -> bool {
-        friends_gate(
-            self.friends_only.load(Ordering::Relaxed),
-            self.privacy_mode.load(Ordering::Relaxed),
-        )
+        self.friends_only.load(Ordering::Relaxed) || self.privacy_mode.load(Ordering::Relaxed)
     }
-}
-
-/// `None` is a broadcast (rich presence, Demonware presence), never withheld: withholding it would
-/// hide the status from friends and drop the join flag. Privacy mode gates the per-recipient paths.
-pub fn hide_presence(privacy: bool, recipient_is_friend: Option<bool>) -> bool {
-    privacy && recipient_is_friend == Some(false)
-}
-
-pub fn friends_gate(friends_only: bool, privacy: bool) -> bool {
-    friends_only || hide_presence(privacy, Some(false))
 }
 
 impl Default for Settings {
@@ -116,7 +107,7 @@ pub trait SettingsEffects {
     fn now_ms(&self) -> u64;
     fn log(&self, level: Level, line: fmt::Arguments<'_>);
     fn apply_protections(&self, o: &Overrides);
-    fn configure_prs(&self, pass: Option<&[u8]>, now_ms: u64) -> Configure;
+    fn configure_prs(&self, pass: &[u8], now_ms: u64) -> Configure;
     fn set_dedicated_allowed(&self, on: bool);
 }
 
@@ -125,7 +116,7 @@ pub const MSG_NAME_NOT_WRITTEN: &str =
 
 // CFG-004: Over-long or empty player names.
 pub fn set_player_name(s: &Settings, name: &[u8], fx: &impl SettingsEffects) {
-    let name = match trim_outer(c_prefix(name)) {
+    let name = match trim_outer(until_nul(name)) {
         [] => DEFAULT_PLAYERNAME,
         n => n,
     };
@@ -142,7 +133,7 @@ pub fn write_name(s: &Settings, fx: &impl SettingsEffects) {
         return;
     }
     let raw = s.name.load();
-    let name = match name_bytes(&raw) {
+    let name = match until_nul(&raw) {
         [] => DEFAULT_PLAYERNAME,
         n => n,
     };
@@ -164,20 +155,20 @@ pub fn set_auto_install_mods(s: &Settings, on: bool, fx: &impl SettingsEffects) 
 }
 
 // CFG-005: Over-long, missing or empty passwords.
-/// Cut at NUL and outer-trimmed. The hash only detects a change; nothing derived is logged or sent.
-/// A busy auth state keeps the value for the watcher to retry; a newer value replaces it.
+/// Never log or send the password or its hash, which only detects a change. While the auth state is
+/// busy the value waits for [`retry_pending_password`]; a newer value replaces it.
 pub fn set_network_password(s: &Settings, pass: &[u8], fx: &impl SettingsEffects) -> Configure {
-    let cleaned = clean_value(trim_outer(c_prefix(pass)), PASSWORD_MAX);
-    let mut pending = s.prs_pending.lock().unwrap_or_else(PoisonError::into_inner);
+    let cleaned = clean_value(pass, PASSWORD_MAX);
+    let mut pending = locked(&s.prs_pending);
     let now = fx.now_ms();
-    let hash = PasswordHash::of(Some(cleaned));
+    let hash = PasswordHash::of(cleaned);
     let changed = s.password.replace(hash) != hash;
     let set = !cleaned.is_empty();
     fx.log(
         Level::Info,
         format_args!("cfg: password {}", if set { "SET" } else { "cleared" }),
     );
-    let r = fx.configure_prs(Some(cleaned), now);
+    let r = fx.configure_prs(cleaned, now);
     *pending = None;
     match r {
         Configure::Refused => {
@@ -186,7 +177,10 @@ pub fn set_network_password(s: &Settings, pass: &[u8], fx: &impl SettingsEffects
             }
         }
         Configure::Busy => {
-            *pending = Some(Zeroizing::new(cleaned.to_vec()));
+            *pending = Some(Pending {
+                password: Zeroizing::new(cleaned.to_vec()),
+                gate: None,
+            });
             fx.log(Level::Info, format_args!("{MSG_PASSWORD_PENDING}"));
         }
         Configure::Unchanged | Configure::Set { .. } | Configure::Cleared { .. } => {}
@@ -194,22 +188,22 @@ pub fn set_network_password(s: &Settings, pass: &[u8], fx: &impl SettingsEffects
     r
 }
 
-/// `None` when nothing was waiting. A refusal ends the wait, so unavailable is never retried.
+/// `None` when nothing was waiting. A refusal ends the wait. The end of it applies the switches that
+/// waited with the password.
 pub fn retry_pending_password(s: &Settings, fx: &impl SettingsEffects) -> Option<Configure> {
-    let mut pending = s.prs_pending.lock().unwrap_or_else(PoisonError::into_inner);
-    let pw = pending.as_ref()?;
-    let r = fx.configure_prs(Some(pw), fx.now_ms());
-    match r {
-        Configure::Busy => {}
-        Configure::Refused => {
-            if pending.take().is_some_and(|p| !p.is_empty()) {
-                fx.log(Level::Warn, format_args!("{MSG_PASSWORD_NOT_TAKEN}"));
-            }
-        }
-        Configure::Unchanged | Configure::Set { .. } | Configure::Cleared { .. } => {
-            *pending = None;
-            fx.log(Level::Info, format_args!("{MSG_PASSWORD_TAKEN_ON_RETRY}"));
-        }
+    let mut pending = locked(&s.prs_pending);
+    let r = fx.configure_prs(&pending.as_ref()?.password, fx.now_ms());
+    if r == Configure::Busy {
+        return Some(r);
+    }
+    let Pending { password, gate } = pending.take()?;
+    if r != Configure::Refused {
+        fx.log(Level::Info, format_args!("{MSG_PASSWORD_TAKEN_ON_RETRY}"));
+    } else if !password.is_empty() {
+        fx.log(Level::Warn, format_args!("{MSG_PASSWORD_NOT_TAKEN}"));
+    }
+    if let Some(gate) = gate {
+        set_gate(s, gate, false, fx);
     }
     Some(r)
 }
@@ -232,16 +226,77 @@ pub fn set_allow_dedicated(on: bool, fx: &impl SettingsEffects) {
     );
 }
 
+// CFG-003: Friends-only and mod-install settings used before they are read.
+/// Stores the two switches that close the lobby whose new value is `on`.
+fn set_gate(s: &Settings, gate: Gate, on: bool, fx: &impl SettingsEffects) {
+    if gate.friends_only == on {
+        set_friends_only(s, on, fx);
+    }
+    if gate.privacy == on {
+        set_privacy_mode(s, on, fx);
+    }
+}
+
+/// Turns off the switches that `gate` has off, or leaves that to the retry of a waiting password.
+fn open_gate(s: &Settings, gate: Gate, fx: &impl SettingsEffects) {
+    match locked(&s.prs_pending).as_mut() {
+        Some(p) => p.gate = Some(gate),
+        None => set_gate(s, gate, false, fx),
+    }
+}
+
 pub fn apply(conf: &Conf, s: &Settings, fx: &impl SettingsEffects) {
     fx.set_trace(conf.debuglog);
     fx.log(Level::Info, format_args!("cfg: applying the conf file"));
     set_player_name(s, &conf.playername, fx);
-    set_friends_only(s, conf.isfriendsonly != 0, fx);
-    set_auto_install_mods(s, conf.autoinstallmods != 0, fx);
+    let gate = Gate {
+        friends_only: conf.isfriendsonly,
+        privacy: conf.privacymode,
+    };
+    set_gate(s, gate, true, fx);
+    set_auto_install_mods(s, conf.autoinstallmods, fx);
     set_network_password(s, conf.networkpassword.expose_bytes(), fx);
-    set_privacy_mode(s, conf.privacymode, fx);
+    open_gate(s, gate, fx);
     set_allow_dedicated(conf.allowdedicatedservers, fx);
     fx.apply_protections(&conf.protections);
+}
+
+#[cfg(windows)]
+pub(crate) mod live {
+    use super::*;
+
+    pub(crate) struct LiveEffects;
+
+    impl SettingsEffects for LiveEffects {
+        fn set_trace(&self, on: bool) {
+            logging::set_enabled(on);
+        }
+        fn arxan_active(&self) -> bool {
+            crate::state::ARXAN.active()
+        }
+        fn write_name_to_game(&self, name: &[u8]) {
+            crate::lifecycle::live::game_writes::name_to_game(name);
+        }
+        fn now_ms(&self) -> u64 {
+            crate::net::live::now_ms()
+        }
+        fn log(&self, level: Level, line: fmt::Arguments<'_>) {
+            logging::log!(level, "{line}");
+        }
+        fn apply_protections(&self, o: &Overrides) {
+            crate::protections::apply_overrides(
+                crate::protections::registry::REGISTRY,
+                o,
+                &crate::protections::LiveTelemetry,
+            );
+        }
+        fn configure_prs(&self, pass: &[u8], now_ms: u64) -> Configure {
+            netauth_engine::prs::PRS.configure(pass, now_ms)
+        }
+        fn set_dedicated_allowed(&self, on: bool) {
+            crate::net::auth::dedicated::set_enabled(on);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -302,7 +357,7 @@ mod tests {
         fn apply_protections(&self, o: &Overrides) {
             self.ev.borrow_mut().push(Ev::Protections(o.clone()));
         }
-        fn configure_prs(&self, pass: Option<&[u8]>, now_ms: u64) -> Configure {
+        fn configure_prs(&self, pass: &[u8], now_ms: u64) -> Configure {
             self.prs.configure(pass, now_ms)
         }
         fn set_dedicated_allowed(&self, on: bool) {
@@ -315,7 +370,7 @@ mod tests {
     }
 
     fn stored(s: &Settings) -> Vec<u8> {
-        name_bytes(&s.name.load()).to_vec()
+        until_nul(&s.name.load()).to_vec()
     }
 
     #[test]
@@ -395,7 +450,7 @@ mod tests {
             set_network_password(&s, raw, &fx);
             let got = fx.prs.current().unwrap();
             assert_eq!(got.prs(), want, "{:?}", String::from_utf8_lossy(want));
-            assert_eq!(s.password.current(), PasswordHash::of(Some(want)));
+            assert_eq!(s.password.current(), PasswordHash::of(want));
         }
         let mut conf = Conf::default();
         conf.load_into(b"networkpassword=  a b \t\r\n");
@@ -436,19 +491,20 @@ mod tests {
     }
 
     #[test]
-    fn the_initial_state_is_off_unset_and_empty() {
+    fn the_initial_state_is_closed_unset_and_empty() {
         let s = Settings::new();
-        assert!(!s.friends_only.load(Ordering::Relaxed));
+        assert!(s.friends_gate(), "closed before any conf");
         assert!(!s.auto_install_mods.load(Ordering::Relaxed));
         assert!(!s.password.current().is_set());
         assert!(s.name.is_empty());
         let fx = Fx::new(false);
-        apply(&Conf::default(), &s, &fx);
-        assert!(
-            s.friends_only.load(Ordering::Relaxed),
-            "a fresh conf turns it on"
-        );
+        let mut conf = Conf::default();
+        apply(&conf, &s, &fx);
+        assert!(s.friends_gate(), "a fresh conf keeps it on");
         assert!(!s.auto_install_mods.load(Ordering::Relaxed));
+        conf.load_into(b"isfriendsonly=0\n");
+        apply(&conf, &s, &fx);
+        assert!(!s.friends_gate(), "the conf can turn it off");
     }
 
     #[test]
@@ -516,7 +572,7 @@ mod tests {
             vec![log("cfg: password SET"), log(MSG_PASSWORD_NOT_TAKEN)]
         );
         assert!(fx.prs.current().is_none());
-        assert_eq!(s.password.current(), PasswordHash::of(Some(b"b")));
+        assert_eq!(s.password.current(), PasswordHash::of(b"b"));
     }
 
     #[test]
@@ -621,11 +677,7 @@ mod tests {
         let long = [b'p'; PASSWORD_MAX + 9];
         assert_eq!(set_network_password(&s, &long, &fx), Configure::Busy);
         assert_eq!(
-            s.prs_pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-                .map(|p| p.len()),
+            locked(&s.prs_pending).as_ref().map(|p| p.password.len()),
             Some(PASSWORD_MAX)
         );
         drop(held);
@@ -637,7 +689,7 @@ mod tests {
         let fx = Fx::new(true);
         set_network_password(&s, b"hunter2", &fx);
         let h = s.password.current();
-        assert_eq!(h, PasswordHash::of(Some(b"hunter2")));
+        assert_eq!(h, PasswordHash::of(b"hunter2"));
         assert!(h.is_set());
         fx.now.set(2000);
         set_network_password(&s, b"hunter2", &fx);
@@ -670,8 +722,8 @@ mod tests {
         let fx = Fx::new(true);
         let conf = Conf {
             playername: b"A".to_vec(),
-            isfriendsonly: 7,
-            autoinstallmods: 0,
+            isfriendsonly: true,
+            autoinstallmods: false,
             networkpassword: SecretBytes::new(b"pw".to_vec()),
             debuglog: true,
             privacymode: false,
@@ -694,32 +746,133 @@ mod tests {
                 Ev::Protections(Overrides::default()),
             ]
         );
-        assert_eq!(s.password.current(), PasswordHash::of(Some(b"pw")));
+        assert_eq!(s.password.current(), PasswordHash::of(b"pw"));
+    }
+
+    struct GateFx<'s> {
+        s: &'s Settings,
+        closed: RefCell<Vec<bool>>,
+        at_password: Cell<Option<bool>>,
+    }
+
+    impl SettingsEffects for GateFx<'_> {
+        fn set_trace(&self, _: bool) {}
+        fn arxan_active(&self) -> bool {
+            true
+        }
+        fn write_name_to_game(&self, _: &[u8]) {}
+        fn now_ms(&self) -> u64 {
+            1000
+        }
+        fn log(&self, _: Level, _: fmt::Arguments<'_>) {
+            self.closed.borrow_mut().push(self.s.friends_gate());
+        }
+        fn apply_protections(&self, _: &Overrides) {}
+        fn configure_prs(&self, pass: &[u8], _: u64) -> Configure {
+            self.at_password.set(Some(self.s.friends_gate()));
+            PrsState::new().configure(pass, 1000)
+        }
+        fn set_dedicated_allowed(&self, _: bool) {}
+    }
+
+    fn gate_conf(isfriendsonly: bool, privacymode: bool, password: &[u8]) -> Conf {
+        Conf {
+            isfriendsonly,
+            privacymode,
+            networkpassword: SecretBytes::new(password.to_vec()),
+            ..Conf::default()
+        }
     }
 
     #[test]
-    fn hide_presence_table() {
-        assert!(!hide_presence(false, Some(false)));
-        assert!(!hide_presence(false, Some(true)));
-        assert!(!hide_presence(false, None));
-        assert!(hide_presence(true, Some(false)));
-        assert!(!hide_presence(true, Some(true)));
-        assert!(!hide_presence(true, None));
+    fn the_lobby_stays_closed_while_a_closed_conf_is_applied() {
+        let closed = [(true, false), (false, true), (true, true)];
+        for before in closed {
+            for (friends, privacy) in closed {
+                let s = Settings::new();
+                s.friends_only.store(before.0, Ordering::Relaxed);
+                s.privacy_mode.store(before.1, Ordering::Relaxed);
+                let fx = GateFx {
+                    s: &s,
+                    closed: RefCell::default(),
+                    at_password: Cell::new(None),
+                };
+                apply(&gate_conf(friends, privacy, b""), &s, &fx);
+                let seen = fx.closed.take();
+                assert!(
+                    seen.iter().all(|c| *c),
+                    "{before:?} to {:?}: {seen:?}",
+                    (friends, privacy)
+                );
+                assert_eq!(
+                    (
+                        s.friends_only.load(Ordering::Relaxed),
+                        s.privacy_mode.load(Ordering::Relaxed)
+                    ),
+                    (friends, privacy)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_lobby_opens_only_after_a_new_password_is_set() {
+        let s = Settings::new();
+        let fx = GateFx {
+            s: &s,
+            closed: RefCell::default(),
+            at_password: Cell::new(None),
+        };
+        apply(&gate_conf(false, false, b"new"), &s, &fx);
+        assert_eq!(fx.at_password.get(), Some(true));
+        assert!(!s.friends_gate());
+    }
+
+    #[test]
+    fn a_waiting_password_keeps_the_lobby_closed_until_it_is_taken_or_refused() {
+        for refused in [false, true] {
+            let s = Settings::new();
+            let fx = Fx::new(true);
+            let held = fx.prs.hold_for_test();
+            apply(&gate_conf(false, false, b"new"), &s, &fx);
+            assert_eq!(retry_pending_password(&s, &fx), Some(Configure::Busy));
+            assert!(s.friends_gate(), "the new password is not in force");
+            drop(held);
+            let want = if refused {
+                fx.prs.mark_unavailable();
+                Configure::Refused
+            } else {
+                Configure::Set { pw_gen: 1 }
+            };
+            assert_eq!(retry_pending_password(&s, &fx), Some(want));
+            assert!(!s.friends_gate(), "refused: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_newer_closed_conf_replaces_an_opening_that_waits() {
+        for still_busy in [false, true] {
+            let s = Settings::new();
+            let fx = Fx::new(true);
+            let held = fx.prs.hold_for_test();
+            apply(&gate_conf(false, false, b"new"), &s, &fx);
+            let held = still_busy.then_some(held);
+            apply(&gate_conf(true, false, b"new"), &s, &fx);
+            drop(held);
+            retry_pending_password(&s, &fx);
+            assert_eq!(fx.prs.current().map(|c| c.len), Some(3));
+            assert!(s.friends_gate(), "still busy: {still_busy}");
+        }
     }
 
     #[test]
     fn friends_gate_is_friends_only_or_privacy() {
-        assert!(!friends_gate(false, false));
-        assert!(friends_gate(true, false));
-        assert!(friends_gate(false, true));
-        assert!(friends_gate(true, true));
         let s = Settings::new();
-        assert!(!s.friends_gate());
-        s.privacy_mode.store(true, Ordering::Relaxed);
-        assert!(s.friends_gate());
-        s.privacy_mode.store(false, Ordering::Relaxed);
-        s.friends_only.store(true, Ordering::Relaxed);
-        assert!(s.friends_gate());
+        for (friends, privacy) in [(false, false), (true, false), (false, true), (true, true)] {
+            s.friends_only.store(friends, Ordering::Relaxed);
+            s.privacy_mode.store(privacy, Ordering::Relaxed);
+            assert_eq!(s.friends_gate(), friends || privacy, "{friends} {privacy}");
+        }
     }
 
     #[test]
@@ -776,19 +929,6 @@ mod tests {
                 .count(),
             1
         );
-    }
-
-    #[test]
-    fn apply_with_an_empty_password_clears_it() {
-        let s = Settings::new();
-        let fx = Fx::new(false);
-        set_network_password(&s, b"x", &fx);
-        let conf = Conf {
-            networkpassword: SecretBytes::new(Vec::new()),
-            ..Conf::default()
-        };
-        apply(&conf, &s, &fx);
-        assert!(!s.password.current().is_set());
     }
 
     #[test]

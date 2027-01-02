@@ -34,3 +34,9 @@ pub fn planned(allow_incoming_voice: bool) -> impl Iterator<Item = &'static Dvar
         .iter()
         .filter(move |w| !(allow_incoming_voice && w.name == VOICE_LIMIT))
 }
+
+/// `name` cut so that it and its NUL fit the game's smallest name field.
+pub fn clip_name(name: &[u8]) -> &[u8] {
+    const MAX: usize = game_data::layout::player::NAME_CAPACITY - 1;
+    name.get(..MAX).unwrap_or(name)
+}

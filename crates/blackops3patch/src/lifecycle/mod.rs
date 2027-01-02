@@ -3,21 +3,22 @@
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Mutex, MutexGuard};
 
+use contracts::conf::Conf;
 use contracts::start::Start;
 use contracts::version::VERSION_FULL;
 use logging::Level;
 
+use crate::config_watch::ConfWatch;
 use crate::hooks::MhStatus;
+use crate::state::locked;
 
 pub mod checklist;
 mod session;
 pub mod writes;
 
-pub use game_data::layout::player::NAME_SITES;
-pub use session::{HookCounts, Session};
-pub use writes::{DVAR_WRITES, DvarWrite};
+pub use session::Session;
 
 pub struct Lifecycle {
     pub(crate) lock: Mutex<()>,
@@ -65,34 +66,23 @@ impl Lifecycle {
         }
     }
 
-    fn unwritten(&self) -> MutexGuard<'_, Checklist> {
-        self.unwritten
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Writes the startup checklist once, when the log is first on: the installer reads each one
-    /// as a new session. Call without the lifecycle lock.
+    /// Writes the startup checklist once, when the log is on. Call without the lifecycle lock.
     pub fn write_checklist(&self, act: &impl Activation) {
         if !act.log_on() {
             return;
         }
-        let lines = core::mem::take(&mut *self.unwritten());
+        let lines = core::mem::take(&mut *locked(&self.unwritten));
         for (level, line) in &lines {
             act.log(*level, format_args!("{line}"));
         }
     }
 
     fn guard(&self) -> MutexGuard<'_, ()> {
-        self.lock.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.lock)
     }
 
     pub fn try_guard(&self) -> Option<MutexGuard<'_, ()>> {
-        match self.lock.try_lock() {
-            Ok(g) => Some(g),
-            Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
-            Err(TryLockError::WouldBlock) => None,
-        }
+        netauth_engine::locks::tolerate(self.lock.try_lock())
     }
 }
 
@@ -112,13 +102,16 @@ pub const MSG_LATE_CHECKLIST: &str =
     "install: the log was off at startup; the checklist below is from then";
 pub const MSG_IAT_HOOK_SKIPPED: &str = "install: exception hook not installed, IsProcessorFeaturePresent fast-fail hook left uninstalled";
 
-pub trait Activation {
-    fn install_logging_and_read_early_conf(&self) -> contracts::protect::Overrides;
-    /// Before any hook is created, so install can tell which gated hooks to skip.
-    fn seed_protection_modes(&self, conf: &contracts::protect::Overrides);
+pub trait InstallLog {
     fn log(&self, level: Level, line: fmt::Arguments<'_>);
     /// As `log`, but written even while the log is off.
     fn log_always(&self, level: Level, line: fmt::Arguments<'_>);
+}
+
+pub trait Activation: InstallLog {
+    fn install_logging_and_read_early_conf(&self) -> contracts::protect::Overrides;
+    /// Call before any hook is created.
+    fn seed_protection_modes(&self, conf: &contracts::protect::Overrides);
     fn log_on(&self) -> bool;
     fn raise_priority(&self);
     fn minhook_init(&self) -> Result<(), MhStatus>;
@@ -135,7 +128,6 @@ pub trait Activation {
     fn apply_hooks(&self) -> crate::hooks::Report;
     fn apply_memory_patches(&self);
     fn install_exception_hook(&self) -> bool;
-    // EXC-031: Protections installed twice or out of order.
     fn protection_install(
         &self,
         exception_hook_installed: bool,
@@ -222,7 +214,7 @@ pub fn run_patching(lc: &Lifecycle, act: &impl Activation) {
         }
         checklist.insert(0, (Level::Info, MSG_LATE_CHECKLIST.to_owned()));
     }
-    *lc.unwritten() = checklist;
+    *locked(&lc.unwritten) = checklist;
     lc.write_checklist(act);
     if lc.unwatched.load(Ordering::Acquire) {
         act.show_degraded_notice_here();
@@ -248,22 +240,23 @@ pub fn early_conf(bytes: Option<&[u8]>) -> EarlyConf {
     }
 }
 
-pub trait Protect {
-    fn log(&self, level: Level, line: fmt::Arguments<'_>);
+pub trait Protect: InstallLog {
     fn write_name_to_game(&self);
     fn install_iat_hook(&self) -> bool;
     fn install_steam(&self) -> bool;
-    fn log_always(&self, level: Level, line: fmt::Arguments<'_>);
     /// A line the player should see whatever the log setting.
     fn note(&self, line: fmt::Arguments<'_>);
     fn queue_degraded_notice(&self, summary: crate::report::DegradedSummary);
     fn set_idle_update_fn(&self);
     fn incoming_voice_allowed(&self) -> bool;
     fn game_one_shots(&self, allow_incoming_voice: bool);
-    fn start_peer_auth(&self) -> bool;
+    /// Reads the conf and applies it, unless it cannot be read now. Never waits.
+    fn load_settings(&self) -> (Conf, ConfWatch);
+    /// With `open` false, the settings watcher opens online play later.
+    fn start_peer_auth(&self, open: bool) -> bool;
     fn mark_peer_auth_unavailable(&self);
     fn install_dedicated(&self, hooks: &crate::hooks::Report) -> bool;
-    fn start_config_watcher(&self) -> bool;
+    fn start_config_watcher(&self, loaded: (Conf, ConfWatch)) -> bool;
     fn session(&self) -> Session;
     fn modes_line(&self) -> String;
     fn patch_applied(&self, name: &str) -> bool;
@@ -273,6 +266,7 @@ pub trait Protect {
     fn protection_mode(&self, id: &str) -> Option<crate::protections::Mode>;
 }
 
+// EXC-031: Protections installed twice or out of order.
 pub fn protection_install(
     lc: &Lifecycle,
     exception_hook_installed: bool,
@@ -296,7 +290,16 @@ pub fn protection_install(
         p.log(Level::Info, format_args!("{MSG_INCOMING_VOICE_ALLOWED}"));
     }
     p.game_one_shots(voice);
-    let auth = gate_peer_auth(p, hooks, steam_ok);
+    let loaded = p.load_settings();
+    let conf_waits = loaded.1.waits();
+    let session = p.session();
+    let mut auth = gate_peer_auth(p, hooks, steam_ok, !conf_waits);
+    if auth.is_err() && session.password_set {
+        p.log(
+            Level::Warn,
+            format_args!("{}", crate::settings::MSG_PASSWORD_NOT_TAKEN),
+        );
+    }
     let dedicated = p.install_dedicated(hooks);
     if auth.is_ok() && !dedicated {
         p.log(
@@ -323,21 +326,37 @@ pub fn protection_install(
     if let Some(d) = &degraded {
         p.queue_degraded_notice(d.clone());
     }
-    let watcher_ok = p.start_config_watcher();
+    let watcher_ok = p.start_config_watcher(loaded);
     if !watcher_ok {
         degraded = crate::report::DegradedSummary::with_patches_missing(
             degraded,
             vec![crate::report::WATCHER_NAME],
         );
+        if conf_waits && auth.is_ok() {
+            p.mark_peer_auth_unavailable();
+            let down = crate::report::AuthDown::Settings;
+            auth = Err(down);
+            degraded = Some(crate::report::DegradedSummary::with_peer_auth_unavailable(
+                degraded, down,
+            ));
+        }
         if let Some(d) = &degraded {
             p.queue_degraded_notice(d.clone());
         }
         lc.unwatched.store(true, Ordering::Release);
     }
-    let session = p.session();
-    p.log_always(Level::Info, format_args!("{session}"));
-    let counts = HookCounts::of(hooks);
-    p.log_always(Level::Info, format_args!("{counts}"));
+    if !conf_waits || !watcher_ok {
+        p.log_always(Level::Info, format_args!("{session}"));
+    }
+    p.log_always(
+        Level::Info,
+        format_args!(
+            "session: hooks created={} failed={} protective_failed={}",
+            hooks.created,
+            hooks.failed,
+            hooks.protective_not_live()
+        ),
+    );
     let world = checklist::World {
         hook_live: &|n| hooks.runs(n),
         hook_status: &|n| hooks.status(n).map(|s| s.0),
@@ -345,7 +364,7 @@ pub fn protection_install(
         image_policy_skipped: p.image_policy_skipped(),
         arxan_ok: p.arxan_active(),
         arxan_pending: p.arxan_maintenance_pending(),
-        auth: auth.as_ref().map(|_| ()),
+        auth,
         watcher_ok,
         mode: &|id| p.protection_mode(id),
     };
@@ -368,31 +387,28 @@ pub fn protection_install(
     lines
 }
 
-/// All or nothing: partial auth breaks every online game, and with auth off every receive hook
-/// refuses remote traffic, so a degraded install never plays online unguarded.
+/// Starts peer authentication only when every hook, patch and Steam replacement that online play
+/// needs is in place. Otherwise the receive hooks refuse remote traffic for the session. With `open`
+/// false they refuse it until the settings watcher has read the settings.
 fn gate_peer_auth(
     p: &impl Protect,
     hooks: &crate::hooks::Report,
     steam_ok: bool,
+    open: bool,
 ) -> Result<(), crate::report::AuthDown> {
-    match crate::hooks::auth_set_complete(|n| hooks.is_live(n)) {
-        Ok(()) => match crate::hooks::online_extras_missing(|n| hooks.is_live(n)) {
-            0 if !steam_ok => {
-                p.mark_peer_auth_unavailable();
-                Err(crate::report::AuthDown::Steam)
-            }
-            0 if p.start_peer_auth() => Ok(()),
-            0 => Err(crate::report::AuthDown::Worker),
-            n => {
-                p.mark_peer_auth_unavailable();
-                Err(crate::report::AuthDown::Filters(n))
-            }
-        },
-        Err(m) => {
-            p.mark_peer_auth_unavailable();
-            Err(m.into())
-        }
-    }
+    use crate::hooks::{ONLINE_PATCHES, auth_set_complete, online_extras_missing};
+    use crate::report::AuthDown;
+    let patches = ONLINE_PATCHES.iter().filter(|n| !p.patch_applied(n));
+    let filters = online_extras_missing(|n| hooks.is_live(n)).saturating_add(patches.count());
+    let down = match auth_set_complete(|n| hooks.is_live(n)) {
+        Err(m) => m.into(),
+        Ok(()) if filters != 0 => AuthDown::Filters(filters),
+        Ok(()) if !steam_ok => AuthDown::Steam,
+        Ok(()) if p.start_peer_auth(open) => return Ok(()),
+        Ok(()) => return Err(AuthDown::Worker),
+    };
+    p.mark_peer_auth_unavailable();
+    Err(down)
 }
 
 #[cfg(test)]

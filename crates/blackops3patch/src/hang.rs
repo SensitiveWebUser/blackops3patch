@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use game_data::memory::executable_section;
+
 pub const TICK_MS: u32 = 2_000;
 pub const ASK_TIMEOUT_MS: u32 = 3_000;
 pub const MISSES_TO_DUMP: u32 = 4;
@@ -49,13 +51,11 @@ pub struct Image {
     pub exec: Vec<(usize, usize)>,
 }
 
-use game_data::arxan::IMAGE_SCN_MEM_EXECUTE as SCN_MEM_EXECUTE;
-
 impl Image {
     pub fn new(tag: &'static str, base: usize, sections: &[pe::Section]) -> Self {
         let exec = sections
             .iter()
-            .filter(|s| s.characteristics & SCN_MEM_EXECUTE != 0 && s.virtual_size != 0)
+            .filter(|s| executable_section(s) && s.virtual_size != 0)
             .filter_map(|s| {
                 let start = base.checked_add(s.virtual_address as usize)?;
                 Some((start, start.checked_add(s.virtual_size as usize)?))
@@ -69,16 +69,16 @@ impl Image {
     }
 }
 
-pub fn locate(images: &[Image], v: u64) -> Option<(usize, usize)> {
+/// The tag of the image that holds `v`, and the offset in it.
+pub fn locate(images: &[Image], v: u64) -> Option<(&'static str, usize)> {
     let v = usize::try_from(v).ok()?;
     images
         .iter()
-        .enumerate()
-        .find(|(_, i)| i.contains(v))
-        .map(|(n, i)| (n, v.wrapping_sub(i.base)))
+        .find(|i| i.contains(v))
+        .map(|i| (i.tag, v.wrapping_sub(i.base)))
 }
 
-pub fn return_candidates(stack: &[u8], images: &[Image], max: usize) -> Vec<(usize, usize)> {
+pub fn return_candidates(stack: &[u8], images: &[Image], max: usize) -> Vec<(&'static str, usize)> {
     let (words, _) = stack.as_chunks::<8>();
     words
         .iter()
@@ -87,70 +87,44 @@ pub fn return_candidates(stack: &[u8], images: &[Image], max: usize) -> Vec<(usi
         .collect()
 }
 
-pub struct Position<'a> {
-    pub images: &'a [Image],
-    pub image: usize,
-    pub offset: usize,
+fn position(module: &str, offset: usize) -> String {
+    format!("{module}+{offset:#x}")
 }
 
-impl core::fmt::Display for Position<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let tag = self.images.get(self.image).map_or("?", |i| i.tag);
-        write!(f, "{tag}+{:#x}", self.offset)
-    }
-}
-
-pub fn render(
-    tid: u32,
-    pass: u32,
-    rip: &str,
-    frames: &[(usize, usize)],
-    images: &[Image],
-) -> String {
+pub fn render(tid: u32, pass: u32, rip: &str, frames: &[(&str, usize)]) -> String {
     use core::fmt::Write;
     let mut s = String::with_capacity(64 + frames.len() * 16);
     let _ = write!(s, "hang: t{tid} pass {pass} at {rip} |");
-    for &(image, offset) in frames {
-        let at = Position {
-            images,
-            image,
-            offset,
-        };
-        let _ = write!(s, " {at}");
+    for &(tag, offset) in frames {
+        let _ = write!(s, " {}", position(tag, offset));
     }
     s
 }
 
-#[cfg(all(windows, feature = "devdump"))]
+#[cfg(all(windows, any(test, feature = "devdump")))]
 pub use sys::start;
 
-#[cfg(all(windows, feature = "devdump"))]
+#[cfg(all(windows, any(test, feature = "devdump")))]
 mod sys {
     use super::*;
-    use core::ffi::c_void;
-
-    use game_data::{MappedImage, Memory};
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE};
+    use game_data::Memory;
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND};
     use windows_sys::Win32::System::Diagnostics::Debug::{
         CONTEXT, CONTEXT_CONTROL_AMD64, GetThreadContext,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
     };
-    use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        GetModuleFileNameW, GetModuleHandleExW,
-    };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, Sleep, SuspendThread,
-        THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
+        GetCurrentProcessId, GetCurrentThreadId, GetProcessIdOfThread, OpenThread, ResumeThread,
+        Sleep, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GetWindow, IsWindow, IsWindowVisible, SMTO_BLOCK,
-        SendMessageTimeoutW, WM_NULL,
+        IsWindow, SMTO_BLOCK, SendMessageTimeoutW, WM_NULL,
     };
 
-    use crate::mem::ProbedMemory;
+    use crate::mem::{ProbedMemory, image_at};
+    use crate::paths::{module_at, module_file_name};
     use crate::state::{GAME, LIFECYCLE};
 
     pub fn start() {
@@ -222,97 +196,56 @@ mod sys {
     }
 
     fn find_window() -> Option<HWND> {
-        unsafe extern "system" fn each(w: HWND, out: LPARAM) -> i32 {
-            // SAFETY: `w` comes from EnumWindows.
-            let ours = crate::front::is_this_process(w)
-                && unsafe { IsWindowVisible(w) } != 0
-                && unsafe { GetWindow(w, GW_OWNER) }.is_null();
-            if ours {
-                // SAFETY: `out` is the `Option<HWND>` passed below, alive for the whole call.
-                unsafe { *(out as *mut Option<HWND>) = Some(w) };
-                return 0;
-            }
-            TRUE
-        }
-        let mut found: Option<HWND> = None;
-        // SAFETY: the callback writes only through the pointer to `found`.
-        unsafe { EnumWindows(Some(each), &raw mut found as LPARAM) };
-        found
+        crate::front::windows().game().next()
     }
 
     fn images() -> Vec<Image> {
         let mut v = Vec::new();
         let mut add = |tag: &'static str, base: usize| {
-            let src = MappedImage {
-                mem: &ProbedMemory,
-                base,
-            };
-            if let Ok(p) = pe::Pe::parse(&src, pe::Layout::Mapped) {
+            if let Ok(p) = pe::Pe::parse(&image_at(base), pe::Layout::Mapped) {
                 v.push(Image::new(tag, base, p.sections()));
             }
         };
         if let Some(g) = GAME.get() {
             add("exe", g.base);
         }
-        if let Some(b) = module_of(start as *const () as usize) {
-            add("dll", b);
+        if let Some(b) = module_at(start as *const () as usize) {
+            add("dll", b as usize);
         }
         v
     }
 
-    fn module_of(addr: usize) -> Option<usize> {
-        let mut m = core::ptr::null_mut();
-        // SAFETY: lookup by address without taking a reference; `m` is a local.
-        let ok = unsafe {
-            GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                addr as *const u16,
-                &mut m,
-            )
-        };
-        (ok != 0 && !m.is_null()).then_some(m as usize)
-    }
-
     fn label(rip: u64, images: &[Image]) -> String {
-        if let Some((image, offset)) = locate(images, rip) {
-            return Position {
-                images,
-                image,
-                offset,
-            }
-            .to_string();
+        if let Some((tag, offset)) = locate(images, rip) {
+            return position(tag, offset);
         }
-        let Some(base) = usize::try_from(rip).ok().and_then(module_of) else {
+        let Some(base) = usize::try_from(rip).ok().and_then(module_at) else {
             return String::from("?");
         };
-        let mut name = [0u16; 260];
-        // SAFETY: `base` is a loaded module; `name` is a local buffer of its stated length.
-        let n = unsafe { GetModuleFileNameW(base as *mut c_void, name.as_mut_ptr(), 260) };
-        let path = String::from_utf16_lossy(name.get(..n as usize).unwrap_or_default());
-        let file = path.rsplit(['\\', '/']).next().unwrap_or("?");
-        format!("{file}+{:#x}", (rip as usize).wrapping_sub(base))
+        let path = module_file_name(base).unwrap_or_default();
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        position(&file, (rip as usize).wrapping_sub(base as usize))
     }
 
     #[repr(C, align(16))]
     struct AlignedContext(CONTEXT);
 
     struct Snapshot {
-        tid: u32,
         rip: u64,
         stack_len: usize,
     }
 
-    fn thread_ids() -> Vec<u32> {
+    /// Every thread of process `pid` but this one.
+    fn thread_ids(pid: u32) -> Vec<u32> {
         let mut out = Vec::new();
-        // SAFETY: a thread snapshot of the whole system, filtered to this process below.
+        // SAFETY: no pointers are passed; a failure is an invalid handle, checked below.
         let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
         if snap.is_null() || snap as isize == -1 {
             return out;
         }
         // SAFETY: no preconditions.
-        let (pid, me) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
-        // SAFETY: a zeroed THREADENTRY32 with its size set, as the API requires.
+        let me = unsafe { GetCurrentThreadId() };
+        // SAFETY: THREADENTRY32 is plain data, so all-zero is a valid value.
         let mut e: THREADENTRY32 = unsafe { core::mem::zeroed() };
         e.dwSize = core::mem::size_of::<THREADENTRY32>() as u32;
         // SAFETY: `snap` is a live snapshot handle and `e` is initialised.
@@ -321,7 +254,7 @@ mod sys {
             if e.th32OwnerProcessID == pid && e.th32ThreadID != me {
                 out.push(e.th32ThreadID);
             }
-            // SAFETY: as above.
+            // SAFETY: `snap` is still open and `e` is initialised.
             more = unsafe { Thread32Next(snap, &mut e) } != 0;
         }
         // SAFETY: our own handle, closed once.
@@ -329,9 +262,10 @@ mod sys {
         out
     }
 
-    /// Nothing is allocated or logged while the thread is suspended.
+    /// Nothing for a thread of another process: the ID may have been reused. Nothing is allocated
+    /// or logged while the thread is suspended.
     fn snapshot(tid: u32, stack: &mut [u8; STACK_BYTES]) -> Option<Snapshot> {
-        // SAFETY: opening a thread of this process by id; a stale id fails.
+        // SAFETY: no pointers are passed; a failure is a null handle, checked below.
         let h = unsafe {
             OpenThread(
                 THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION,
@@ -343,8 +277,10 @@ mod sys {
             return None;
         }
         let mut out = None;
+        // SAFETY: `h` is a live thread handle with query rights.
+        let ours = unsafe { GetProcessIdOfThread(h) == GetCurrentProcessId() };
         // SAFETY: `h` is a live thread handle with suspend rights.
-        if unsafe { SuspendThread(h) } != u32::MAX {
+        if ours && unsafe { SuspendThread(h) } != u32::MAX {
             // SAFETY: CONTEXT is plain data; zeroed is a valid starting value.
             let mut aligned: AlignedContext = unsafe { core::mem::zeroed() };
             let ctx = &mut aligned.0;
@@ -353,12 +289,11 @@ mod sys {
             if unsafe { GetThreadContext(h, ctx) } != 0 {
                 let len = copy_stack(ctx.Rsp as usize, stack);
                 out = Some(Snapshot {
-                    tid,
                     rip: ctx.Rip,
                     stack_len: len,
                 });
             }
-            // SAFETY: balances the suspend above.
+            // SAFETY: `h` is still open, and this undoes the one suspend above.
             unsafe { ResumeThread(h) };
         }
         // SAFETY: our own handle, closed once.
@@ -392,7 +327,8 @@ mod sys {
         };
         *told = false;
         let images = images();
-        let tids = thread_ids();
+        // SAFETY: no preconditions.
+        let tids = thread_ids(unsafe { GetCurrentProcessId() });
         logging::warn!("hang: thread dump, {why}; {} threads follow", tids.len());
         let mut stack = Box::new([0u8; STACK_BYTES]);
         let mut unread = 0usize;
@@ -407,7 +343,7 @@ mod sys {
                     &images,
                     FRAMES_MAX,
                 );
-                let line = render(s.tid, pass, &label(s.rip, &images), &frames, &images);
+                let line = render(tid, pass, &label(s.rip, &images), &frames);
                 logging::warn!("{line}");
             }
             if pass == 1 {
@@ -438,13 +374,65 @@ mod sys {
             let s = snapshot(tid, &mut [0u8; STACK_BYTES]).expect("snapshot");
             drop(done);
             other.join().unwrap();
-            assert_eq!(s.tid, tid);
             assert!(s.rip != 0 && s.stack_len != 0);
         }
 
         #[test]
+        fn a_thread_of_another_process_is_left_alone() {
+            use std::process::{Command, Stdio};
+            let mut other = Command::new("cmd")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let tids = thread_ids(other.id());
+            let read = tids
+                .iter()
+                .filter(|&&tid| snapshot(tid, &mut [0u8; STACK_BYTES]).is_some())
+                .count();
+            other.kill().unwrap();
+            other.wait().unwrap();
+            assert!(!tids.is_empty());
+            assert_eq!(read, 0);
+        }
+
+        fn open(class: &str) -> HWND {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SW_SHOWNA, ShowWindow, WS_EX_TOPMOST, WS_POPUP,
+            };
+            let w = crate::test_window::open_window(class, WS_EX_TOPMOST, WS_POPUP);
+            assert!(!w.is_null(), "needs a session that can create windows");
+            // SAFETY: our own window.
+            unsafe { ShowWindow(w, SW_SHOWNA) };
+            w
+        }
+
+        #[test]
+        fn a_box_above_the_game_is_not_watched() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+            let game = open("STATIC");
+            let dialog = open("#32770");
+            let found = find_window();
+            for w in [dialog, game] {
+                // SAFETY: a window this thread made.
+                unsafe { DestroyWindow(w) };
+            }
+            assert_eq!(found, Some(game));
+        }
+
+        #[test]
+        fn an_address_outside_the_images_is_named_by_its_file() {
+            let here = an_address_outside_the_images_is_named_by_its_file as *const () as usize;
+            let exe = std::env::current_exe().unwrap();
+            let name = exe.file_name().unwrap().to_string_lossy();
+            let base = crate::paths::exe_base();
+            assert_eq!(label(here as u64, &[]), position(&name, here - base));
+            assert_eq!(label(8, &[]), "?");
+        }
+
+        #[test]
         fn a_busy_lifecycle_lock_leaves_the_dump_undone() {
-            let _held = LIFECYCLE.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _held = crate::state::locked(&LIFECYCLE.lock);
             let mut told = false;
             let ran = std::thread::scope(|s| s.spawn(|| dump("test", &mut told)).join().unwrap());
             assert!(!ran);
@@ -456,6 +444,7 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use game_data::memory::IMAGE_SCN_MEM_EXECUTE;
 
     fn section(va: u32, size: u32, ch: u32) -> pe::Section {
         pe::Section {
@@ -474,14 +463,14 @@ mod tests {
                 "exe",
                 0x1_4000_0000,
                 &[
-                    section(0x1000, 0x1000, SCN_MEM_EXECUTE),
+                    section(0x1000, 0x1000, IMAGE_SCN_MEM_EXECUTE),
                     section(0x2000, 0x1000, 0x4000_0000),
                 ],
             ),
             Image::new(
                 "dll",
                 0x7FF0_0000_0000,
-                &[section(0x1000, 0x10, SCN_MEM_EXECUTE)],
+                &[section(0x1000, 0x10, IMAGE_SCN_MEM_EXECUTE)],
             ),
         ]
     }
@@ -532,11 +521,11 @@ mod tests {
     #[test]
     fn only_executable_sections_match() {
         let i = images();
-        assert_eq!(locate(&i, 0x1_4000_1000), Some((0, 0x1000)));
-        assert_eq!(locate(&i, 0x1_4000_1FFF), Some((0, 0x1FFF)));
+        assert_eq!(locate(&i, 0x1_4000_1000), Some(("exe", 0x1000)));
+        assert_eq!(locate(&i, 0x1_4000_1FFF), Some(("exe", 0x1FFF)));
         assert_eq!(locate(&i, 0x1_4000_2000), None);
         assert_eq!(locate(&i, 0x1_4000_0FFF), None);
-        assert_eq!(locate(&i, 0x7FF0_0000_100F), Some((1, 0x100F)));
+        assert_eq!(locate(&i, 0x7FF0_0000_100F), Some(("dll", 0x100F)));
         assert_eq!(locate(&i, 0x7FF0_0000_1010), None);
         assert_eq!(locate(&i, 0), None);
     }
@@ -554,33 +543,21 @@ mod tests {
         let stack: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         assert_eq!(
             return_candidates(&stack, &i, 10),
-            vec![(0, 0x1010), (1, 0x1004), (0, 0x1020)]
+            vec![("exe", 0x1010), ("dll", 0x1004), ("exe", 0x1020)]
         );
         assert_eq!(
             return_candidates(&stack, &i, 2),
-            vec![(0, 0x1010), (1, 0x1004)]
+            vec![("exe", 0x1010), ("dll", 0x1004)]
         );
         assert_eq!(return_candidates(&stack[..15], &i, 10), vec![]);
     }
 
     #[test]
     fn line_names_thread_pass_position_and_frames() {
-        let i = images();
+        let frames = [("exe", 0x1010), ("dll", 0x1004)];
         assert_eq!(
-            render(588, 2, "ntdll.dll+0x9f", &[(0, 0x1010), (1, 0x1004)], &i),
+            render(588, 2, "ntdll.dll+0x9f", &frames),
             "hang: t588 pass 2 at ntdll.dll+0x9f | exe+0x1010 dll+0x1004"
         );
-    }
-
-    #[test]
-    fn a_position_outside_the_image_list_is_unnamed() {
-        let images = images();
-        let at = |image| Position {
-            images: &images,
-            image,
-            offset: 0x20,
-        };
-        assert_eq!(at(1).to_string(), "dll+0x20");
-        assert_eq!(at(9).to_string(), "?+0x20");
     }
 }
