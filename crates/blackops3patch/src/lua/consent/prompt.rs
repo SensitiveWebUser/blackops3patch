@@ -14,8 +14,14 @@ use crate::state::locked;
 
 pub const PROMPT_TIMEOUT_MS: u64 = 60_000;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Open {
+    Library,
+    Link,
+}
+
 pub struct OnePrompt {
-    busy: Mutex<bool>,
+    open: Mutex<Option<Open>>,
     idle: Condvar,
 }
 
@@ -28,21 +34,22 @@ impl Default for OnePrompt {
 impl OnePrompt {
     pub const fn new() -> Self {
         Self {
-            busy: Mutex::new(false),
+            open: Mutex::new(None),
             idle: Condvar::new(),
         }
     }
 
     fn release(&self, on_close: impl FnOnce()) {
-        let mut busy = locked(&self.busy);
+        let mut open = locked(&self.open);
         on_close();
-        *busy = false;
-        drop(busy);
+        *open = None;
+        drop(open);
         self.idle.notify_all();
     }
 
-    /// Waits for any open box, rechecks, then runs `show` on its own thread; both waits share one
-    /// `timeout`. `on_give_up` runs under the lock that orders it against the box's `on_close`.
+    /// Waits for an open library box but never for a link box, rechecks, then runs `show` on its own
+    /// thread; both waits share one `timeout`. `on_give_up` runs under the lock that orders it
+    /// against the box's `on_close`.
     pub fn ask(
         &'static self,
         timeout: Duration,
@@ -54,47 +61,82 @@ impl OnePrompt {
         let Some(deadline) = Instant::now().checked_add(timeout) else {
             return Prompted::NoAnswer;
         };
-        let mut busy = locked(&self.busy);
-        while *busy {
+        let mut open = locked(&self.open);
+        while *open == Some(Open::Library) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 on_give_up();
                 return Prompted::NotAsked;
             }
-            busy = self
+            open = self
                 .idle
-                .wait_timeout(busy, left)
+                .wait_timeout(open, left)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
         if let Some(a) = recheck() {
             return Prompted::Answered(a);
         }
+        if open.is_some() {
+            on_give_up();
+            return Prompted::NotAsked;
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Prompted::NotAsked;
         }
-        *busy = true;
-        drop(busy);
+        *open = Some(Open::Library);
+        drop(open);
         let (tx, rx) = mpsc::sync_channel(1);
-        let closer = Closer {
-            prompt: self,
-            on_close: Some(on_close),
-        };
-        let spawned = std::thread::Builder::new()
-            .name(String::from("blackops3patch-prompt"))
-            .spawn(move || {
-                let answer = show();
-                drop(closer);
-                let _ = tx.send(answer);
-            });
-        if spawned.is_err() {
+        let started = self.spawn(on_close, move |closer| {
+            let answer = show();
+            drop(closer);
+            let _ = tx.send(answer);
+        });
+        if !started {
             return Prompted::NoAnswer;
         }
         match rx.recv_timeout(left) {
             Ok(Some(a)) => Prompted::Answered(a),
             Ok(None) | Err(_) => Prompted::NoAnswer,
         }
+    }
+
+    /// Runs a link box's `job` on its own thread and returns at once. False if a box is open, `ready`
+    /// says no or the thread did not start. `ready` runs under the lock, after the last box's job
+    /// ended.
+    pub fn start(
+        &'static self,
+        ready: impl FnOnce() -> bool,
+        job: impl FnOnce() + Send + 'static,
+        on_close: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        let mut open = locked(&self.open);
+        if open.is_some() || !ready() {
+            return false;
+        }
+        *open = Some(Open::Link);
+        drop(open);
+        self.spawn(on_close, move |closer| {
+            job();
+            drop(closer);
+        })
+    }
+
+    /// The slot must be taken. `closer` frees it when dropped, also if the thread does not start.
+    fn spawn<F: FnOnce() + Send + 'static>(
+        &'static self,
+        on_close: F,
+        run: impl FnOnce(Closer<F>) + Send + 'static,
+    ) -> bool {
+        let closer = Closer {
+            prompt: self,
+            on_close: Some(on_close),
+        };
+        std::thread::Builder::new()
+            .name(String::from("blackops3patch-prompt"))
+            .spawn(move || run(closer))
+            .is_ok()
     }
 }
 

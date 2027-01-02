@@ -932,6 +932,135 @@ fn a_load_waiting_on_a_box_gives_up_as_not_asked_and_the_close_comes_after() {
     assert_eq!(events.lock().unwrap().as_slice(), ["give up", "close"]);
 }
 
+/// Starts a link box that stays open until the sender is used or dropped.
+fn open_link_box(
+    p: &'static OnePrompt,
+    on_close: impl FnOnce() + Send + 'static,
+) -> mpsc::Sender<()> {
+    let (close, closed) = mpsc::channel::<()>();
+    let hold = move || {
+        let _ = closed.recv();
+    };
+    assert!(p.start(|| true, hold, on_close));
+    close
+}
+
+fn close_link_box(p: &'static OnePrompt, close: &mpsc::Sender<()>) {
+    close.send(()).unwrap();
+    let until = Instant::now() + LONG;
+    let mut closed = false;
+    while !closed {
+        assert!(Instant::now() < until, "the box never closed");
+        let see = || {
+            closed = true;
+            false
+        };
+        assert!(!p.start(see, || panic!("not ready"), || {}));
+    }
+}
+
+#[test]
+fn starting_a_box_never_waits_and_only_one_is_up() {
+    let p = leaked();
+    let close = open_link_box(p, || {});
+    for _ in 0..100 {
+        assert!(!p.start(
+            || panic!("asked while a box is open"),
+            || panic!("a second box was shown"),
+            || panic!("a box that never opened was closed"),
+        ));
+    }
+    close_link_box(p, &close);
+    assert_eq!(
+        ask(p, LONG, || None, || Some(Answer::Deny)),
+        Prompted::Answered(Answer::Deny)
+    );
+    let (ran, done) = mpsc::channel();
+    assert!(p.start(|| true, move || ran.send(()).unwrap(), || {}));
+    assert_eq!(done.recv_timeout(LONG), Ok(()));
+}
+
+#[test]
+fn a_box_starts_only_when_ready_and_sees_what_the_last_one_left() {
+    let p = leaked();
+    assert!(!p.start(|| false, || panic!("not ready"), || panic!("no box")));
+    for round in 1..=200 {
+        let left = Arc::new(AtomicU32::new(0));
+        let (l, until) = (Arc::clone(&left), Instant::now() + LONG);
+        assert!(p.start(|| true, move || l.store(round, Ordering::Relaxed), || {}));
+        let mut seen = None;
+        while seen.is_none() && Instant::now() < until {
+            let see = || {
+                seen = Some(left.load(Ordering::Relaxed));
+                false
+            };
+            assert!(!p.start(see, || panic!("not ready"), || {}));
+        }
+        assert_eq!(seen, Some(round));
+    }
+}
+
+#[test]
+fn a_library_question_never_waits_for_a_link_box() {
+    let p = leaked();
+    let close = open_link_box(p, || {});
+    let start = Instant::now();
+    let over = || panic!("shown over the link box");
+    assert_eq!(ask(p, LONG, || None, over), Prompted::NotAsked);
+    assert_eq!(
+        ask(p, LONG, || Some(Answer::Allow), over),
+        Prompted::Answered(Answer::Allow),
+        "answered before"
+    );
+    assert!(start.elapsed() < LONG / 2);
+    close_link_box(p, &close);
+    assert_eq!(
+        ask(p, LONG, || None, || Some(Answer::Deny)),
+        Prompted::Answered(Answer::Deny)
+    );
+}
+
+#[test]
+fn a_load_that_gave_up_behind_a_link_box_is_cleared_when_it_closes() {
+    let p = leaked();
+    let session = Arc::new(Mutex::new(SessionAnswers::new()));
+    let s = Arc::clone(&session);
+    let close = open_link_box(p, move || s.lock().unwrap().clear_not_asked());
+    let a = p.ask(
+        LONG,
+        || None,
+        || panic!("shown over the link box"),
+        || session.lock().unwrap().set_not_asked(b"x.dll"),
+        || panic!("no box was up to close"),
+    );
+    assert_eq!(a, Prompted::NotAsked);
+    assert_eq!(session.lock().unwrap().get(b"x.dll"), Some(Answer::Deny));
+    close_link_box(p, &close);
+    assert_eq!(
+        ask(p, LONG, || None, || Some(Answer::Deny)),
+        Prompted::Answered(Answer::Deny)
+    );
+    assert_eq!(session.lock().unwrap().get(b"x.dll"), None);
+}
+
+#[test]
+fn a_link_is_dropped_while_a_library_question_is_up() {
+    let p = leaked();
+    let (close, closed) = mpsc::channel::<()>();
+    let first = ask(
+        p,
+        Duration::from_millis(10),
+        || None,
+        move || {
+            let _ = closed.recv();
+            None
+        },
+    );
+    assert_eq!(first, Prompted::NoAnswer);
+    assert!(!p.start(|| true, || panic!("a second box was shown"), || {}));
+    close.send(()).unwrap();
+}
+
 #[test]
 fn a_yes_counts_only_once_it_is_confirmed() {
     use Answer::{Allow, Deny};
