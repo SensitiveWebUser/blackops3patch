@@ -23,8 +23,9 @@ body:
     attributes:
       label: Diagnostics
       description: >-
-        In the installer, Advanced tab, click "Copy diagnostics" and paste here. It contains versions
-        and file states, no name, folder or password.
+        In the installer, Advanced tab, click "Copy diagnostics" and paste here. It contains versions,
+        file states and how the last start went, but no name, folder or password. If the installer does
+        not open, write that here, with the version of the patch you downloaded.
       render: text
     validations:
       required: true
