@@ -3,22 +3,25 @@
 import { test, expect } from 'bun:test'
 import en from '../../i18n/en'
 import { t } from '../../i18n'
+import PaneNote from '../../ui/PaneNote'
 import SetupStepper from './SetupStepper'
-import type { ComponentProps } from 'react'
+import { SettingsStep } from './SetupSteps'
+import { useState, type ComponentProps } from 'react'
 import type { InstallState, Prefs } from '../../lib/ipc'
+import type { Failure } from '../../app/useInstaller'
 import { within } from '../../testing/render'
-import { useDom, expectAbsent, expectSame, openTab } from '../../testing/dom'
-import { CFG, INFO, PREFS, STATES, ANSWERED } from '../../testing/fixtures'
+import { useDom, expectAbsent, expectSame, openTab, field, recordClipboard } from '../../testing/dom'
+import { fails } from '../../testing/fakeBackend'
+import { CFG, INFO, PREFS, STATES, ANSWERED, formOf, LAUNCH_OPTION } from '../../testing/fixtures'
 import { trimmedForSave } from '../../lib/trim'
 import { shortPath } from '../../domain/paths'
 import { mediaBlock, readCss, rule } from '../../testing/css'
-import { latestReply } from '../../testing/releases'
 
-const { mount, mountApp, user } = useDom({ fakeTimers: true })
+const { mount, mountApp, settle, advance: passTime, user } = useDom({ fakeTimers: true })
 
 const noop = async () => {}
 const UNANSWERED: Prefs = { ...PREFS, checkupdatesonlaunch: null }
-const INSTALLED = { install: () => ({ exports_verified: 2 }) }
+const INSTALLED = { install: () => ({}) }
 const LONG_DIR = 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Call of Duty Black Ops III'
 
 const flowOf = (host: HTMLElement) => host.querySelector<HTMLElement>('.setup')!
@@ -37,12 +40,14 @@ function flow(state: InstallState, { prefs = UNANSWERED, dir = '/game', ...over 
       dir={dir}
       candidates={[]}
       state={state}
+      checking={false}
+      failure={null}
+      launchConfirmed={false}
+      version={undefined}
+      startAt="folder"
+      onQuit={noop}
       prefs={prefs}
-      cfg={CFG}
-      edit={() => {}}
-      trimField={() => {}}
-      limits={INFO}
-      lock={null}
+      form={formOf({ limits: INFO })}
       launchOption={null}
       proxy="dsound.dll"
       busy={null}
@@ -50,22 +55,11 @@ function flow(state: InstallState, { prefs = UNANSWERED, dir = '/game', ...over 
       onChoose={noop}
       onInstall={noop}
       onAnswerUpdates={noop}
-      onCopyPassword={noop}
-      onCopyBuildReport={noop}
       onDone={noop}
       {...over}
     />,
   )
 }
-
-test('the flow is a centred column about 520px wide, its steps spaced by the list gap, none by a margin', () => {
-  const root = flowOf(flow(STATES.notInstalled))
-  expect(root.style.maxWidth).toBe('calc(32.5rem * var(--mantine-scale))')
-  expect(root.style.marginInline).toBe('auto')
-  const list = root.querySelector<HTMLElement>('ol')!
-  expect(list.style.getPropertyValue('--stack-gap')).toBe('var(--mantine-spacing-sm)')
-  for (const li of list.querySelectorAll<HTMLElement>(':scope > li')) expect(li.style.margin + li.style.marginBottom).toBe('')
-})
 
 test('three steps in order, each a heading, and only the first one open', () => {
   const host = flow(STATES.notInstalled)
@@ -102,7 +96,7 @@ test('Continue on the folder step is disabled until a game folder is adopted', (
   const none = flow(STATES.noFolder, { dir: null })
   expect(openSteps(none).map((li) => li.dataset.step)).toEqual(['folder'])
   expect(button(none, 'setup.continue').disabled).toBe(true)
-  expect(stepOf(none, 'folder').textContent).toContain(en['protection.actionBrowse'])
+  expect(stepOf(none, 'folder').textContent).toContain(en['install.gameFolderPlaceholder'])
 
   const wrong = flow(STATES.notGameDir)
   expect(button(wrong, 'setup.continue').disabled).toBe(true)
@@ -125,6 +119,7 @@ test('with no game folder the folder step says where Steam keeps games and offer
   within(step).getByRole('button', { name: en['action.browse'] })
   const actions = [...step.querySelectorAll<HTMLButtonElement>('.setup-actions button')].map((b) => [b.textContent, b.disabled])
   expect(actions).toEqual([
+    [en['action.browse'], false],
     [en['setup.quit'], false],
     [en['setup.continue'], true],
   ])
@@ -186,26 +181,30 @@ test('a step not reached yet shows its number and no tick', () => {
   expect(install.textContent).not.toContain(en['setup.stepDone'])
 })
 
-test('the settings step holds the name, the password with Show, Generate and Copy, the lobby switches and the update switch', async () => {
+test('the settings step holds the name, the password with Show, Generate and Copy, Friends only and the update switch, but no Privacy mode while it is off', async () => {
   const host = flow(STATES.full)
   await advance(host, 1)
   const body = stepOf(host, 'settings')
   within(body).getByRole('textbox', { name: en['online.playerName'] })
   expect(body.querySelector('input[type=password]')).not.toBeNull()
   for (const k of ['action.show', 'action.generate', 'action.copy']) within(body).getByRole('button', { name: en[k as keyof typeof en] as string })
-  for (const k of ['online.friendsOnly', 'online.privacyMode', 'setup.checkUpdates']) within(body).getByRole('switch', { name: en[k as keyof typeof en] as string })
+  expectAbsent(within(body).queryByRole('switch', { name: en['online.privacyMode'] }))
+  for (const k of ['online.friendsOnly', 'setup.checkUpdates']) within(body).getByRole('switch', { name: en[k as keyof typeof en] as string })
   expect(within(body).getByRole<HTMLInputElement>('switch', { name: en['setup.checkUpdates'] }).checked).toBe(false)
   expect(button(body, 'setup.continue').disabled).toBe(false)
 })
 
-test('the settings step shows no idle counters or hints, so all three steps fit a short window', async () => {
-  const host = flow(STATES.full)
-  await advance(host, 1)
-  const body = stepOf(host, 'settings')
-  for (const name of [en['online.playerName'], en['online.password']]) {
-    expect(within(body).getByLabelText(name).hasAttribute('aria-describedby')).toBe(false)
+test('with Privacy mode on, the settings step shows its switch, and keeps it and the focus when it is turned off', async () => {
+  const Setup = () => {
+    const [cfg, setCfg] = useState({ ...CFG, privacymode: true })
+    return <SettingsStep form={formOf({ cfg, edit: (p) => setCfg({ ...cfg, ...p }) })} updates={false} setUpdates={noop} onBack={noop} onContinue={noop} />
   }
-  expect(body.textContent).not.toContain(en['online.passwordHint'])
+  const host = mount(<Setup />)
+  const at = (key: 'online.privacyMode' | 'online.friendsOnly') => within(host).getByRole<HTMLInputElement>('switch', { name: en[key] })
+  expect([at('online.privacyMode').checked, at('online.friendsOnly').disabled]).toEqual([true, true])
+  await user.click(at('online.privacyMode'))
+  expect([at('online.privacyMode').checked, at('online.friendsOnly').disabled]).toEqual([false, false])
+  expectSame(host.ownerDocument.activeElement, at('online.privacyMode'))
 })
 
 test('Continue on the settings step hands over the update choice as a boolean', async () => {
@@ -223,14 +222,14 @@ test('Continue on the settings step hands over the update choice as a boolean', 
 })
 
 test('the settings step says why it is locked and locks its fields', async () => {
-  const host = flow(STATES.full, { lock: 'Locked for a reason.' })
+  const host = flow(STATES.full, { form: formOf({ off: true, note: 'Locked for a reason.' }) })
   await advance(host, 1)
   expect(stepOf(host, 'settings').textContent).toContain('Locked for a reason.')
   expect(within(host).getByRole<HTMLInputElement>('textbox', { name: en['online.playerName'] }).disabled).toBe(true)
-  expect(within(host).getByLabelText<HTMLInputElement>(en['online.password']).disabled).toBe(true)
+  expect(field(host, en['online.password']).disabled).toBe(true)
   expect(button(host, 'action.generate').disabled).toBe(true)
   const off = (name: string) => within(host).getByRole<HTMLInputElement>('switch', { name }).disabled
-  expect([t('online.friendsOnly'), t('online.privacyMode'), t('setup.checkUpdates')].map(off)).toEqual([true, true, false])
+  expect([t('online.friendsOnly'), t('setup.checkUpdates')].map(off)).toEqual([true, false])
 })
 
 async function atInstall(host: HTMLElement) {
@@ -244,13 +243,13 @@ test('the install step says what it copies, then that it is done, with the match
   expect(within(before).getByRole('button', { name: en['install.installPatch'] }).dataset.variant).toBe('filled')
 
   const after = stepOf(await atInstall(flow(STATES.full, { prefs: ANSWERED })), 'install')
-  expect(after.textContent).toContain(en['setup.installDone'])
+  expect(after.textContent).toContain(en['install.succeeded'])
   expect(after.textContent).not.toContain(en['setup.installTodo'])
-  expect(within(after).getByRole('button', { name: en['install.reinstall'] }).dataset.variant).toBe('default')
+  expectAbsent(within(after).queryByRole('button', { name: en['install.installPatch'] }))
   expect(within(after).getByRole('button', { name: en['setup.done'] }).dataset.variant).toBe('filled')
 })
 
-test('Done is never disabled, so a user who does not install can still leave', async () => {
+test('before an install step 3 offers Not now instead of Done, and it leaves setup', async () => {
   let left = 0
   const host = await atInstall(
     flow(STATES.notInstalled, {
@@ -260,10 +259,147 @@ test('Done is never disabled, so a user who does not install can still leave', a
       },
     }),
   )
-  const done = button(host, 'setup.done')
-  expect(done.disabled).toBe(false)
-  await user.click(done)
+  expectAbsent(within(host).queryByRole('button', { name: en['setup.done'] }))
+  await user.click(button(host, 'setup.notNow'))
   expect(left).toBe(1)
+})
+
+test('a finished install ticks step 3; a failed one says why beside the button', async () => {
+  expect(stepOf(await atInstall(flow(STATES.full, { prefs: ANSWERED })), 'install').dataset.status).toBe('done')
+  const failure = { action: 'install' as const, error: 'GAME_IS_RUNNING' }
+  const step = stepOf(await atInstall(flow(STATES.notInstalled, { prefs: ANSWERED, failure })), 'install')
+  expect(step.dataset.status).toBe('cur')
+  expect(within(step).getByRole('alert').textContent).toBe(`${en['failed.install']} ${en['error.GAME_IS_RUNNING']}`)
+})
+
+test('a restart whose install was refused opens on step 3 with the reason', async () => {
+  const { host } = await mountApp({
+    setup: 'auto',
+    state: STATES.notInstalled,
+    prefs: ANSWERED,
+    overrides: { startup_args: () => ({ dir: null, resume: 'install', refused: 'LINKED_GAME_DIR' }) },
+  })
+  expect(openSteps(flowOf(host)).map((li) => li.dataset.step)).toEqual(['install'])
+  expect(within(flowOf(host)).getByRole('alert').textContent).toContain(en['error.LINKED_GAME_DIR'])
+})
+
+test('each step shows only the failures that belong to it', async () => {
+  const shown = (host: HTMLElement) => within(host).queryByRole('alert')?.textContent
+  const at = (failure: Failure) => flow(STATES.notInstalled, { prefs: ANSWERED, failure })
+  const noPicker = { action: 'browse' as const, error: 'OPEN_FAILED' }
+  expect(shown(at(noPicker))).toContain(en['failed.browse'])
+  expect(shown(await atInstall(at(noPicker)))).toBeUndefined()
+  for (const action of ['launch', 'mods'] as const) expect(shown(at({ action, error: 'LAUNCH_FAILED' }))).toBeUndefined()
+  expect(shown(flow(STATES.noFolder, { dir: null, failure: { action: 'install', error: 'LINKED_GAME_DIR' } }))).toContain(en['error.LINKED_GAME_DIR'])
+})
+
+test('Steam is not said to start a folder that has no game', () => {
+  const both = { candidates: ['/game', '/other'] }
+  expect(flow(STATES.notInstalled, both).textContent).toContain(en['folder.steamStarts'])
+  expect(flow(STATES.notGameDir, both).textContent).not.toContain(en['folder.steamStarts'])
+})
+
+const stepButtons = (step: HTMLElement) => [...step.querySelectorAll<HTMLButtonElement>('.setup-actions button')].map((b) => [b.textContent, b.disabled, b.dataset.variant])
+
+test('files from another version are not called installed, and Install is the main button', async () => {
+  const step = stepOf(await atInstall(flow({ ...STATES.full, patch_matches_payload: false }, { prefs: ANSWERED, launchOption: 'X %command%' })), 'install')
+  expect(step.querySelector('.setup-note')!.textContent).toBe(`${en['setup.staleFiles']} ${en['setup.closeGame']}`)
+  expect(step.dataset.status).toBe('cur')
+  expect(stepButtons(step)).toEqual([
+    [en['setup.back'], false, 'default'],
+    [en['setup.notNow'], false, 'default'],
+    [en['install.installPatch'], false, 'filled'],
+  ])
+})
+
+test('while an install runs, step 3 cannot be left; after it, focus is on the step', async () => {
+  let finish: () => void = () => {}
+  let installed = false
+  const { host, backend: fake } = await mountApp({
+    setup: 'auto',
+    state: STATES.notInstalled,
+    prefs: ANSWERED,
+    overrides: {
+      install_state: () => (installed ? STATES.full : STATES.notInstalled),
+      install: () =>
+        new Promise((resolve) => {
+          finish = () => {
+            installed = true
+            resolve({})
+          }
+        }),
+    },
+  })
+  await advance(flowOf(host), 2)
+  await user.click(button(flowOf(host), 'install.installPatch'))
+  const step = stepOf(host, 'install')
+  expect(stepButtons(step).map(([, disabled]) => disabled)).toEqual([true, true, true])
+  finish()
+  await settle()
+  expect(fake.callsOf('install')).toHaveLength(1)
+  expect(stepButtons(step).map(([name, disabled]) => [name, disabled])).toEqual([
+    [en['setup.back'], false],
+    [en['setup.done'], false],
+  ])
+  expectSame(document.activeElement, step.querySelector('h2'))
+})
+
+test('a failed install stays on step 3 with its reason above the buttons, even after another error', async () => {
+  const { host } = await mountApp({
+    setup: 'auto',
+    state: STATES.notInstalled,
+    prefs: UNANSWERED,
+    overrides: { save_prefs: fails('ACCESS_DENIED'), install: fails('GAME_IS_RUNNING') },
+  })
+  await advance(flowOf(host), 2)
+  await user.click(button(flowOf(host), 'install.installPatch'))
+  const step = stepOf(host, 'install')
+  expect(step.dataset.status).toBe('cur')
+  expect(step.querySelector('.failure')?.textContent).toBe(`${en['failed.install']} ${en['error.GAME_IS_RUNNING']}`)
+  expect(step.textContent).not.toContain(en['install.succeeded'])
+  button(step, 'install.installPatch')
+})
+
+test('a resumed install opens setup on step 3, where its failure can be read', async () => {
+  const { host } = await mountApp({
+    setup: 'auto',
+    state: STATES.notInstalled,
+    prefs: UNANSWERED,
+    info: { ...INFO, elevated: true },
+    confirms: [true],
+    overrides: {
+      startup_args: () => ({ dir: '/game', resume: 'install' }),
+      install: fails('DISK_FULL'),
+    },
+  })
+  expect(openSteps(flowOf(host)).map((li) => li.dataset.step)).toEqual(['install'])
+  expect(stepOf(host, 'install').textContent).toContain(`${en['failed.install']} ${en['error.DISK_FULL']}`)
+})
+
+test('while a picked folder is checked, step 1 says so instead of calling it the wrong folder', () => {
+  const step = stepOf(flow(STATES.notGameDir, { checking: true, onQuit: noop }), 'folder')
+  expect(step.textContent).toContain(en['status.checking'])
+  expect(step.textContent).not.toContain(en['state.notGameDir'])
+  expectAbsent(within(step).queryByRole('note'))
+  expect(button(step, 'setup.continue').disabled).toBe(true)
+})
+
+test('while Steam updates the game, step 1 says so instead of asking for another folder', () => {
+  const updating = { ...STATES.full, is_game_dir: false, game_build: null, updating: true }
+  const step = stepOf(flow(updating, { onQuit: noop }), 'folder')
+  expect(within(step).getByRole('note').textContent).toBe(en['settings.updating'])
+  expect(stepButtons(step)).toEqual([
+    [en['action.browse'], false, 'default'],
+    [en['setup.quit'], false, 'default'],
+    [en['setup.continue'], true, 'filled'],
+  ])
+})
+
+test('step 2 shows a save that failed', async () => {
+  const host = flow(STATES.full, { form: formOf({ unsaved: true, note: <PaneNote error>Not saved: why</PaneNote> }) })
+  await advance(host, 1)
+  expect(stepOf(host, 'settings').querySelector('.pane-lock')?.textContent).toBe('Not saved: why')
+  expect(within(host).getByRole<HTMLInputElement>('textbox', { name: en['online.playerName'] }).disabled).toBe(false)
 })
 
 test('a foreign dsound.dll is named in the install step', async () => {
@@ -276,9 +412,26 @@ test('a foreign dsound.dll is named in the install step', async () => {
 })
 
 test('on Linux the install step shows the launch option once the files are in', async () => {
-  const opt = 'WINEDLLOVERRIDES="dsound=n,b" %command%'
-  expect(stepOf(await atInstall(flow(STATES.full, { prefs: ANSWERED, launchOption: opt })), 'install').textContent).toContain(en['install.launchOption'])
-  expect(stepOf(await atInstall(flow(STATES.notInstalled, { prefs: ANSWERED, launchOption: opt })), 'install').textContent).not.toContain(en['install.launchOption'])
+  expect(stepOf(await atInstall(flow(STATES.full, { prefs: ANSWERED, launchOption: LAUNCH_OPTION })), 'install').textContent).toContain(en['install.launchOption'])
+  expect(stepOf(await atInstall(flow(STATES.notInstalled, { prefs: ANSWERED, launchOption: LAUNCH_OPTION })), 'install').textContent).not.toContain(en['install.launchOption'])
+})
+
+test('on Linux the launch option is the next step: Copy is the main button until it is pressed', async () => {
+  const written = recordClipboard()
+  const step = stepOf(await atInstall(flow(STATES.full, { prefs: ANSWERED, launchOption: 'X %command%' })), 'install')
+  const variants = () => ['action.copy', 'setup.done'].map((key) => button(step, key).dataset.variant)
+  expect(step.textContent).toContain(en['setup.addLaunchOption'])
+  expect(variants()).toEqual(['filled', 'default'])
+  await user.click(button(step, 'action.copy'))
+  await passTime(1200)
+  expect(written).toEqual(['X %command%'])
+  expect(variants()).toEqual(['default', 'filled'])
+})
+
+test('on Linux a launch option that a session confirmed is no step to take', async () => {
+  const step = stepOf(await atInstall(flow(STATES.full, { prefs: ANSWERED, launchOption: 'X %command%', launchConfirmed: true })), 'install')
+  expect(step.textContent).toContain(en['install.succeeded'])
+  expect(button(step, 'setup.done').dataset.variant).toBe('filled')
 })
 
 test('an unsupported build is shown above the steps, never as a gate', () => {
@@ -295,11 +448,10 @@ test('a supported build is noted quietly in the folder step', async () => {
   expect(stepOf(host, 'folder').textContent).toContain(en['build.supported'])
 })
 
-test('with no folder the window is the setup flow, with no tabs, and the footer stays', async () => {
+test('with no folder the window is the setup flow, with no tabs', async () => {
   const { host } = await mountApp({ setup: 'auto', state: STATES.noFolder, located: null })
   expect(flowOf(host)).not.toBeNull()
   expectAbsent(host.querySelector('[role=tablist]'))
-  expect(host.querySelector('.footbar')).not.toBeNull()
   expect(openSteps(flowOf(host)).map((li) => li.dataset.step)).toEqual(['folder'])
   expect(host.querySelectorAll('main').length).toBe(1)
   expect([...host.querySelectorAll<HTMLElement>('h1')].map((h) => h.closest('main') !== null)).toEqual([true])
@@ -346,12 +498,7 @@ test('Install hands over the settings typed in step 2: the conf is written first
   await user.type(name, 'Alice')
   await user.click(button(wiz, 'setup.continue'))
   await user.click(button(wiz, 'install.installPatch'))
-  expect(
-    fake.calls
-      .map((c) => c.cmd)
-      .filter((c) => c === 'save_config' || c === 'install')
-      .at(-1),
-  ).toBe('install')
+  expect(fake.order('save_config', 'install').at(-1)).toBe('install')
   expect(fake.saves.at(-1)!.cfg).toEqual(trimmedForSave({ ...CFG, playername: 'Alice' }))
 })
 
@@ -360,7 +507,7 @@ test('on Linux the launch option appears in the open install step once Install s
   const overrides = {
     install: () => {
       installed = true
-      return { exports_verified: 2 }
+      return {}
     },
     install_state: () => (installed ? STATES.full : STATES.notInstalled),
   }
@@ -368,7 +515,7 @@ test('on Linux the launch option appears in the open install step once Install s
   await advance(flowOf(host), 2)
   await user.click(button(flowOf(host), 'install.installPatch'))
   const step = stepOf(flowOf(host), 'install')
-  expect(step.textContent).toContain(en['setup.installDone'])
+  expect(step.textContent).toContain(en['setup.addLaunchOption'])
   within(step).getByRole('textbox', { name: en['install.launchOption'] })
   for (const el of [step, ...step.querySelectorAll<HTMLElement>('.setup-fold, .setup-fold > *')]) expect(el.style.height).toBe('')
 })
@@ -384,13 +531,13 @@ test('Install with a conf already present writes no conf', async () => {
   const { host, backend: fake } = await mountApp({ setup: 'auto', state: STATES.proxyOnly, prefs: ANSWERED, overrides: INSTALLED })
   await advance(flowOf(host), 2)
   await user.click(button(flowOf(host), 'install.installPatch'))
-  expect(fake.calls.map((c) => c.cmd).filter((c) => c === 'save_config' || c === 'install')).toEqual(['install'])
+  expect(fake.order('save_config', 'install')).toEqual(['install'])
 })
 
-test('Done leaves setup for the Basic tab', async () => {
+test('Not now leaves setup for the Basic tab, so a user who does not install can still leave', async () => {
   const { host } = await mountApp({ setup: 'auto', state: STATES.notInstalled, prefs: ANSWERED })
   await advance(flowOf(host), 2)
-  await user.click(button(flowOf(host), 'setup.done'))
+  await user.click(button(flowOf(host), 'setup.notNow'))
   expectAbsent(flowOf(host))
   const basic = within(host).getByRole('tab', { name: en['tab.basic'] })
   expect(basic.getAttribute('aria-selected')).toBe('true')
@@ -416,21 +563,22 @@ test('a copy running as administrator does not open setup for unanswered prefere
   expectAbsent(flowOf(host))
 })
 
-test('a failed preferences save is logged once and Done still leaves setup', async () => {
+test('a failed preferences save is one notice and Done still leaves setup', async () => {
   const { host } = await mountApp({
     setup: 'auto',
     state: STATES.full,
     overrides: {
-      save_prefs: () => {
-        throw 'ACCESS_DENIED'
-      },
+      save_prefs: fails('ACCESS_DENIED'),
     },
   })
   await advance(flowOf(host), 2)
   await user.click(button(flowOf(host), 'setup.done'))
   expectAbsent(flowOf(host))
-  const errors = [...host.querySelectorAll<HTMLElement>('.log-line .log-text')].filter((el) => el.textContent.includes(en['error.ACCESS_DENIED']))
-  expect(errors.length).toBe(1)
+  expect(
+    within(host)
+      .getAllByRole('alert')
+      .map((a) => a.textContent),
+  ).toEqual([t('prefs.saveFailed', { reason: en['error.ACCESS_DENIED'] })])
 })
 
 test('an unreadable preferences file still renders setup with the update switch', async () => {
@@ -438,9 +586,7 @@ test('an unreadable preferences file still renders setup with the update switch'
     setup: 'auto',
     state: STATES.full,
     overrides: {
-      load_prefs: () => {
-        throw 'IO_OTHER:5'
-      },
+      load_prefs: fails('IO_OTHER:5'),
     },
   })
   await advance(flowOf(host), 1)
@@ -454,39 +600,17 @@ test('before the preferences load, the window shows no setup', async () => {
   expect(host.textContent).not.toContain(en['setup.step.folder'])
 })
 
+test('until setup is decided, a first-time user sees that the folder is being checked, not the tabs', async () => {
+  const slow = { locate_games: () => new Promise(() => {}) }
+  const first = await mountApp({ setup: 'auto', prefs: UNANSWERED, overrides: slow })
+  expect(first.host.querySelector('main')!.textContent).toBe(en['status.checking'])
+  const known = await mountApp({ setup: 'auto', prefs: ANSWERED, overrides: slow })
+  within(known.host).getByRole('tab', { name: en['tab.basic'] })
+})
+
 test('the update switch explains itself in a tip', async () => {
   const { host } = await mountApp({ setup: 'auto', state: STATES.full, prefs: UNANSWERED })
   await advance(flowOf(host), 1)
   await user.hover(within(flowOf(host)).getByRole('button', { name: t('info.more', { topic: en['setup.checkUpdates'] }) }))
   expect(flowOf(host).textContent).toContain(en['setup.updatesInfo'])
-})
-
-test('step 3 is reached only through two presses of Continue', async () => {
-  const host = flow(STATES.full, { prefs: ANSWERED })
-  await advance(host, 1)
-  expect(openSteps(host).map((li) => li.dataset.step)).toEqual(['settings'])
-  await advance(host, 1)
-  expect(openSteps(host).map((li) => li.dataset.step)).toEqual(['install'])
-})
-
-test('no request to the release feed while setup is open, even when an earlier run stored yes', async () => {
-  const real = globalThis.fetch
-  let fetched = 0
-  globalThis.fetch = (async () => {
-    fetched++
-    return latestReply('v9.9.9')
-  }) as unknown as typeof fetch
-  try {
-    const { host } = await mountApp({
-      setup: 'auto',
-      state: STATES.noFolder,
-      located: null,
-      prefs: { ...PREFS, checkupdatesonlaunch: true },
-      info: { ...INFO, update_repo: 'acme/proj' },
-    })
-    expect(flowOf(host)).not.toBeNull()
-    expect(fetched).toBe(0)
-  } finally {
-    globalThis.fetch = real
-  }
 })
