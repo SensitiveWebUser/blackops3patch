@@ -31,7 +31,7 @@ tauri-plugin-window-state = { workspace = true }
 tauri-plugin-opener = { workspace = true }
 
 [dev-dependencies]
-installer-core = { workspace = true, features = ["embed-payload", "specta"] }
+installer-core = { workspace = true, features = ["specta"] }
 specta = { workspace = true }
 tauri-specta = { workspace = true }
 specta-typescript = { workspace = true }
