@@ -3,9 +3,12 @@
 
 use core::ffi::{c_char, c_void};
 use core::fmt;
+use std::ffi::CString;
 
 use crate::hooks::Hook;
-use crate::lua::origin::{ModOrigin, capped, file_name, write_field};
+use crate::lua::consent::{RequirePlan, Verdict};
+use crate::lua::origin::{CappedField, ModOrigin};
+use crate::paths::file_name;
 
 pub type HksPackageLoadlibFn =
     unsafe extern "system" fn(*mut c_void, *const c_char, *const c_char) -> i32;
@@ -21,28 +24,21 @@ pub const LINES_PER_PERIOD: u32 = 8;
 
 pub const PERIOD_MS: u64 = crate::protections::LOG_PERIOD_MS;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LoadlibLine {
-    mod_id: Vec<u8>,
-    file: Vec<u8>,
-    truncated: bool,
+pub struct LoadlibLine<'a> {
+    id: CappedField<'a>,
+    file: CappedField<'a>,
 }
 
-pub fn loadlib_record(origin: ModOrigin<'_>, path: &[u8]) -> LoadlibLine {
-    let (file, truncated) = capped(file_name(path), FILE_NAME_CAP);
+pub fn loadlib_record<'a>(origin: ModOrigin<'a>, path: &'a [u8]) -> LoadlibLine<'a> {
     LoadlibLine {
-        mod_id: origin.id().to_vec(),
-        file: file.to_vec(),
-        truncated,
+        id: CappedField::new(origin.id(), FILE_NAME_CAP),
+        file: CappedField::new(file_name(path), FILE_NAME_CAP),
     }
 }
 
-impl fmt::Display for LoadlibLine {
+impl fmt::Display for LoadlibLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("mods: loadlib ")?;
-        write_field(f, &self.mod_id, false)?;
-        f.write_str(" ")?;
-        write_field(f, &self.file, self.truncated)
+        write!(f, "mods: loadlib {} {}", self.id, self.file)
     }
 }
 
@@ -116,6 +112,62 @@ pub static HKS_REQUIRE_C_LOADER: Hook<HksRequireCLoaderFn> = Hook::new(
 )
 .protective();
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pin {
+    Refuse,
+    Unchanged,
+    To(CString),
+}
+
+impl Pin {
+    fn to(checked: Vec<u8>) -> Self {
+        CString::new(checked).map_or(Pin::Refuse, Pin::To)
+    }
+
+    /// The path may point into `self`: keep it until the original loader returns.
+    pub fn library_path(&self, path: *const c_char) -> Option<*const c_char> {
+        match self {
+            Pin::Refuse => None,
+            Pin::Unchanged => Some(path),
+            Pin::To(checked) => Some(checked.as_ptr()),
+        }
+    }
+
+    /// The `root` and `cpath` that make `require` try only the checked files. They may point into
+    /// `self`: keep it until the original loader returns.
+    pub fn search_path(
+        &self,
+        root: *const c_char,
+        cpath: *const c_char,
+    ) -> Option<(*const c_char, *const c_char)> {
+        match self {
+            Pin::Refuse => None,
+            Pin::Unchanged => Some((root, cpath)),
+            Pin::To(checked) => Some((c"".as_ptr(), checked.as_ptr())),
+        }
+    }
+}
+
+impl From<Verdict> for Pin {
+    fn from(verdict: Verdict) -> Self {
+        match verdict {
+            Verdict::Refuse => Pin::Refuse,
+            Verdict::Pass | Verdict::Load { at: None } => Pin::Unchanged,
+            Verdict::Load { at: Some(at) } => Pin::to(at),
+        }
+    }
+}
+
+impl From<RequirePlan> for Pin {
+    fn from(plan: RequirePlan) -> Self {
+        match plan {
+            RequirePlan::Refuse => Pin::Refuse,
+            RequirePlan::Original => Pin::Unchanged,
+            RequirePlan::Rewrite(cpath) => Pin::to(cpath),
+        }
+    }
+}
+
 #[cfg(windows)]
 pub use sys::{hk_hks_package_loadlib, hk_hks_require_c_loader};
 
@@ -123,17 +175,18 @@ pub use sys::{hk_hks_package_loadlib, hk_hks_require_c_loader};
 mod sys {
     use super::*;
     use core::ffi::CStr;
+    use core::mem::ManuallyDrop;
     use std::sync::Mutex;
 
-    use crate::lua::consent::{Missing, RequirePlan, Verdict, live::Live, screen};
+    use crate::lua::consent::{Missing, live::Live, screen};
     use crate::lua::origin::{classify_origin, origin_names};
     use crate::lua::require_loaders::require_c_loader_plan;
     use crate::protections::LiveTelemetry;
-    use std::ffi::CString;
 
     static LIMITER: Mutex<Limiter> = Mutex::new(Limiter::new());
 
     // STEAM-027: Mods and maps loading a DLL without asking.
+    /// Nothing here may need a drop while the original runs.
     pub unsafe extern "system" fn hk_hks_package_loadlib(
         state: *mut c_void,
         path: *const c_char,
@@ -143,34 +196,28 @@ mod sys {
             return LOAD_FAILED;
         };
         let mut held = Vec::new();
-        let mut pinned: Option<CString> = None;
+        let mut pin = Pin::Unchanged;
         if !path.is_null() {
             // SAFETY: the NUL-terminated Lua string `package.loadlib` passes on.
             let bytes = unsafe { CStr::from_ptr(path) }.to_bytes();
             if logging::enabled() {
                 log_load(bytes);
             }
-            match screen(bytes, Missing::Unanswered, &Live, &mut held) {
-                Verdict::Refuse => return LOAD_FAILED,
-                Verdict::Pass | Verdict::Load { at: None } => {}
-                Verdict::Load { at: Some(at) } => match CString::new(at) {
-                    Ok(c) => pinned = Some(c),
-                    Err(_) => return LOAD_FAILED,
-                },
-            }
+            pin = screen(bytes, Missing::Unanswered, &Live, &mut held).into();
         }
-        let path = pinned.as_ref().map_or(path, |c| c.as_ptr());
-        // SAFETY: trampoline call; `path` is the game's, or a C string that outlives the call.
-        let loaded = unsafe { original(state, path, symbol) };
-        drop(held);
-        drop(pinned);
+        let kept = ManuallyDrop::new((pin, held));
+        let loaded = match kept.0.library_path(path) {
+            // SAFETY: trampoline call; `path` is the game's, or a C string that outlives the call.
+            Some(path) => unsafe { original(state, path, symbol) },
+            None => LOAD_FAILED,
+        };
+        drop(ManuallyDrop::into_inner(kept));
         loaded
     }
 
     // STEAM-027: Mods and maps loading a DLL without asking.
     // STEAM-031: Over-long script module names and paths.
-    /// Bound every candidate, screen them all with consent, then let the original load only the
-    /// pinned files through a rewritten `cpath` and an empty `root`.
+    /// Lets the original load only the checked files. Nothing here may need a drop while it runs.
     pub unsafe extern "system" fn hk_hks_require_c_loader(
         state: *mut c_void,
         name: *const c_char,
@@ -181,33 +228,21 @@ mod sys {
             return LOAD_FAILED;
         };
         let mut held = Vec::new();
-        let mut rewritten: Option<CString> = None;
+        let mut pin = Pin::Unchanged;
         if !root.is_null() && !cpath.is_null() {
             // SAFETY: NUL-terminated strings built by the loader's callers.
             let (r, c) = unsafe { (CStr::from_ptr(root), CStr::from_ptr(cpath)) };
-            match require_c_loader_plan(
-                c.to_bytes(),
-                r.to_bytes(),
-                &Live,
-                &mut held,
-                &LiveTelemetry,
-            ) {
-                RequirePlan::Original => {}
-                RequirePlan::Refuse => return LOAD_FAILED,
-                RequirePlan::Rewrite(bytes) => match CString::new(bytes) {
-                    Ok(s) => rewritten = Some(s),
-                    Err(_) => return LOAD_FAILED,
-                },
-            }
+            pin =
+                require_c_loader_plan(c.to_bytes(), r.to_bytes(), &Live, &mut held, &LiveTelemetry)
+                    .into();
         }
-        let (root, cpath) = match &rewritten {
-            Some(c) => (c"".as_ptr(), c.as_ptr()),
-            None => (root, cpath),
+        let kept = ManuallyDrop::new((pin, held));
+        let loaded = match kept.0.search_path(root, cpath) {
+            // SAFETY: trampoline call; replaced strings are NUL-terminated and outlive the call.
+            Some((root, cpath)) => unsafe { original(state, name, root, cpath) },
+            None => LOAD_FAILED,
         };
-        // SAFETY: trampoline call; any replaced strings are NUL-terminated and outlive the call.
-        let loaded = unsafe { original(state, name, root, cpath) };
-        drop(held);
-        drop(rewritten);
+        drop(ManuallyDrop::into_inner(kept));
         loaded
     }
 
@@ -224,11 +259,78 @@ mod sys {
         let line = loadlib_record(origin, path);
         logging::info!("{line}{}", Suppressed(suppressed));
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::protections::steam::require_path::REQUIRE_PATH_BUF;
+        use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        fn at(n: usize) -> *mut c_void {
+            core::ptr::without_provenance_mut(n)
+        }
+
+        #[test]
+        fn the_loadlib_detour_forwards_the_call_and_its_result() {
+            unsafe extern "system" fn echo(
+                state: *mut c_void,
+                path: *const c_char,
+                symbol: *const c_char,
+            ) -> i32 {
+                // SAFETY: the test passes a static string.
+                let path = unsafe { CStr::from_ptr(path) };
+                i32::from(state == at(11) && path == c"mods\\x.dll" && symbol == at(13).cast()) * 7
+            }
+            // SAFETY: the path is a static string; nothing reads the other two.
+            let call = || unsafe {
+                hk_hks_package_loadlib(at(11), c"mods\\x.dll".as_ptr(), at(13).cast())
+            };
+            assert_eq!(call(), LOAD_FAILED, "no original to run");
+            let _original = HKS_PACKAGE_LOADLIB.stand_in(echo);
+            assert_eq!(call(), 7);
+        }
+
+        #[test]
+        fn the_require_detour_forwards_what_fits_and_refuses_what_does_not() {
+            static CALLS: AtomicUsize = AtomicUsize::new(0);
+            unsafe extern "system" fn echo(
+                state: *mut c_void,
+                name: *const c_char,
+                root: *const c_char,
+                cpath: *const c_char,
+            ) -> i32 {
+                CALLS.fetch_add(1, Relaxed);
+                // SAFETY: the test passes NUL-terminated strings.
+                let (root, cpath) = unsafe { (CStr::from_ptr(root), CStr::from_ptr(cpath)) };
+                let same = state == at(11)
+                    && name == at(12).cast()
+                    && root == c"m"
+                    && cpath.to_bytes().starts_with(b"?");
+                i32::from(same) * 7
+            }
+            let call = |len: usize| {
+                let mut cpath = vec![b'a'; len];
+                cpath[0] = b'?';
+                let cpath = CString::new(cpath).unwrap();
+                // SAFETY: both paths are NUL-terminated; nothing reads the other two.
+                unsafe {
+                    hk_hks_require_c_loader(at(11), at(12).cast(), c"m".as_ptr(), cpath.as_ptr())
+                }
+            };
+            assert_eq!(call(8), LOAD_FAILED, "no original to run");
+            let _original = HKS_REQUIRE_C_LOADER.stand_in(echo);
+            assert_eq!(call(REQUIRE_PATH_BUF - 1), 7);
+            assert_eq!(CALLS.load(Relaxed), 1);
+            assert_eq!(call(REQUIRE_PATH_BUF), LOAD_FAILED);
+            assert_eq!(CALLS.load(Relaxed), 1, "the original never ran");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::ffi::CStr;
 
     #[test]
     fn loadlib_record_renders_each_origin() {
@@ -252,34 +354,28 @@ mod tests {
     #[test]
     fn loadlib_record_carries_no_bytes_beyond_the_file_name() {
         let path = b"C:\\Users\\SomeUser\\Steam\\workshop\\content\\311210\\123\\x.dll";
-        let r = loadlib_record(ModOrigin::Mod(b"zm_x"), path);
-        assert_eq!(r.file, b"x.dll");
-        assert_eq!(r.mod_id, b"zm_x");
-        assert!(!r.truncated);
-        assert!(!r.to_string().contains("SomeUser"));
-        let unc = loadlib_record(ModOrigin::Unknown, b"\\\\host\\share\\x.dll");
-        assert_eq!(unc.file, b"x.dll");
-        assert!(!unc.to_string().contains("host"));
+        assert_eq!(
+            loadlib_record(ModOrigin::Mod(b"zm_x"), path).to_string(),
+            "mods: loadlib zm_x x.dll"
+        );
+        assert_eq!(
+            loadlib_record(ModOrigin::Unknown, b"\\\\host\\share\\x.dll").to_string(),
+            "mods: loadlib - x.dll"
+        );
     }
 
     #[test]
     fn an_over_long_file_name_is_cut_and_marked() {
-        let mut path = b"C:\\d\\".to_vec();
-        path.extend(core::iter::repeat_n(b'n', 300));
-        path.extend_from_slice(b".dll");
-        let r = loadlib_record(ModOrigin::Unknown, &path);
-        assert_eq!(r.file.len(), FILE_NAME_CAP);
-        assert!(r.truncated);
-        let s = r.to_string();
-        assert!(s.ends_with("..."));
+        let long = format!("C:\\d\\{}.dll", "n".repeat(300));
         assert_eq!(
-            s.len(),
-            "mods: loadlib - ".len() + FILE_NAME_CAP + "...".len()
+            loadlib_record(ModOrigin::Unknown, long.as_bytes()).to_string(),
+            format!("mods: loadlib - {}...", "n".repeat(FILE_NAME_CAP))
         );
-        let exact = [b'e'; FILE_NAME_CAP];
-        let r = loadlib_record(ModOrigin::Unknown, &exact);
-        assert_eq!(r.file, &exact[..]);
-        assert!(!r.truncated);
+        let exact = "e".repeat(FILE_NAME_CAP);
+        assert_eq!(
+            loadlib_record(ModOrigin::Unknown, exact.as_bytes()).to_string(),
+            format!("mods: loadlib - {exact}")
+        );
     }
 
     #[test]
@@ -298,6 +394,45 @@ mod tests {
             loadlib_record(ModOrigin::Mod(b"m"), b"dir\\").to_string(),
             "mods: loadlib m -"
         );
+    }
+
+    #[test]
+    fn a_checked_library_replaces_the_script_s_path() {
+        let script = c"mods\\x.dll".as_ptr();
+        let given = |v: Verdict| {
+            let pin = Pin::from(v);
+            // SAFETY: the script's static string, or the one `pin` still holds.
+            pin.library_path(script)
+                .map(|p| unsafe { CStr::from_ptr(p) }.to_owned())
+        };
+        let load = |at: Option<&[u8]>| Verdict::Load {
+            at: at.map(<[u8]>::to_vec),
+        };
+        assert_eq!(given(Verdict::Refuse), None);
+        assert_eq!(given(Verdict::Pass).as_deref(), Some(c"mods\\x.dll"));
+        assert_eq!(given(load(None)).as_deref(), Some(c"mods\\x.dll"));
+        assert_eq!(
+            given(load(Some(b"C:\\x.dll"))).as_deref(),
+            Some(c"C:\\x.dll")
+        );
+        assert_eq!(given(load(Some(b"C:\\x\0.dll"))), None);
+    }
+
+    #[test]
+    fn checked_files_replace_the_root_and_search_path() {
+        let given = |plan: RequirePlan| {
+            let pin = Pin::from(plan);
+            let (root, cpath) = pin.search_path(c"m".as_ptr(), c"?.dll".as_ptr())?;
+            // SAFETY: static strings, or the one `pin` still holds.
+            let (root, cpath) = unsafe { (CStr::from_ptr(root), CStr::from_ptr(cpath)) };
+            Some((root.to_owned(), cpath.to_owned()))
+        };
+        let own = |root: &CStr, cpath: &CStr| Some((root.to_owned(), cpath.to_owned()));
+        let rewrite = |cpath: &[u8]| RequirePlan::Rewrite(cpath.to_vec());
+        assert_eq!(given(RequirePlan::Refuse), None);
+        assert_eq!(given(RequirePlan::Original), own(c"m", c"?.dll"));
+        assert_eq!(given(rewrite(b"C:\\x.dll")), own(c"", c"C:\\x.dll"));
+        assert_eq!(given(rewrite(b"C:\\x\0.dll")), None);
     }
 
     #[test]

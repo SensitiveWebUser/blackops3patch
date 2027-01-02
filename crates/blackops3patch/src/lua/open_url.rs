@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use core::ffi::c_void;
-
 use contracts::mods_answers::Answer;
 
 use crate::hooks::Hook;
+use crate::lua::LuaCFn;
 use crate::lua::consent::{PROMPT_TIMEOUT_MS, Prompted};
 use crate::protections::{
-    Decision, Evidence, Protection, Switch, Telemetry, check_each, input_class, registry,
+    Decision, Evidence, Protection, Switch, Telemetry, gate_each, input_class, registry,
 };
-
-pub type LuaCFn = unsafe extern "system" fn(*mut c_void) -> i32;
 
 pub const NO_RESULTS: i32 = 0;
 
@@ -49,12 +46,12 @@ impl Protection for OpenUrl {
 
     // STEAM-033: Scripts opening files, shares or programs as links.
     fn inspect(i: &OpenUrlInput) -> Option<Evidence<OpenUrlClass>> {
-        i.refused.map(|class| Evidence { class, value: None })
+        i.refused.map(Evidence::of)
     }
 }
 
 pub fn open_url_gate(i: &OpenUrlInput, t: &impl Telemetry) -> Decision {
-    check_each::<OpenUrl>(&registry::STEAM_033, i, "script URL open", t)
+    gate_each::<OpenUrl>(i, "script URL open", t)
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -64,8 +61,7 @@ pub struct WebUrl {
 }
 
 pub fn is_url_byte(b: u8) -> bool {
-    (0x21..=0x7E).contains(&b)
-        && !matches!(b, b'\\' | b'"' | b'\'' | b'<' | b'>' | b'^' | b'|' | b'`')
+    b.is_ascii_graphic() && !matches!(b, b'\\' | b'"' | b'\'' | b'<' | b'>' | b'^' | b'|' | b'`')
 }
 
 fn is_host_byte(b: u8) -> bool {
@@ -86,7 +82,8 @@ fn is_port(p: &[u8]) -> bool {
     !p.is_empty()
         && p.len() <= 5
         && p.iter().all(u8::is_ascii_digit)
-        && (1..=65_535).contains(&p.iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0')))
+        && (1..=u32::from(u16::MAX))
+            .contains(&p.iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0')))
 }
 
 /// The link to open for the script's argument, or why there is none (`None` is no argument).
@@ -152,20 +149,21 @@ pub trait OpenUrlEnv {
     fn gate(&self, i: &OpenUrlInput);
 }
 
+fn refuse(class: OpenUrlClass, env: &impl OpenUrlEnv) -> Outcome {
+    env.gate(&OpenUrlInput {
+        refused: Some(class),
+    });
+    Outcome::Refused(class)
+}
+
 /// One `Engine.OpenURL` call. The gate only logs: refusals and the Yes rule hold in every mode.
 pub fn handle(arg: Option<&[u8]>, env: &impl OpenUrlEnv) -> Outcome {
-    let refuse = |class| {
-        env.gate(&OpenUrlInput {
-            refused: Some(class),
-        });
-        Outcome::Refused(class)
-    };
     let web = match validate(arg) {
         Ok(w) => w,
-        Err(class) => return refuse(class),
+        Err(class) => return refuse(class, env),
     };
     if env.ask(&web.host) != Prompted::Answered(Answer::Allow) {
-        return refuse(OpenUrlClass::Declined);
+        return refuse(OpenUrlClass::Declined, env);
     }
     env.gate(&OpenUrlInput { refused: None });
     if env.open(&web.url) {
@@ -181,11 +179,15 @@ pub use sys::hk_engine_open_url;
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use core::ffi::CStr;
+    use core::ffi::{CStr, c_void};
     use std::time::Duration;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+    use crate::front::wide;
+    use crate::hooks::fn_at;
     use crate::lua::consent::OnePrompt;
     use crate::lua::require_loaders::first_argument;
+    use crate::paths::proc_address;
     use crate::protections::LiveTelemetry;
 
     static PROMPT: OnePrompt = OnePrompt::new();
@@ -198,7 +200,7 @@ mod sys {
             PROMPT.ask(
                 Duration::from_millis(PROMPT_TIMEOUT_MS),
                 || None,
-                move || crate::lua::consent::live::sys::yes_no(&text),
+                move || crate::report::yes_no(&text),
                 || {},
                 || {},
             )
@@ -215,7 +217,7 @@ mod sys {
 
     // STEAM-033: Scripts opening files, shares or programs as links.
     pub unsafe extern "system" fn hk_engine_open_url(state: *mut c_void) -> i32 {
-        // SAFETY: forwarded from this function's contract.
+        // SAFETY: the game calls this hook with its own live `lua_State`.
         let arg = unsafe { first_argument(state) };
         if handle(arg.map(CStr::to_bytes), &Live) == Outcome::OpenFailed {
             logging::warn!(
@@ -225,34 +227,25 @@ mod sys {
         NO_RESULTS
     }
 
+    type ShellExecuteWFn = unsafe extern "system" fn(
+        *mut c_void,
+        *const u16,
+        *const u16,
+        *const u16,
+        *const u16,
+        i32,
+    ) -> *mut c_void;
+
+    const SE_ERR_MAX: usize = 32;
+
     fn shell_open(url: &str) -> bool {
-        use crate::front::wide;
-        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-        type ShellExecuteWFn = unsafe extern "system" fn(
-            *mut c_void,
-            *const u16,
-            *const u16,
-            *const u16,
-            *const u16,
-            i32,
-        ) -> *mut c_void;
-        const SW_SHOWNORMAL: i32 = 1;
-        const SE_ERR_MAX: usize = 32;
-        let module = wide("shell32.dll");
-        // SAFETY: a NUL-terminated UTF-16 name; returns null when not loaded.
-        let m = unsafe { GetModuleHandleW(module.as_ptr()) };
-        if m.is_null() {
-            return false;
-        }
-        // SAFETY: a valid module handle and a NUL-terminated name.
-        let Some(f) = (unsafe { GetProcAddress(m, c"ShellExecuteW".as_ptr().cast()) }) else {
+        let f = proc_address(c"shell32.dll", c"ShellExecuteW");
+        // SAFETY: `ShellExecuteW`'s signature.
+        let Some(f) = (unsafe { fn_at::<ShellExecuteWFn>(f) }) else {
             return false;
         };
-        // SAFETY: `ShellExecuteW`'s signature.
-        let f: ShellExecuteWFn = unsafe { core::mem::transmute(f) };
-        let verb = wide("open");
-        let file = wide(url);
-        // SAFETY: NUL-terminated UTF-16 buffers outlive the call; the null arguments are allowed.
+        let (verb, file) = (wide("open"), wide(url));
+        // SAFETY: NUL-terminated strings that outlive the call; the null arguments are allowed.
         let r = unsafe {
             f(
                 core::ptr::null_mut(),
@@ -275,8 +268,8 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::hooks::Slot;
-    use crate::protections::recording::Recording;
-    use crate::protections::{CountOnly, InputClass, Lock, Mode, Stage, checked};
+    use crate::protections::recording::{Recording, switch};
+    use crate::protections::{CountOnly, Mode, checked};
 
     fn ok(s: &str) -> WebUrl {
         validate(Some(s.as_bytes())).unwrap_or_else(|c| panic!("{s:?} refused as {c:?}"))
@@ -430,41 +423,17 @@ mod tests {
 
     #[test]
     fn prompt_names_only_the_host() {
-        let text = prompt_text("example.com");
-        assert!(text.starts_with("A mod wants to open example.com in your browser. Open it?"));
-        assert!(text.contains("60 seconds"));
+        assert_eq!(
+            prompt_text("example.com"),
+            "A mod wants to open example.com in your browser. Open it?\n\nNo answer within 60 \
+             seconds counts as No."
+        );
         let w = ok("https://example.com/secret?token=1");
         assert!(!prompt_text(&w.host).contains("secret"));
     }
 
     #[test]
-    fn class_names_are_fixed() {
-        let names: Vec<_> = OpenUrlClass::VARIANTS.iter().map(|c| c.name()).collect();
-        assert_eq!(
-            names,
-            [
-                "open-url-missing",
-                "open-url-not-web",
-                "open-url-malformed",
-                "open-url-declined"
-            ]
-        );
-        for (i, c) in OpenUrlClass::VARIANTS.iter().enumerate() {
-            assert_eq!(usize::from(c.code()), i);
-        }
-    }
-
-    #[test]
-    fn steam_033_is_stable_and_locked_enforce() {
-        assert_eq!(OpenUrl::switch().id(), OpenUrl::ID);
-        let sw = &registry::STEAM_033;
-        assert_eq!(sw.stage(), Stage::Stable);
-        assert_eq!(sw.lock(), Lock::Enforce);
-        assert_eq!(sw.mode(), Mode::Enforce);
-        assert!(
-            sw.activity()
-                .is_some_and(|a| core::ptr::eq(a, &crate::protections::activity::STEAM_033))
-        );
+    fn the_hook_is_protective_and_at_its_address() {
         assert_eq!(OPEN_URL.target(), game_data::addr::LUA_ENGINE_OPEN_URL);
         assert!(Slot::protective(&OPEN_URL));
     }
@@ -481,14 +450,12 @@ mod tests {
 
     impl Fake {
         fn new(answer: Prompted, mode: Mode) -> Self {
-            let sw = Switch::new("STEAM-033", Stage::Beta, Mode::Enforce, Lock::Free);
-            let _ = sw.set(mode);
             let t = Recording::new();
             t.now.set(1);
             Fake {
                 answer,
                 shell_ok: true,
-                sw,
+                sw: switch("STEAM-033", mode),
                 t,
                 asked: RefCell::default(),
                 opened: RefCell::default(),
@@ -513,17 +480,12 @@ mod tests {
     }
 
     const MODES: [Mode; 3] = [Mode::Off, Mode::Observe, Mode::Enforce];
-    const ANSWERS: [Prompted; 4] = [
-        Prompted::Answered(Answer::Allow),
-        Prompted::Answered(Answer::Deny),
-        Prompted::NoAnswer,
-        Prompted::NotAsked,
-    ];
+    const YES: Prompted = Prompted::Answered(Answer::Allow);
 
     #[test]
     fn yes_opens_the_upgraded_link_after_asking_with_the_host() {
         for mode in MODES {
-            let f = Fake::new(Prompted::Answered(Answer::Allow), mode);
+            let f = Fake::new(YES, mode);
             assert_eq!(handle(Some(b"http://example.com/a"), &f), Outcome::Opened);
             assert_eq!(*f.asked.borrow(), ["example.com"]);
             assert_eq!(*f.opened.borrow(), ["https://example.com/a"]);
@@ -534,7 +496,11 @@ mod tests {
     #[test]
     fn anything_but_yes_opens_nothing() {
         for mode in MODES {
-            for answer in ANSWERS.into_iter().skip(1) {
+            for answer in [
+                Prompted::Answered(Answer::Deny),
+                Prompted::NoAnswer,
+                Prompted::NotAsked,
+            ] {
                 let f = Fake::new(answer, mode);
                 assert_eq!(
                     handle(Some(b"https://example.com"), &f),
@@ -560,7 +526,7 @@ mod tests {
         ];
         for mode in MODES {
             for (arg, class) in inputs {
-                let f = Fake::new(Prompted::Answered(Answer::Allow), mode);
+                let f = Fake::new(YES, mode);
                 assert_eq!(handle(arg, &f), Outcome::Refused(class), "{mode:?}");
                 assert!(f.asked.borrow().is_empty());
                 assert!(f.opened.borrow().is_empty());
@@ -571,7 +537,7 @@ mod tests {
 
     #[test]
     fn a_shell_failure_is_reported() {
-        let mut f = Fake::new(Prompted::Answered(Answer::Allow), Mode::Enforce);
+        let mut f = Fake::new(YES, Mode::Enforce);
         f.shell_ok = false;
         assert_eq!(
             handle(Some(b"https://example.com"), &f),
@@ -581,13 +547,13 @@ mod tests {
 
     #[test]
     fn the_log_line_carries_the_class_only() {
-        let f = Fake::new(Prompted::Answered(Answer::Allow), Mode::Enforce);
+        let f = Fake::new(YES, Mode::Enforce);
         let _ = handle(Some(b"file:///C:/secret.txt"), &f);
         assert_eq!(
             f.t.lines(),
             ["protect: STEAM-033 enforce: blocked class=open-url-not-web (fired 1)"]
         );
-        let f = Fake::new(Prompted::Answered(Answer::Allow), Mode::Off);
+        let f = Fake::new(YES, Mode::Off);
         let _ = handle(Some(b"file:///C:/secret.txt"), &f);
         assert!(f.t.lines().is_empty());
     }
@@ -612,7 +578,18 @@ mod tests {
 
     proptest! {
         #[test]
-        fn validate_only_returns_safe_https(s in proptest::collection::vec(any::<u8>(), 0..600)) {
+        fn validate_only_returns_safe_https(
+            start in prop_oneof![
+                3 => "(?i:https?)://([a-z0-9]{1,9}\\.[a-z]{2,5}|[a-z0-9.:@-]{1,30})".prop_map(String::into_bytes),
+                1 => Just(Vec::new()),
+            ],
+            tail in prop_oneof![
+                4 => "/[!-~]{0,20}".prop_map(String::into_bytes),
+                2 => (MAX_URL_LEN - 50..MAX_URL_LEN + 2).prop_map(|n| vec![b'/'; n]),
+                1 => proptest::collection::vec(any::<u8>(), 0..600),
+            ],
+        ) {
+            let s = [start, tail].concat();
             if let Ok(w) = validate(Some(&s)) {
                 prop_assert!(w.url.starts_with(HTTPS));
                 prop_assert!(w.url.len() <= MAX_URL_LEN);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-pub const REQUIRE_NAME_BUF: usize = crate::protections::steam::require_path::REQUIRE_PATH_BUF;
+use crate::protections::steam::require_path::fits_require_buffer;
 
 pub struct RequireCandidates<'a> {
     template: &'a [u8],
@@ -76,7 +76,7 @@ pub fn rewrite_cpath(files: &[Vec<u8>]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     for (i, f) in files.iter().enumerate() {
         let bad = f.is_empty()
-            || f.len() >= REQUIRE_NAME_BUF
+            || !fits_require_buffer(f.len())
             || f.iter().any(|&b| matches!(b, b';' | b'?' | 0))
             || f.first().is_some_and(|&b| is_template_separator(b));
         if bad {

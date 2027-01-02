@@ -2,7 +2,6 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use super::*;
-use crate::hooks::Slot;
 use proptest::prelude::*;
 use std::collections::HashMap;
 
@@ -143,6 +142,14 @@ fn every_spelling_of_an_own_file_is_refused_for_writing() {
         r"C:\Games\Bo3\blackops3patch\blackops3patch.conf",
     );
     d.alias(r"C:\Games\Bo3\DSOUND~1.DLL", r"C:\Games\Bo3\dsound.dll");
+    for share in [r"\\localhost\C$", r"\\?\UNC\localhost\C$"] {
+        for below in ["", r"\dsound.dll", r"\blackops3patch"] {
+            d.alias(
+                &format!(r"{share}\Games\Bo3{below}"),
+                &format!("{GAME}{below}"),
+            );
+        }
+    }
     for path in [
         r"blackops3patch\blackops3patch.conf",
         "blackops3patch/blackops3patch.conf",
@@ -164,9 +171,24 @@ fn every_spelling_of_an_own_file_is_refused_for_writing() {
         r"BLACKO~1\new.txt",
         "DSOUND~1.DLL",
         "DSOUND~1.DLL::$DATA",
+        r"\\localhost\C$\Games\Bo3\dsound.dll",
+        r"\\localhost\C$\Games\Bo3\blackops3patch.dll.new",
+        r"\\localhost\C$\Games\Bo3\blackops3patch\new.txt",
+        r"\\?\UNC\localhost\C$\Games\Bo3\dsound.dll",
+        r"\\?\UNC\localhost\C$\Games\Bo3\blackops3patch.dll.new",
+        r"\\?\UNC\localhost\C$\Games\Bo3\blackops3patch\new.txt",
     ] {
         for access in CHANGES {
             assert_eq!(at(&d, path, access), WRITE, "{path} {access:?}");
+        }
+    }
+    for access in CHANGES {
+        for path in [
+            r"mods\save.txt",
+            r"\\localhost\C$\Games\Bo3\new.txt",
+            r"\\?\UNC\localhost\C$\Games\Bo3\new.txt",
+        ] {
+            assert_eq!(at(&d, path, access), None, "{path} {access:?}");
         }
     }
 }
@@ -216,6 +238,22 @@ fn a_dangling_link_or_an_unreadable_path_is_refused_for_writing() {
 }
 
 #[test]
+fn without_its_own_folder_the_patch_guards_the_working_folder() {
+    let d = FakeDisk::new();
+    let judged = |dll: Option<&str>, cwd: Option<&str>, path| {
+        let cwd = || cwd.map(PathBuf::from);
+        judge_in(&d, dll.map(Path::new), cwd, Some(path), Some(Access::Write))
+    };
+    let conf = r"C:\Games\Bo3\blackops3patch\blackops3patch.conf";
+    assert_eq!(judged(Some(GAME), Some(r"C:\Other"), conf), WRITE);
+    assert_eq!(judged(Some(r"C:\Other"), Some(GAME), conf), None);
+    assert_eq!(judged(None, Some(GAME), conf), WRITE);
+    assert_eq!(judged(None, Some(GAME), r"mods\save.txt"), None);
+    let unresolved = Some(OwnFilesClass::Unresolved);
+    assert_eq!(judged(None, None, r"mods\save.txt"), unresolved);
+}
+
+#[test]
 fn a_mode_that_is_not_understood_is_judged_as_a_write() {
     let d = FakeDisk::new();
     assert_eq!(judge(&d, GAME, Some("dsound.dll"), None), WRITE);
@@ -245,6 +283,27 @@ fn other_files_open_as_before() {
             assert_eq!(at(&d, path, access), None, "{path} {access:?}");
         }
         assert_eq!(at(&d, path, Access::Read), None, "{path}");
+    }
+}
+
+#[test]
+fn every_spelling_of_a_pipe_is_known() {
+    for path in [
+        r"\\.\pipe\x",
+        r"\\?\pipe\x",
+        r"\\server\pipe\x",
+        r"\\?\UNC\server\pipe\x",
+        r"\\.\UNC\server\pipe\x",
+        "//./unc/server/PIPE/x",
+    ] {
+        assert!(is_pipe(path), "{path}");
+    }
+    for path in [
+        r"\\.\UNC\server\share\pipe",
+        r"\\server\share\pipe",
+        r"C:\pipe\x",
+    ] {
+        assert!(!is_pipe(path), "{path}");
     }
 }
 
@@ -300,23 +359,6 @@ fn a_path_splits_into_its_folder_and_name() {
     ] {
         let want = want.map(|(d, n)| (d.to_owned(), n));
         assert_eq!(split_last(path), want, "{path}");
-    }
-}
-
-#[test]
-fn the_profile_hooks_target_the_report_writers_and_are_protective() {
-    for (hook, at) in [
-        (
-            &HKS_PROFILE_MEMORY_STATS_HOOK,
-            game_data::addr::HKS_PROFILE_MEMORY_STATS,
-        ),
-        (
-            &HKS_PROFILE_GRAPH_HEAP_HOOK,
-            game_data::addr::HKS_PROFILE_GRAPH_HEAP,
-        ),
-    ] {
-        assert_eq!(hook.target(), at);
-        assert!(Slot::protective(hook));
     }
 }
 

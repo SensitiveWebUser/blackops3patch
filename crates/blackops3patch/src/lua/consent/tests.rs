@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use super::session::SESSION_CAP;
 use super::*;
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -9,6 +10,11 @@ use std::time::{Duration, Instant};
 
 use crate::lua::loadlib::FILE_NAME_CAP;
 use crate::lua::origin::ModOrigin;
+use crate::protections::recording::switch;
+use crate::protections::steam::require_path::REQUIRE_PATH_BUF;
+use crate::protections::{CountOnly, check};
+use crate::test_dir::TempDir;
+use contracts::conf::FileStamp;
 
 fn all(template: &[u8], name: &[u8]) -> Vec<Vec<u8>> {
     require_candidates(template, name).collect()
@@ -111,8 +117,8 @@ fn rewrite_cpath_makes_the_loader_try_exactly_the_given_files() {
 
 #[test]
 fn rewrite_cpath_refuses_what_it_cannot_express() {
-    let long = vec![b'a'; REQUIRE_NAME_BUF];
-    let fits = vec![b'a'; REQUIRE_NAME_BUF - 1];
+    let long = vec![b'a'; REQUIRE_PATH_BUF];
+    let fits = vec![b'a'; REQUIRE_PATH_BUF - 1];
     assert!(rewrite_cpath(&[]).is_none());
     assert!(rewrite_cpath(&[long]).is_none());
     assert!(rewrite_cpath(&[fits]).is_some());
@@ -146,6 +152,23 @@ fn session_answers_keep_set_replace_and_bound() {
 }
 
 #[test]
+fn loads_that_were_not_asked_about_never_push_out_an_answer() {
+    let mut s = SessionAnswers::new();
+    s.set(b"no", Answer::Deny, false);
+    for i in 0..SESSION_CAP + 5 {
+        s.set_not_asked(i.to_string().as_bytes());
+    }
+    for i in 0..SESSION_CAP - 1 {
+        s.set(format!("answer {i}").as_bytes(), Answer::Deny, false);
+    }
+    s.set_not_asked(b"one more");
+    assert_eq!(s.get(b"one more"), None, "no room among the answers");
+    s.clear_not_asked();
+    assert_eq!(s.get(b"no"), Some(Answer::Deny));
+    assert_eq!(s.get(b"answer 0"), Some(Answer::Deny));
+}
+
+#[test]
 fn prompt_text_names_the_file_and_content_but_no_path_or_hash() {
     let t = prompt_text(
         b"T7Overcharged.dll",
@@ -162,6 +185,20 @@ fn prompt_text_names_the_file_and_content_but_no_path_or_hash() {
     assert!(t.contains("until the game is closed"), "{t}");
     let t = prompt_text(b"", ModOrigin::Unknown, true);
     assert!(t.contains("File: -\nLoaded content: unknown"), "{t}");
+}
+
+#[test]
+fn confirm_text_names_the_same_file_and_says_what_each_button_does() {
+    let t = confirm_text(b"a\r\nb.dll", ModOrigin::Mod(b"zm_x"));
+    assert!(
+        t.contains("File: a\\x0D\\x0Ab.dll\nLoaded content: mod zm_x"),
+        "{t}"
+    );
+    assert!(t.contains("OK: allow it."), "{t}");
+    assert!(t.contains("until the game is closed"), "{t}");
+    let t = confirm_text(&[b'n'; 300], ModOrigin::Unknown);
+    let line = t.lines().find(|l| l.starts_with("File: ")).unwrap();
+    assert_eq!(line, format!("File: {}...", "n".repeat(FILE_NAME_CAP)));
 }
 
 #[test]
@@ -259,44 +296,21 @@ impl ConsentEnv for Fake {
         self.unnameable.set(self.unnameable.get() + 1);
     }
     fn unidentified(&self) -> Decision {
-        use crate::protections::{CountOnly, Lock, Stage, Switch};
         self.unidentified.set(self.unidentified.get() + 1);
-        let sw = Switch::new("STEAM-027", Stage::Beta, self.mode, Lock::Free);
+        let sw = switch("STEAM-027", self.mode);
         crate::protections::steam::native_load::unidentified(&sw, &CountOnly)
     }
     fn gate(&self, answer: Option<Answer>) -> Decision {
         use crate::protections::sites::NativeLoadInput;
         use crate::protections::steam::native_load::NativeLoad;
-        use crate::protections::{CountOnly, Lock, Stage, Switch, check};
         self.gated.borrow_mut().push(answer);
-        check::<NativeLoad>(
-            &Switch::new("STEAM-027", Stage::Beta, self.mode, Lock::Free),
-            &NativeLoadInput { answer },
-            &CountOnly,
-        )
-    }
-}
-
-struct TempDir(std::path::PathBuf);
-
-impl core::ops::Deref for TempDir {
-    type Target = std::path::Path;
-    fn deref(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let sw = switch("STEAM-027", self.mode);
+        check::<NativeLoad>(&sw, &NativeLoadInput { answer }, &CountOnly)
     }
 }
 
 fn lib_dir(tag: &str) -> TempDir {
-    let dir = std::env::temp_dir().join(format!("bo3p-consent-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    TempDir(dir)
+    TempDir::new(&format!("consent-{tag}"))
 }
 
 fn screen_once(path: &[u8], env: &Fake) -> Verdict {
@@ -361,7 +375,7 @@ fn enforce_asks_once_then_loads_the_hashed_file_by_its_own_path() {
     assert_eq!(held.len(), 1, "held until the original returns");
     assert_eq!(
         env.asked.borrow().as_slice(),
-        [(b"lib.dll".to_vec(), Some(h), path.clone())]
+        [(b"lib.dll".to_vec(), Some(h), h.to_vec())]
     );
     assert_eq!(
         screen(&path, Missing::Unanswered, &env, &mut held),
@@ -379,6 +393,14 @@ fn an_allowed_file_that_cannot_be_named_is_refused() {
     env.nameless = true;
     assert_eq!(screen_once(&path, &env), Verdict::Refuse);
     assert_eq!(env.unnameable.get(), 1, "the refusal is logged");
+    assert_eq!(env.unidentified.get(), 1, "counted as blocked");
+    assert!(env.gated.borrow().is_empty(), "never as passed");
+
+    env.reply = Some(Answer::Deny);
+    env.answers.take();
+    assert_eq!(screen_once(&path, &env), Verdict::Refuse);
+    assert_eq!(env.gated.borrow().as_slice(), [Some(Answer::Deny)]);
+    assert_eq!((env.unnameable.get(), env.unidentified.get()), (1, 1));
 }
 
 #[test]
@@ -393,12 +415,33 @@ fn enforce_no_refuses_and_a_remembered_no_refuses_without_asking() {
 #[test]
 fn a_timeout_refuses_and_repeats_are_refused_without_asking() {
     let (_d, path) = lib("timeout", b"MZ timeout");
+    let h = contracts::sha256::sha256(b"MZ timeout");
     let env = Fake::new(Mode::Enforce, None);
     for _ in 0..3 {
         assert_eq!(screen_once(&path, &env), Verdict::Refuse);
     }
     assert_eq!(env.asked.borrow().len(), 1);
-    assert_eq!(env.session.borrow().get(&path), Some(Answer::Deny));
+    assert_eq!(env.session.borrow().get(&h), Some(Answer::Deny));
+}
+
+#[test]
+fn a_file_refused_without_an_answer_stays_refused_under_another_path() {
+    let (dir, path) = lib("other-path", b"MZ other path");
+    let env = Fake::new(Mode::Enforce, None);
+    assert_eq!(screen_once(&path, &env), Verdict::Refuse);
+    let copy = dir.join("copy.dll");
+    std::fs::copy(dir.join("lib.dll"), &copy).unwrap();
+    let respelled = dir.join(".").join(".").join("lib.dll");
+    for other in [&copy, &respelled] {
+        let other = other.to_str().unwrap().as_bytes();
+        assert_ne!(other, path);
+        assert_eq!(screen_once(other, &env), Verdict::Refuse);
+    }
+    assert_eq!(env.asked.borrow().len(), 1);
+    std::fs::write(&copy, b"MZ new content").unwrap();
+    let copy = copy.to_str().unwrap().as_bytes();
+    assert_eq!(screen_once(copy, &env), Verdict::Refuse);
+    assert_eq!(env.asked.borrow().len(), 2, "other content is asked about");
 }
 
 #[test]
@@ -466,6 +509,25 @@ fn a_located_file_cannot_be_replaced_while_it_is_held() {
     std::fs::remove_file(&moved).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn only_an_absolute_path_is_pinned() {
+    let file = std::env::current_dir().unwrap().join("Cargo.toml");
+    let file = file.to_str().unwrap();
+    let at = |path: &str| match live::Live.locate(path.as_bytes()) {
+        Located::Found { at, .. } => at,
+        other => panic!("{path:?}: {other:?}"),
+    };
+    assert_eq!(at(file).as_deref(), Some(file.as_bytes()));
+    let (drive, from_root) = file.split_at(2);
+    assert_eq!(at(from_root), None, "relative to the current drive");
+    assert_eq!(
+        at(&format!("{drive}Cargo.toml")),
+        None,
+        "relative to the drive's directory"
+    );
+}
+
 #[test]
 fn require_skips_missing_and_unopenable_candidates_without_asking() {
     let dir = lib_dir("skip");
@@ -506,6 +568,7 @@ fn require_refuses_an_unpinnable_candidate_unasked() {
 #[test]
 fn require_still_asks_about_an_identified_candidate() {
     let (_d, path) = lib("req-identified", b"MZ identified");
+    let h = contracts::sha256::sha256(b"MZ identified");
     let env = Fake::new(Mode::Enforce, Some(Answer::Allow));
     assert_eq!(
         screen(&path, Missing::Skip, &env, &mut Vec::new()),
@@ -515,11 +578,7 @@ fn require_still_asks_about_an_identified_candidate() {
     );
     assert_eq!(
         env.asked.borrow().as_slice(),
-        [(
-            b"lib.dll".to_vec(),
-            Some(contracts::sha256::sha256(b"MZ identified")),
-            path.clone()
-        )]
+        [(b"lib.dll".to_vec(), Some(h), h.to_vec())]
     );
     assert_eq!(env.unidentified.get(), 0);
 }
@@ -636,6 +695,11 @@ fn screen_require_refuses_when_any_candidate_is_refused() {
         screen_require(&template_in(&dir), b"m", &env, &mut Vec::new()),
         RequirePlan::Refuse
     );
+    let env = Fake::new(Mode::Enforce, Some(Answer::Allow));
+    assert!(matches!(
+        screen_require(&template_in(&dir), b"m", &env, &mut Vec::new()),
+        RequirePlan::Rewrite(_)
+    ));
 }
 
 #[test]
@@ -650,8 +714,8 @@ fn screen_require_with_nothing_found_returns_nothing_loaded() {
 }
 
 #[test]
-fn screen_require_skips_an_unpinnable_candidate_unasked() {
-    let dir = lib_dir("req-unpinned");
+fn screen_require_skips_an_unopenable_candidate_unasked() {
+    let dir = lib_dir("req-unopenable");
     std::fs::create_dir_all(dir.join("m.dll")).unwrap();
     let env = Fake::new(Mode::Enforce, Some(Answer::Allow));
     assert_eq!(
@@ -671,8 +735,8 @@ fn screen_require_skips_an_unpinnable_candidate_unasked() {
         panic!("the openable candidate still loads");
     };
     let path = String::from_utf8(path).unwrap();
-    let unpinned = dir.join("m.dll");
-    assert!(path.contains("sub") && !path.contains(unpinned.to_str().unwrap()));
+    let unopenable = dir.join("m.dll");
+    assert!(path.contains("sub") && !path.contains(unopenable.to_str().unwrap()));
     assert_eq!(
         env.asked.borrow().len(),
         1,
@@ -751,28 +815,6 @@ fn not_asked_entries_are_replaced_by_answers_and_cleared_on_close() {
     assert_eq!(s.get(b"b"), None);
     assert_eq!(s.get(b"a"), Some(Answer::Allow));
     assert_eq!(s.get(b"c"), Some(Answer::Deny));
-}
-
-#[test]
-fn narrow_flags_avoid_what_a_utf8_code_page_rejects() {
-    for (acp, flags, check_default) in [
-        (1252, WC_NO_BEST_FIT_CHARS, true),
-        (932, WC_NO_BEST_FIT_CHARS, true),
-        (CP_UTF8, WC_ERR_INVALID_CHARS, false),
-    ] {
-        let want = NarrowFlags {
-            flags,
-            check_default,
-        };
-        assert_eq!(narrow_flags(acp), want, "{acp}");
-    }
-}
-
-#[test]
-fn round_trips_only_when_the_text_comes_back_the_same() {
-    assert!(round_trips("C:\\G\\x.dll", Some("C:\\G\\x.dll")));
-    assert!(!round_trips("C:\\G\\\u{e9}.dll", Some("C:\\G\\e.dll")));
-    assert!(!round_trips("C:\\G\\x.dll", None));
 }
 
 fn counter() -> (Arc<AtomicU32>, impl Fn() + Send + 'static) {
@@ -891,6 +933,28 @@ fn a_load_waiting_on_a_box_gives_up_as_not_asked_and_the_close_comes_after() {
 }
 
 #[test]
+fn a_yes_counts_only_once_it_is_confirmed() {
+    use Answer::{Allow, Deny};
+    assert_eq!(confirmed(Some(Allow), || true), Some(Allow));
+    assert_eq!(confirmed(Some(Allow), || false), None, "not a lasting No");
+    for first in [Some(Deny), None] {
+        assert_eq!(confirmed(first, || panic!("nothing to confirm")), first);
+    }
+}
+
+#[test]
+fn a_yes_that_is_not_confirmed_refuses_for_this_session_only() {
+    let (_dir, path) = lib("unconfirmed", b"native");
+    let env = Fake::new(Mode::Enforce, confirmed(Some(Answer::Allow), || false));
+    assert_eq!(screen_once(&path, &env), Verdict::Refuse);
+    assert_eq!(screen_once(&path, &env), Verdict::Refuse);
+    assert_eq!(env.asked.borrow().len(), 1);
+    assert!(env.answers.borrow().entries().is_empty());
+    let h = contracts::sha256::sha256(b"native");
+    assert_eq!(env.session.borrow().get(&h), Some(Answer::Deny));
+}
+
+#[test]
 fn waiting_behind_a_box_and_for_one_s_own_share_one_deadline() {
     const WAIT: Duration = Duration::from_secs(1);
     let once = || {
@@ -989,7 +1053,6 @@ fn only_one_box_is_up_at_a_time() {
 
 #[test]
 fn reload_tick_loads_on_change_and_retries_an_unreadable_file() {
-    use contracts::conf::FileStamp;
     let mut det = ChangeDetector::new();
     let mut one = Answers::default();
     one.set([1; 32], Answer::Allow, b"x.dll");
@@ -1034,32 +1097,15 @@ fn reload_tick_loads_on_change_and_retries_an_unreadable_file() {
 
 #[test]
 fn an_answer_joins_the_file_s_and_never_overwrites_a_file_it_could_not_read() {
-    let with = |hashes: &[u8]| {
-        let mut a = Answers::default();
-        for &h in hashes {
-            a.set([h; 32], Answer::Allow, b"x.dll");
-        }
-        a
-    };
     let add = |a: &mut Answers| a.set([9; 32], Answer::Allow, b"x.dll");
     let held = |file: &[u8], unsaved: &[u8]| HeldAnswers {
-        file: with(file),
-        unsaved: with(unsaved),
+        file: allowed(file),
+        unsaved: allowed(unsaved),
         too_large: false,
     };
-    let mut written = None;
-    let (next, saved) = save_answer(
-        held(&[1], &[]),
-        || Ok(with(&[1, 2])),
-        add,
-        |a| {
-            written = Some(a.clone());
-            Ok(())
-        },
-    );
+    let (next, written) = saved_with(held(&[1], &[]), allowed(&[1, 2]));
     assert_eq!(next, held(&[1, 2, 9], &[]), "the file is the newer copy");
-    assert_eq!(written, Some(with(&[1, 2, 9])));
-    assert!(saved.is_ok());
+    assert_eq!(written, allowed(&[1, 2, 9]));
 
     let (next, saved) = save_answer(
         held(&[1], &[]),
@@ -1072,7 +1118,7 @@ fn an_answer_joins_the_file_s_and_never_overwrites_a_file_it_could_not_read() {
 
     let (next, saved) = save_answer(
         HeldAnswers::new(),
-        || Ok(with(&[1])),
+        || Ok(allowed(&[1])),
         add,
         |_| Err(std::io::Error::other("full")),
     );
@@ -1096,17 +1142,7 @@ fn an_unsaved_answer_outlives_a_reload_and_is_saved_with_the_next() {
     assert_eq!(held.lookup(&[8; 32]), Some(Answer::Deny));
     assert_eq!(held.lookup(&[1; 32]), Some(Answer::Allow));
 
-    let mut written = Answers::default();
-    let (mut held, saved) = save_answer(
-        held,
-        || Ok(file),
-        |a| a.set([9; 32], Answer::Allow, b"yes.dll"),
-        |a| {
-            written = a.clone();
-            Ok(())
-        },
-    );
-    assert!(saved.is_ok());
+    let (mut held, written) = saved_with(held, file);
     assert_eq!(written.lookup(&[1; 32]), Some(Answer::Allow));
     assert_eq!(written.lookup(&[8; 32]), Some(Answer::Deny));
     assert_eq!(written.lookup(&[9; 32]), Some(Answer::Allow));
@@ -1120,44 +1156,105 @@ fn an_unsaved_answer_outlives_a_reload_and_is_saved_with_the_next() {
 }
 
 #[test]
-fn clearing_answers_in_the_file_also_drops_the_unsaved_ones() {
-    let with = |hashes: &[u8]| {
-        let mut a = Answers::default();
-        for &h in hashes {
-            a.set([h; 32], Answer::Allow, b"x.dll");
-        }
-        a
+fn an_answer_that_could_not_be_saved_is_saved_by_a_later_tick() {
+    use contracts::mods_answers::{read_file, write_file};
+    let dir = lib_dir("owed");
+    let path = dir.join("answers");
+    let other = allowed(&[1]);
+    write_file(&path, &other).unwrap();
+    let retry = |held, write: &dyn Fn(&Answers) -> std::io::Result<()>| {
+        save_answer(held, || read_file(&path), |_| {}, write)
     };
+    let busy = |_: &Answers| Err(std::io::Error::other("locked"));
+
+    let held = unsaved(Some(other.clone()), &[(8, Answer::Deny)]);
+    assert!(held.owes_save());
+    let (held, saved) = retry(held, &busy);
+    assert!(saved.is_err() && held.owes_save(), "still owed");
+    assert_eq!(read_file(&path).unwrap(), other);
+    let (held, saved) = retry(held, &|a| write_file(&path, a));
+    assert!(saved.is_ok() && !held.owes_save());
+    let file = read_file(&path).unwrap();
+    assert_eq!(file.lookup(&[1; 32]), Some(Answer::Allow));
+    assert_eq!(file.lookup(&[8; 32]), Some(Answer::Deny));
+
+    std::fs::remove_file(&path).unwrap();
+    let held = unsaved(Some(other), &[(8, Answer::Deny)]);
+    let (held, saved) = retry(held, &|_| panic!("the player cleared the answers"));
+    assert!(saved.is_ok() && !held.owes_save());
+
+    let mut held = unsaved(None, &[(8, Answer::Deny)]);
+    held.file_too_large();
+    assert!(!held.owes_save(), "no retry into a file that is too large");
+}
+
+#[test]
+fn a_file_that_is_never_writable_is_tried_less_and_less_often() {
+    let stat = Stat::Present(FileStamp::new(1, 9));
+    let file = allowed(&[1]);
+    let mut held = unsaved(Some(file.clone()), &[(8, Answer::Deny)]);
+    let mut retry = SaveRetry::new();
+    let mut tick = |now_s: u64, stat, works: bool| {
+        if !(held.owes_save() && retry.due(stat, now_s * 1000)) {
+            return false;
+        }
+        let refused = || std::io::Error::other("read-only");
+        let write = |_: &Answers| works.then_some(()).ok_or_else(refused);
+        let (next, saved) = save_answer(held.clone(), || Ok(file.clone()), |_| {}, write);
+        held = next;
+        match saved {
+            Ok(()) => retry.restart(),
+            Err(_) => retry.failed(now_s * 1000),
+        }
+        true
+    };
+
+    let tried: Vec<u64> = (0..300).filter(|&s| tick(s, stat, false)).collect();
+    assert_eq!(tried, [0, 1, 3, 7, 15, 31, 63, 123, 183, 243]);
+    let changed = Stat::Present(FileStamp::new(2, 9));
+    assert!(tick(300, changed, false), "the file has changed");
+    assert!(!tick(300, changed, false));
+    assert!(tick(301, changed, true), "the wait started again at 1 s");
+    assert!(!tick(302, changed, true), "nothing left to save");
+    assert_eq!(retry.wait_ms, 0, "a save clears the wait");
+}
+
+#[test]
+fn a_new_answer_ends_the_wait_for_the_next_save() {
+    let stat = Stat::Present(FileStamp::new(1, 9));
+    let mut retry = SaveRetry::new();
+    assert!(retry.due(stat, 0));
+    for _ in 0..9 {
+        retry.failed(0);
+    }
+    assert!(!retry.due(stat, RETRY_MAX_MS - 1));
+    retry.restart();
+    retry.failed(0);
+    assert!(!retry.due(stat, RETRY_MIN_MS - 1) && retry.due(stat, RETRY_MIN_MS));
+}
+
+#[test]
+fn clearing_answers_in_the_file_also_drops_the_unsaved_ones() {
     let held = || HeldAnswers {
-        file: with(&[1, 2]),
-        unsaved: with(&[8]),
+        file: allowed(&[1, 2]),
+        unsaved: allowed(&[8]),
         too_large: false,
     };
 
     let mut grown = held();
-    grown.reloaded(with(&[1, 2, 3]));
+    grown.reloaded(allowed(&[1, 2, 3]));
     assert_eq!(grown.lookup(&[8; 32]), Some(Answer::Allow));
 
     for left in [&[][..], &[2]] {
         let mut h = held();
-        h.reloaded(with(left));
+        h.reloaded(allowed(left));
         assert_eq!(h.lookup(&[8; 32]), None, "asked again");
     }
 
-    let mut written = None;
-    let (next, saved) = save_answer(
-        held(),
-        || Ok(Answers::default()),
-        |a| a.set([9; 32], Answer::Allow, b"x.dll"),
-        |a| {
-            written = Some(a.clone());
-            Ok(())
-        },
-    );
-    assert!(saved.is_ok());
+    let (next, written) = saved_with(held(), Answers::default());
     assert_eq!(
         written,
-        Some(with(&[9])),
+        allowed(&[9]),
         "cleared since the last reload: only the new answer is saved"
     );
     assert_eq!(next.lookup(&[8; 32]), None);
@@ -1169,6 +1266,27 @@ fn answers(entries: &[(u8, Answer)]) -> Answers {
         a.set([h; 32], answer, b"x.dll");
     }
     a
+}
+
+fn allowed(hashes: &[u8]) -> Answers {
+    let given: Vec<_> = hashes.iter().map(|&h| (h, Answer::Allow)).collect();
+    answers(&given)
+}
+
+/// Allows one more library while the file can be read and written. Gives what is held and written.
+fn saved_with(held: HeldAnswers, file: Answers) -> (HeldAnswers, Answers) {
+    let mut written = None;
+    let (held, saved) = save_answer(
+        held,
+        || Ok(file),
+        |a| a.set([9; 32], Answer::Allow, b"x.dll"),
+        |a| {
+            written = Some(a.clone());
+            Ok(())
+        },
+    );
+    assert!(saved.is_ok());
+    (held, written.expect("written"))
 }
 
 fn unsaved(file: Option<Answers>, given: &[(u8, Answer)]) -> HeldAnswers {
@@ -1192,17 +1310,7 @@ fn a_newer_deny_in_the_file_replaces_an_unsaved_yes() {
     assert_eq!(held.lookup(&[7; 32]), Some(Answer::Deny));
     assert_eq!(held.lookup(&[8; 32]), Some(Answer::Allow), "still unsaved");
 
-    let mut written = Answers::default();
-    let (_, saved) = save_answer(
-        held,
-        || Ok(file.clone()),
-        |a| a.set([9; 32], Answer::Allow, b"z.dll"),
-        |a| {
-            written = a.clone();
-            Ok(())
-        },
-    );
-    assert!(saved.is_ok());
+    let (_, written) = saved_with(held, file.clone());
     assert_eq!(written.lookup(&[7; 32]), Some(Answer::Deny));
     assert_eq!(written.lookup(&[8; 32]), Some(Answer::Allow));
 
@@ -1217,28 +1325,18 @@ fn an_unsaved_no_outlasts_an_allow_in_the_file() {
     let x = (7, Answer::Allow);
     let y = (1, Answer::Allow);
     let no = [(7, Answer::Deny)];
-    for (read, now) in [
-        (None, vec![x]),
-        (Some(vec![x]), vec![x]),
-        (Some(vec![]), vec![x]),
-        (Some(vec![y]), vec![x]),
-        (Some(vec![x, y]), vec![x]),
+    for read in [
+        None,
+        Some(vec![x]),
+        Some(vec![]),
+        Some(vec![y]),
+        Some(vec![x, y]),
     ] {
         let mut held = unsaved(read.as_deref().map(answers), &no);
-        held.reloaded(answers(&now));
+        held.reloaded(answers(&[x]));
         assert_eq!(held.lookup(&[7; 32]), Some(Answer::Deny), "{read:?}");
 
-        let mut written = Answers::default();
-        let (_, saved) = save_answer(
-            held,
-            || Ok(answers(&now)),
-            |a| a.set([9; 32], Answer::Allow, b"z.dll"),
-            |a| {
-                written = a.clone();
-                Ok(())
-            },
-        );
-        assert!(saved.is_ok());
+        let (_, written) = saved_with(held, answers(&[x]));
         assert_eq!(written.lookup(&[7; 32]), Some(Answer::Deny), "{read:?}");
     }
 }
@@ -1255,7 +1353,7 @@ fn an_answers_file_past_the_read_cap_is_never_rewritten() {
         HeldAnswers::new(),
         || read_file(&path),
         |a| a.set([9; 32], Answer::Allow, b"x.dll"),
-        |a| write_file(&path, a, ".tmp"),
+        |a| write_file(&path, a),
     );
     assert!(std::fs::read(&path).unwrap() == bytes, "untouched");
     assert_eq!(saved.unwrap_err().kind(), std::io::ErrorKind::FileTooLarge);
@@ -1264,7 +1362,6 @@ fn an_answers_file_past_the_read_cap_is_never_rewritten() {
 
 #[test]
 fn an_answers_file_past_the_read_cap_answers_nothing() {
-    use contracts::conf::FileStamp;
     use contracts::mods_answers::{READ_CAP, hex, read_file};
     let dir = lib_dir("over-cap-reload");
     let path = dir.join("answers");
