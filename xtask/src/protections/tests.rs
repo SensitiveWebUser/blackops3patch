@@ -969,3 +969,19 @@ fn every_label_in_the_sources_matches_its_manifest_entry() {
     let labels: Vec<_> = problems.iter().filter(|p| p.contains(": label ")).collect();
     assert!(labels.is_empty(), "{labels:#?}");
 }
+
+#[test]
+fn a_manifest_holds_no_comment_but_the_header() {
+    let header = "# SPDX-License-Identifier: AGPL-3.0-or-later\n# Copyright (C) 2026 The BlackOps3Patch Authors\n\n";
+    let f = Fixture::good().with_net(|t| format!("{header}{t}"));
+    assert_eq!(f.problems(), Vec::<String>::new());
+    let f = Fixture::good().with_net(|t| format!("{header}# The network entries.\n{t}"));
+    let p = f.problems();
+    assert!(
+        has(
+            &p,
+            "protections/net.toml:4: comment is not the licence header"
+        ),
+        "{p:?}"
+    );
+}
