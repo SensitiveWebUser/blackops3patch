@@ -34,7 +34,7 @@ export function readDetails(answer: unknown): Details | null {
 
 type Get = (url: string, init: RequestInit) => Promise<Response>
 
-/** Never throws: the download links work without these details. */
+/** Null when the details cannot be read. Never throws. */
 export async function findDetails(get: Get = fetch, timeoutMs = TIMEOUT_MS): Promise<Details | null> {
   try {
     const answer = await get(LATEST_API, { signal: AbortSignal.timeout(timeoutMs), headers: { Accept: 'application/vnd.github+json' } })

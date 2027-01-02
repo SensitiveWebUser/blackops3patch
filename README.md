@@ -23,7 +23,7 @@ BlackOps3Patch is in active development. If something goes wrong, see
 Close the game, then open the installer. It is not signed, so Windows may say "Windows protected your
 PC". If you downloaded it from this page, click **More info**, then **Run anyway**.
 
-**1. Game folder.** The installer looks for the game itself. If the box is empty, click
+**1. Game folder.** The installer looks for the game itself. If it says "Not found", click
 **Browse...**, choose the folder holding `BlackOps3.exe`, then **Continue**.
 
 ![Step 1: the game folder](docs/images/setup-1-game-folder.png)
@@ -39,7 +39,7 @@ confirm the folder. If it says your settings were not kept, set your name and pa
 
 ![Step 3: install the patch](docs/images/setup-3-install.png)
 
-**4. Done.** At "The patch is installed.", click **Done**.
+When it says "The patch is installed.", click **Done**.
 
 ![The patch is installed](docs/images/setup-4-done.png)
 
@@ -49,9 +49,9 @@ each game.
 ## Install on Linux and Steam Deck
 
 Make `BlackOps3Patch` executable (in its file properties, or `chmod +x BlackOps3Patch`), open it and
-follow the same four steps. Then add one Steam setting; without it the patch does not load:
+follow the same three steps. Then add one Steam setting; without it the patch does not load:
 
-1. In the last setup step, click **Copy** next to "Steam launch options" (also on the
+1. When the patch is installed, click **Copy** next to "Steam launch options" (also on the
    **Advanced** tab later).
 2. In Steam, right-click the game and choose **Properties**.
 3. Paste into **Launch options**: `WINEDLLOVERRIDES="dsound=n,b" %command%`
@@ -68,9 +68,9 @@ the installer does not open, [install without it](#installing-without-the-instal
   copies it so you can share it.
 - **Voice chat** is off: you hear no other players. To hear them, turn on **Hear voice chat** on the
   **Advanced** tab and restart the game.
-- **Dedicated servers** run the unpatched game. You can join one with the `connect` console command
-  and keep every protection except the check that the other side has the patch. Turn this off with
-  **Dedicated servers** on the **Advanced** tab.
+- **Dedicated servers** run the unpatched game. The patch is built to let you join one with the
+  `connect` console command and keep every protection except the check that the other side has the
+  patch. This has not been tested yet. Turn this off with **Dedicated servers** on the **Advanced** tab.
 - **Mods and maps** can run programs on your PC, and the patch does not make them safe. Only join
   modded lobbies you trust.
 
@@ -82,7 +82,7 @@ If you cannot join a lobby:
 | "Could not join: this lobby needs a password." | Ask the host for it and set it. |
 | "Could not join: this lobby has no password; clear yours." | Empty your password box. |
 | "Could not join: too many attempts. Wait a moment and try again." | Wait a moment, then try again. |
-| "Could not join: authentication with the host failed." | Check that you both have the same version of the patch. |
+| "Could not join: authentication with the host failed." | Check that you both have the same version of the patch and the same lobby password. |
 | "Online play is blocked this session." | Part of the patch failed to start, so it keeps other players out. Restart the game. Campaign, offline and split-screen still work. |
 
 ## Changing settings
@@ -94,7 +94,8 @@ your settings.
 
 - **Player name**: what other players see, up to 15 characters (accented letters count as more).
 - **Network password**: see [Playing online](#playing-online).
-- **Friends only** (on by default): only Steam friends can join your lobby.
+- **Friends only** (on by default): for playing with your Steam friends. Players they or others in
+  your lobby bring can join too. Set a network password to choose exactly who can join.
 - **Privacy mode**: only Steam friends can see your lobby or invite you.
 - **Auto-install mods**: installs a Workshop mod when a lobby needs it.
 

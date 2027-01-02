@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { useEffect, useRef, useState } from 'react'
-import { IconArrowUpRight, IconBrandGithub, IconBrandOpenSource, IconChevronDown, IconCircleCheck, IconCircleX, IconEyeOff, IconShieldCheck, IconTrash } from '@tabler/icons-react'
+import { IconArrowUpRight, IconBrandGithub, IconBrandOpenSource, IconCircleCheck, IconCircleX, IconEyeOff, IconShieldCheck, IconTrash } from '@tabler/icons-react'
 import appLight from './images/app-light.webp'
 import appDark from './images/app-dark.webp'
 import { ShareLink } from './CopyCommand'
+import Fold from './Fold'
 import DownloadSection, { SYSTEMS } from './DownloadSection'
 import GroupSteps from './GroupSteps'
 import Themed from './Themed'
@@ -12,12 +13,16 @@ import { RELEASES, REPO, doc } from './links'
 import { canInstall, platformOf, type Platform } from './platform'
 import { QUESTIONS } from './questions'
 import { findDetails, type Details } from './releases'
+import { showSection } from './section'
 
 const PAIRS = [
   ['Someone sends bad data and your game crashes or freezes.', 'Bad data is dropped, or cut to a safe size, before the game reads it.'],
   ['Another player ends your match, or fakes the host leaving.', 'Only the host can end the game.'],
   ['Someone pretends to be another player in your lobby.', 'Players with the patch prove who they are. Fakes are dropped.'],
-  ['Strangers send invites, join your lobby or guess your password.', 'Only your Steam friends get in, and wrong guesses are locked out.'],
+  [
+    'Strangers send invites, join your lobby or guess your password.',
+    'Friends only is on by default. Set a network password to choose exactly who can join. Wrong guesses are locked out.',
+  ],
   ['A server runs commands on your PC, opens your browser or adds mods.', 'All three are blocked. Mods only download if you turn that on.'],
   ['A known crash closes your game in the middle of a match.', 'Known crashes are recovered and the game goes on.'],
 ]
@@ -74,12 +79,12 @@ function Hero({ platform, supported }: { platform: Platform; supported: boolean 
           <p className="lead">A free patch that blocks known attacks on your game and your PC.</p>
           <div className="buttons">
             {supported ? (
-              <a className="button big primary" href={onDeck ? '#setup' : href} onClick={onDeck ? undefined : () => document.getElementById('setup')?.scrollIntoView()}>
+              <a className="button primary" href={onDeck ? '#setup' : href} onClick={onDeck ? undefined : () => document.getElementById('setup')?.scrollIntoView()}>
                 <Icon size={22} aria-hidden />
                 {onDeck ? 'Set up on Steam Deck' : `Download for ${name}`}
               </a>
             ) : (
-              <a className="button big primary" href="#download">
+              <a className="button primary" href="#download">
                 See the downloads
               </a>
             )}
@@ -99,7 +104,7 @@ function Hero({ platform, supported }: { platform: Platform; supported: boolean 
           light={appLight}
           dark={appDark}
           width={1280}
-          height={876}
+          height={980}
           alt="The installer's Basic tab. It says Protected, and shows the player name, network password and Friends only settings."
         />
       </div>
@@ -266,20 +271,16 @@ function Source({ details }: { details: Details | null }) {
 
 function Questions() {
   return (
-    <section id="questions" className="wrap questions">
+    <section id="questions" className="wrap">
       <h2>Common questions</h2>
       <div className="topics">
         {QUESTIONS.map(({ topic, items }) => (
           <div key={topic}>
             <h3>{topic}</h3>
             {items.map(([question, answer]) => (
-              <details key={question}>
-                <summary>
-                  {question}
-                  <IconChevronDown size={20} aria-hidden />
-                </summary>
+              <Fold key={question} title={question}>
                 <p>{answer}</p>
-              </details>
+              </Fold>
             ))}
           </div>
         ))}
@@ -333,7 +334,7 @@ export default function App() {
     }
   }, [])
   useEffect(() => {
-    if (!moved.current && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView()
+    if (!moved.current) showSection()
   }, [detected, details, fonts])
   useEffect(() => {
     let gone = false

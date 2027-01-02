@@ -150,7 +150,7 @@ export default function GroupSteps({ detected, platform, choose, details }: Prop
             </span>
             <div>
               <h3>Play together</h3>
-              <p>Start the game from Steam and invite each other like you normally would. Only your Steam friends can join your lobby, unless you change that.</p>
+              <p>Start the game from Steam and invite each other like you normally would. Friends only is on by default. Set a network password to choose exactly who can join.</p>
               <p className="note">You won't hear other players at first. You can change that in the installer's Advanced tab.</p>
             </div>
           </li>

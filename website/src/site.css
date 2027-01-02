@@ -17,6 +17,7 @@
   --block-ink: light-dark(#fdfdfd, #fdf3e3);
   --round: 8px;
   --panel: 14px;
+  --band: 96px;
 }
 
 * {
@@ -38,8 +39,15 @@ body {
 h1,
 h2,
 h3,
+h4,
 p {
   margin: 0;
+}
+ol,
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 h1,
 h2 {
@@ -54,10 +62,8 @@ h1 {
 h2 {
   font-size: clamp(1.875rem, 3.4vw, 2.5rem);
   line-height: 1.12;
-  font-weight: 700;
 }
 h4 {
-  margin: 0;
   font-size: 1.0625rem;
   line-height: 1.4;
   font-weight: 650;
@@ -89,13 +95,12 @@ img {
 }
 
 .wrap {
-  width: 100%;
   max-width: 1240px;
   margin-inline: auto;
   padding-inline: 24px;
 }
 main > section:not(.hero) {
-  padding-block: 96px;
+  padding-block: var(--band);
 }
 main > section.flow {
   padding-bottom: 32px;
@@ -104,6 +109,13 @@ main > section.flow {
   font-size: 1.1875rem;
   color: var(--text-2);
   max-width: 34em;
+}
+h2 + .lead {
+  margin-top: 16px;
+}
+:is(.facts, .answer, .best, .places, .repo, summary) svg {
+  flex: none;
+  color: var(--accent);
 }
 .skip {
   position: absolute;
@@ -230,7 +242,6 @@ main > section.flow {
 .hero .lead {
   margin-block: 22px 32px;
 }
-.big,
 .hero .button {
   min-height: 56px;
 }
@@ -259,17 +270,10 @@ main > section.facts {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 28px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
 .facts li {
   display: flex;
   gap: 12px;
-}
-.facts svg {
-  flex: none;
-  color: var(--accent);
 }
 .facts strong {
   font-weight: 650;
@@ -278,9 +282,6 @@ main > section.facts {
   font-size: 1rem;
   line-height: 1.45;
   color: var(--text-2);
-}
-#blocks .lead {
-  margin-top: 16px;
 }
 
 .alarm {
@@ -324,9 +325,7 @@ main > section.facts {
 .pairs ul {
   display: grid;
   gap: 10px;
-  margin: 12px 0 0;
-  padding: 0;
-  list-style: none;
+  margin-top: 12px;
 }
 .risk {
   color: var(--text-2);
@@ -341,9 +340,7 @@ main > section.facts {
   font-weight: 600;
 }
 .answer svg {
-  flex: none;
   margin-top: 2px;
-  color: var(--accent);
 }
 .more {
   margin-top: 28px;
@@ -352,7 +349,8 @@ main > section.facts {
 .play {
   background: var(--surface-2);
 }
-.play-grid {
+.play-grid,
+.source {
   display: grid;
   grid-template-columns: 5fr 6fr;
   gap: 64px;
@@ -373,15 +371,7 @@ main > section.facts {
   font-size: 1.125rem;
   max-width: 30em;
 }
-.best svg,
-.places svg {
-  flex: none;
-  color: var(--accent);
-}
 .places {
-  margin: 0;
-  padding: 0;
-  list-style: none;
   display: grid;
   gap: 30px;
 }
@@ -403,13 +393,8 @@ main > section.facts {
   color: var(--text-2);
 }
 
-.flow .lead {
-  margin-top: 16px;
-}
 .path {
-  margin: 48px 0 0;
-  padding: 0;
-  list-style: none;
+  margin-top: 48px;
 }
 .stage {
   position: relative;
@@ -464,7 +449,7 @@ main > section.facts {
 .stage-split > div > .button {
   margin-top: 22px;
 }
-.steps .button {
+.steps li > div > .button {
   margin-top: 8px;
 }
 .note {
@@ -482,9 +467,7 @@ main > section.facts {
 }
 
 .steps {
-  margin: 24px 0 0;
-  padding: 0;
-  list-style: none;
+  margin-top: 24px;
   counter-reset: step;
   display: grid;
   gap: 22px;
@@ -500,7 +483,6 @@ main > section.facts {
   content: counter(step);
   position: absolute;
   left: 0;
-  top: 0;
   width: 30px;
   height: 30px;
   border-radius: 50%;
@@ -517,7 +499,6 @@ main > section.facts {
   font-size: 1.125rem;
 }
 .command {
-  display: block;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: var(--round);
@@ -542,7 +523,6 @@ main > section.facts {
   background: var(--tint);
 }
 .download .lead {
-  margin-top: 16px;
   color: var(--text);
 }
 .systems {
@@ -635,15 +615,6 @@ main > section.facts {
   overflow-wrap: anywhere;
 }
 
-.source {
-  display: grid;
-  grid-template-columns: 5fr 6fr;
-  gap: 64px;
-  align-items: start;
-}
-.source .lead {
-  margin-top: 16px;
-}
 .made {
   margin-top: 14px;
   color: var(--text-2);
@@ -659,14 +630,12 @@ main > section.facts {
   gap: 10px;
   margin: 14px 0 18px;
   padding-left: 1.1em;
+  list-style: disc;
 }
 .limits li::marker {
   color: var(--accent);
 }
 .repo {
-  margin: 0;
-  padding: 0;
-  list-style: none;
   border: 1px solid var(--line);
   border-radius: var(--panel);
   background: var(--surface);
@@ -697,8 +666,6 @@ main > section.facts {
   color: var(--text-2);
 }
 .repo svg {
-  flex: none;
-  color: var(--accent);
   transition: transform 160ms;
 }
 .repo a:hover svg {
@@ -735,8 +702,6 @@ summary::-webkit-details-marker {
   display: none;
 }
 summary svg {
-  flex: none;
-  color: var(--accent);
   transition: transform 160ms;
 }
 details[open] summary svg {
@@ -794,14 +759,8 @@ footer {
   }
 }
 @media (max-width: 960px) {
-  main > section:not(.hero) {
-    padding-block: 64px;
-  }
-  main > section.facts {
-    padding-block: 0 8px;
-  }
-  main > section.flow {
-    padding-bottom: 32px;
+  :root {
+    --band: 64px;
   }
   .pairs-head {
     display: none;
@@ -820,7 +779,6 @@ footer {
   }
   .hero-grid,
   .play-grid,
-  .facts-grid,
   .facts ul,
   .systems,
   .stage-split,
@@ -840,9 +798,6 @@ footer {
   }
   .stage-split {
     gap: 28px;
-  }
-  .facts-grid {
-    gap: 24px;
   }
   .facts ul {
     gap: 16px;
@@ -870,7 +825,6 @@ footer {
     display: flex;
   }
   .hero picture {
-    display: block;
     overflow: hidden;
     margin-right: -18px;
   }
@@ -902,10 +856,6 @@ footer {
   .stage h3 {
     margin-top: 4px;
     font-size: 1.375rem;
-  }
-  .stage .shot {
-    aspect-ratio: 3 / 2;
-    object-fit: cover;
   }
   .steps li {
     padding-left: 42px;

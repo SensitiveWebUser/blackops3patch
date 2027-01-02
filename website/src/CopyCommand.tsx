@@ -2,24 +2,8 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { useEffect, useState } from 'react'
 import { IconCheck, IconCopy } from '@tabler/icons-react'
+import { copyWithSelection } from './copy'
 import { SITE } from './links'
-
-function copyWithSelection(text: string) {
-  const field = document.createElement('textarea')
-  field.value = text
-  field.setAttribute('readonly', '')
-  field.className = 'sr'
-  document.body.append(field)
-  field.select()
-  let done = false
-  try {
-    done = document.execCommand('copy')
-  } catch {
-    done = false
-  }
-  field.remove()
-  return done
-}
 
 function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [said, setSaid] = useState<'copied' | 'failed' | null>(null)
