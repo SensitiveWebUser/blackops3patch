@@ -75,11 +75,11 @@ pub fn pump(
             q.dispatch(remote, first, buf, got);
             continue;
         }
-        if gate(&GsP2pInput { size }) == Decision::Continue {
-            return PumpEnd::OversizeLeft;
-        }
         if drains >= MAX_DRAINS_PER_CALL {
             return PumpEnd::DrainCap;
+        }
+        if gate(&GsP2pInput { size }) == Decision::Continue {
+            return PumpEnd::OversizeLeft;
         }
         drains = drains.saturating_add(1);
         let mut got = 0u32;
@@ -92,8 +92,7 @@ pub fn pump(
     }
 }
 
-/// Without a live context it pumps nothing: falling back to the stock pump would bring back the
-/// spin and skip every filter.
+/// Without a live context it pumps nothing and never falls back to the stock pump.
 pub fn pump_or_refuse<Q: GsP2pQueue>(
     q: Option<Q>,
     buf: &mut [u8; GS_P2P_BUF],
@@ -105,7 +104,7 @@ pub fn pump_or_refuse<Q: GsP2pQueue>(
     }
 }
 
-/// A context that did not resolve counts as the hook not running, so online play is refused.
+/// A context that did not resolve counts as the hook not running, which refuses online play.
 pub fn require_context(report: &mut crate::hooks::Report, resolves: bool) {
     let name = crate::hooks::Slot::name(&GS_P2P_PUMP);
     if !resolves && report.mark_not_live(name) {
@@ -122,16 +121,19 @@ mod sys {
     use core::ffi::c_void;
     use core::sync::atomic::{AtomicBool, Ordering};
 
-    use crate::hooks::{FnPtr, game_fn, game_ptr};
+    use crate::hooks::{fn_at, game_fn, game_ptr, interface_method};
+    use crate::net::p2p::{PeerPacket, classify_peer_live};
     use crate::protections::LiveTelemetry;
     use crate::protections::sites;
     use game_data::addr;
+    use game_data::steam::{
+        IsP2pPacketAvailableFn, NETWORKING_IS_P2P_PACKET_AVAILABLE, NETWORKING_READ_P2P_PACKET,
+        ReadP2pPacketFn,
+    };
 
     type GetPipeFn = unsafe extern "system" fn() -> i32;
     type ContextInitFn = unsafe extern "system" fn(*mut c_void) -> u8;
     type DispatchFn = unsafe extern "system" fn(u64, u32, *const u8, u32);
-    type IsAvailableFn = unsafe extern "system" fn(usize, *mut u32, i32) -> u8;
-    type ReadFn = unsafe extern "system" fn(usize, *mut u8, u32, *mut u32, *mut u64, i32) -> u8;
 
     struct Live {
         pipe: GetPipeFn,
@@ -146,9 +148,8 @@ mod sys {
             let slot = game_ptr(addr::STEAM_GS_GET_HSTEAMPIPE_IAT)?;
             // SAFETY: the game's import slot for SteamGameServer_GetHSteamPipe, loader-filled.
             let pipe = unsafe { slot.cast::<usize>().as_ptr().read() };
-            let pipe = core::ptr::NonNull::new(pipe as *mut c_void)?;
-            // SAFETY: `pipe` is SteamGameServer_GetHSteamPipe, `i32()`.
-            let pipe = unsafe { GetPipeFn::from_raw(pipe) };
+            // SAFETY: `pipe` is 0 or SteamGameServer_GetHSteamPipe, `i32()`.
+            let pipe = unsafe { fn_at::<GetPipeFn>(pipe) }?;
             // SAFETY: the context filler, `bool(void*)`.
             let init = unsafe { game_fn::<ContextInitFn>(addr::STEAM_GS_CONTEXT_INIT) }?;
             // SAFETY: the packet handler, `void(u64, u32, const u8*, u32)`.
@@ -172,22 +173,10 @@ mod sys {
             if p == 0 {
                 // SAFETY: the context filler with the context global, as the stock pump calls it.
                 let _ = unsafe { (self.init)(self.context) };
-                // SAFETY: as above.
+                // SAFETY: the same `.data` word, which the context filler fills.
                 p = unsafe { self.networking.read_volatile() };
             }
             (p != 0).then_some(p)
-        }
-
-        /// # Safety
-        /// `iface` is a live `ISteamNetworking*` and `F` the signature of its slot `index`.
-        unsafe fn method<F: FnPtr>(iface: usize, index: usize) -> Option<F> {
-            // SAFETY: word 0 of a Steam interface object is its vtable, of at least three slots.
-            let vtable = unsafe { (iface as *const *const usize).read() };
-            // SAFETY: as above.
-            let f = unsafe { vtable.add(index).read() };
-            let f = core::ptr::NonNull::new(f as *mut c_void)?;
-            // SAFETY: forwarded from this function's contract.
-            Some(unsafe { F::from_raw(f) })
         }
     }
 
@@ -196,13 +185,14 @@ mod sys {
             let Some(iface) = self.interface() else {
                 return Pending::NoInterface;
             };
-            // SAFETY: slot 1 of ISteamNetworking is IsP2PPacketAvailable.
-            let Some(f) = (unsafe {
-                Self::method::<IsAvailableFn>(
+            // SAFETY: a live `ISteamNetworking*`, whose slot 1 is IsP2PPacketAvailable.
+            let f = unsafe {
+                interface_method::<IsP2pPacketAvailableFn>(
                     iface,
-                    game_data::steam::NETWORKING_IS_P2P_PACKET_AVAILABLE,
+                    NETWORKING_IS_P2P_PACKET_AVAILABLE,
                 )
-            }) else {
+            };
+            let Some(f) = f else {
                 return Pending::NoInterface;
             };
             let mut size = 0u32;
@@ -218,22 +208,22 @@ mod sys {
             let Some(iface) = self.interface() else {
                 return false;
             };
-            // SAFETY: slot 2 of ISteamNetworking is ReadP2PPacket.
-            let Some(f) = (unsafe {
-                Self::method::<ReadFn>(iface, game_data::steam::NETWORKING_READ_P2P_PACKET)
-            }) else {
+            // SAFETY: a live `ISteamNetworking*`, whose slot 2 is ReadP2PPacket.
+            let f =
+                unsafe { interface_method::<ReadP2pPacketFn>(iface, NETWORKING_READ_P2P_PACKET) };
+            let Some(f) = f else {
                 return false;
             };
             // SAFETY: `dest` is writable for `cub` bytes; the out-parameters are locals.
             unsafe { f(iface, dest.as_mut_ptr(), cub, size, remote, 0) != 0 }
         }
 
-        fn filter(&mut self, data: &[u8], size: u32, remote: u64) -> P2pVerdict {
-            crate::steam::classify_peer_packet(data, size, remote)
+        fn filter(&mut self, data: &[u8], size: u32, xuid: u64) -> P2pVerdict {
+            classify_peer_live(&PeerPacket { data, size, xuid })
         }
 
         fn dispatch(&mut self, remote: u64, first: u32, buf: &[u8; GS_P2P_BUF], size: u32) {
-            // SAFETY: the stock pump's call, with its arguments in its order.
+            // SAFETY: the packet handler; `dispatchable` keeps `size` within `buf`.
             unsafe { (self.dispatch)(remote, first, buf.as_ptr(), size) }
         }
     }
@@ -259,6 +249,9 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::admission::{PeerClass, testkit::FakePeers};
+    use crate::net::auth::AuthMode;
+    use crate::net::p2p::{PeerPacket, classify_peer};
     use proptest::prelude::*;
     use std::collections::VecDeque;
 
@@ -295,6 +288,14 @@ mod tests {
                     .map(|(i, &n)| (0..n).map(|j| (i + j) as u8).collect())
                     .collect(),
             )
+        }
+
+        fn pump(&mut self) -> PumpEnd {
+            pump(self, &mut [0; GS_P2P_BUF], block_oversize)
+        }
+
+        fn sizes(&self) -> Vec<usize> {
+            self.handled.iter().map(|h| h.2.len()).collect()
         }
     }
 
@@ -349,11 +350,16 @@ mod tests {
     }
 
     fn client_verdict(data: &[u8], size: u32, friends_only: bool, friend: bool) -> P2pVerdict {
-        crate::net::p2p::classify_and_report_p2p(
-            data,
-            size,
+        let held = friend.then_some(PeerClass::Friend);
+        classify_peer(
+            &PeerPacket {
+                data,
+                size,
+                xuid: 0x0110_0001_0000_0001,
+            },
+            AuthMode::Ready,
             friends_only,
-            || friend,
+            &mut FakePeers::holding(held.as_slice()),
             |_| Decision::Continue,
             &crate::protections::CountOnly,
         )
@@ -368,20 +374,14 @@ mod tests {
     }
 
     fn block_oversize(i: &GsP2pInput) -> Decision {
-        if fits_gs_p2p_buffer(i.size) {
-            Decision::Continue
-        } else {
-            Decision::Block
-        }
+        crate::protections::sites::gs_p2p_pending(i, &crate::protections::CountOnly)
     }
 
     #[test]
     fn small_packets_are_handled_as_the_stock_pump_does() {
         let mut q = FakeQueue::with(&[8, 0xFFF, 4]);
-        let mut buf = [0u8; GS_P2P_BUF];
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::Empty);
-        let sizes: Vec<usize> = q.handled.iter().map(|h| h.2.len()).collect();
-        assert_eq!(sizes, [8, 0xFFF, 4]);
+        assert_eq!(q.pump(), PumpEnd::Empty);
+        assert_eq!(q.sizes(), [8, 0xFFF, 4]);
         assert_eq!(q.handled[0].0, 1);
         assert_eq!(q.handled[0].1, u32::from_le_bytes([0, 1, 2, 3]));
         assert_eq!(q.handled[2].0, 3);
@@ -390,10 +390,8 @@ mod tests {
     #[test]
     fn boundary_sizes_are_read_or_drained() {
         let mut q = FakeQueue::with(&[0xFFF, 0x1000, 0x10_0000, 16]);
-        let mut buf = [0u8; GS_P2P_BUF];
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::Empty);
-        let sizes: Vec<usize> = q.handled.iter().map(|h| h.2.len()).collect();
-        assert_eq!(sizes, [0xFFF, 16]);
+        assert_eq!(q.pump(), PumpEnd::Empty);
+        assert_eq!(q.sizes(), [0xFFF, 16]);
         assert!(q.packets.is_empty());
         assert_eq!(q.reads, 4);
         assert!(!q.max_cub_over_len);
@@ -404,18 +402,23 @@ mod tests {
         let n = MAX_DRAINS_PER_CALL as usize + 5;
         let mut q = FakeQueue::with(&vec![0x2000; n]);
         let mut buf = [0u8; GS_P2P_BUF];
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::DrainCap);
+        let mut gated = 0;
+        let mut gate = |i: &GsP2pInput| {
+            gated += 1;
+            block_oversize(i)
+        };
+        assert_eq!(pump(&mut q, &mut buf, &mut gate), PumpEnd::DrainCap);
         assert_eq!(q.packets.len(), 5);
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::Empty);
+        assert_eq!(pump(&mut q, &mut buf, &mut gate), PumpEnd::Empty);
         assert!(q.handled.is_empty());
+        assert_eq!(gated, q.reads, "each packet is gated once");
     }
 
     #[test]
     fn a_drain_that_dequeues_nothing_still_returns() {
         let mut q = FakeQueue::with(&[0x1000]);
         q.drain_keeps_packet = true;
-        let mut buf = [0u8; GS_P2P_BUF];
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::DrainCap);
+        assert_eq!(q.pump(), PumpEnd::DrainCap);
         assert_eq!(q.reads, MAX_DRAINS_PER_CALL);
     }
 
@@ -424,17 +427,17 @@ mod tests {
         let mut buf = [0u8; GS_P2P_BUF];
         let mut q = FakeQueue::with(&[8]);
         q.no_interface = true;
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::NoInterface);
+        assert_eq!(q.pump(), PumpEnd::NoInterface);
         assert_eq!(q.reads, 0);
 
         let mut q = FakeQueue::with(&[8]);
         q.fail_reads = true;
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::ReadFailed);
+        assert_eq!(q.pump(), PumpEnd::ReadFailed);
         assert!(q.handled.is_empty());
 
         let mut q = FakeQueue::with(&[0x1000]);
         q.fail_reads = true;
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::ReadFailed);
+        assert_eq!(q.pump(), PumpEnd::ReadFailed);
 
         let mut q = FakeQueue::with(&[0x1000, 8]);
         let r = pump(&mut q, &mut buf, |_| Decision::Continue);
@@ -465,8 +468,7 @@ mod tests {
     fn a_read_reporting_more_than_requested_is_dropped() {
         let mut q = FakeQueue::with(&[8, 16]);
         q.reported_size = Some(17);
-        let mut buf = [0u8; GS_P2P_BUF];
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::Empty);
+        assert_eq!(q.pump(), PumpEnd::Empty);
         assert!(q.handled.is_empty());
         assert_eq!(q.reads, 2);
     }
@@ -475,18 +477,15 @@ mod tests {
     fn a_read_reporting_more_than_the_buffer_is_dropped() {
         let mut q = FakeQueue::with(&[0xFFF]);
         q.reported_size = Some(0x2000);
-        let mut buf = [0u8; GS_P2P_BUF];
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::Empty);
+        assert_eq!(q.pump(), PumpEnd::Empty);
         assert!(q.handled.is_empty());
     }
 
     #[test]
     fn a_packet_shorter_than_a_dword_is_dropped() {
         let mut q = FakeQueue::with(&[0, 1, 3, 4]);
-        let mut buf = [0u8; GS_P2P_BUF];
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::Empty);
-        let sizes: Vec<usize> = q.handled.iter().map(|h| h.2.len()).collect();
-        assert_eq!(sizes, [4]);
+        assert_eq!(q.pump(), PumpEnd::Empty);
+        assert_eq!(q.sizes(), [4]);
         assert_eq!(q.reads, 4);
     }
 
@@ -495,8 +494,7 @@ mod tests {
         let n = MAX_DRAINS_PER_CALL as usize + 3;
         let mut q = FakeQueue::with(&vec![8; n]);
         q.reported_size = Some(9);
-        let mut buf = [0u8; GS_P2P_BUF];
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::DrainCap);
+        assert_eq!(q.pump(), PumpEnd::DrainCap);
         assert_eq!(q.packets.len(), 3);
         assert!(q.handled.is_empty());
     }
@@ -506,10 +504,9 @@ mod tests {
         for size in [8, 0x1000] {
             let mut q = FakeQueue::with(&[size]);
             q.interface_gone_on_read = true;
-            let mut buf = [0u8; GS_P2P_BUF];
-            assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::ReadFailed);
+            assert_eq!(q.pump(), PumpEnd::ReadFailed);
             assert!(q.handled.is_empty());
-            assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::NoInterface);
+            assert_eq!(q.pump(), PumpEnd::NoInterface);
         }
     }
 
@@ -531,8 +528,7 @@ mod tests {
         for (friends_only, friend) in [(true, false), (true, true), (false, false)] {
             let mut q = FakeQueue::from_packets(packets.clone());
             q.filter_with = Some((friends_only, friend));
-            let mut buf = [0u8; GS_P2P_BUF];
-            assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::Empty);
+            assert_eq!(q.pump(), PumpEnd::Empty);
             let want: Vec<Vec<u8>> = packets
                 .iter()
                 .filter(|p| {
@@ -550,8 +546,7 @@ mod tests {
     fn friends_only_from_a_stranger_keeps_only_the_ordinary_type() {
         let mut q = FakeQueue::from_packets(filter_mix());
         q.filter_with = Some((true, false));
-        let mut buf = [0u8; GS_P2P_BUF];
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::Empty);
+        assert_eq!(q.pump(), PumpEnd::Empty);
         let types: Vec<Option<u8>> = q.handled.iter().map(|h| h.2.get(5).copied()).collect();
         assert_eq!(types, [Some(50)]);
     }
@@ -562,8 +557,7 @@ mod tests {
         let p = typed(IM_LOBBY_MESSAGE, 0x80);
         let mut q = FakeQueue::from_packets(vec![p.clone()]);
         q.filter_with = Some((true, true));
-        let mut buf = [0u8; GS_P2P_BUF];
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::Empty);
+        assert_eq!(q.pump(), PumpEnd::Empty);
         assert_eq!(q.handled.len(), 1);
         let (remote, first, data) = &q.handled[0];
         assert_eq!(*remote, 1);
@@ -577,8 +571,7 @@ mod tests {
         let n = MAX_DRAINS_PER_CALL as usize + 2;
         let mut q = FakeQueue::from_packets(vec![typed(IM_JOIN_REQUEST, 16); n]);
         q.filter_with = Some((false, false));
-        let mut buf = [0u8; GS_P2P_BUF];
-        assert_eq!(pump(&mut q, &mut buf, block_oversize), PumpEnd::DrainCap);
+        assert_eq!(q.pump(), PumpEnd::DrainCap);
         assert_eq!(q.packets.len(), 2);
         assert!(q.handled.is_empty());
     }
@@ -634,24 +627,22 @@ mod tests {
             ),
         ) {
             let mut q = FakeQueue::with(&sizes);
-            let mut buf = [0u8; GS_P2P_BUF];
             let dropped = sizes.iter().filter(|&&n| !(4..GS_P2P_BUF).contains(&n)).count();
             let mut calls = 0;
             while !q.packets.is_empty() {
-                let end = pump(&mut q, &mut buf, block_oversize);
+                let end = q.pump();
                 prop_assert!(matches!(end, PumpEnd::Empty | PumpEnd::DrainCap));
                 calls += 1;
                 prop_assert!(calls <= 1 + dropped / MAX_DRAINS_PER_CALL as usize);
             }
             prop_assert!(!q.max_cub_over_len);
             prop_assert_eq!(q.reads as usize, sizes.len());
-            let handled: Vec<usize> = q.handled.iter().map(|h| h.2.len()).collect();
             let want: Vec<usize> = sizes
                 .iter()
                 .copied()
                 .filter(|&n| (4..GS_P2P_BUF).contains(&n))
                 .collect();
-            prop_assert_eq!(handled, want);
+            prop_assert_eq!(q.sizes(), want);
         }
     }
 }

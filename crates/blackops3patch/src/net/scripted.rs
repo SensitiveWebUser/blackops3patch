@@ -4,8 +4,10 @@
 use core::ffi::CStr;
 use core::fmt;
 
-use super::info::Packager;
-use crate::protections::net::lobby_inspect::scripted::ScriptedPackager;
+use super::package::{package_filter_int, package_filter_uchar, package_filter_uint};
+use super::packager::Packager;
+use crate::protections::Telemetry;
+use crate::protections::sites::{PackageFieldInput, package_field};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call<'k> {
@@ -122,20 +124,35 @@ pub fn put_i32(out: &mut [u8], off: usize, v: i32) {
     }
 }
 
-pub fn chain_parse_holds(
-    results: &[bool],
-    fields: usize,
-    parse: impl FnOnce(&mut ScriptedPackager) -> bool,
-) -> bool {
-    let mut p = ScriptedPackager::new(results);
-    let ok = parse(&mut p);
-    let calls = (0..fields)
-        .position(|i| results.get(i) != Some(&true))
-        .map_or(fields, |i| i + 1);
-    let all = results
-        .get(..fields)
-        .is_some_and(|r| r.iter().all(|&ok| ok));
-    p.log.len() == calls && ok == all
+/// A reader whose reads all succeed, behind the field checks our package hooks add. A field not in
+/// `values` reads as 1, a list tag as the expected one.
+pub fn behind_field_checks(
+    values: &[(usize, i32)],
+    t: &impl Telemetry,
+) -> FnPackager<Vec<u8>, impl FnMut(Call<'_>, &mut [u8]) -> bool> {
+    let gate = |i: &PackageFieldInput<'_>| package_field(i, t);
+    let at = |o| values.iter().find(|v| v.0 == o).map_or(1, |v| v.1);
+    FnPackager::new(
+        vec![0; game_data::layout::LOBBY_STATE_GAME_SIZE],
+        move |c, out: &mut [u8]| match c {
+            Call::Int(k, o) => {
+                put_i32(out, o, at(o));
+                package_filter_int(at(o), k, true, gate, t)
+            }
+            Call::Uint(k, o) => {
+                put_i32(out, o, at(o));
+                package_filter_uint(at(o).cast_unsigned(), k, true, || 1, gate, t)
+            }
+            Call::Uchar(k, o) => {
+                let mut v = at(o) as u8;
+                let ok = package_filter_uchar(&mut v, k, true, gate, t);
+                out[o] = v;
+                ok
+            }
+            Call::Element(expected) => expected,
+            _ => true,
+        },
+    )
 }
 
 #[cfg(test)]

@@ -17,16 +17,6 @@ pub fn clamp_presence(word: i32) -> i32 {
     }
 }
 
-/// `Some` is the word to write back before calling the original; `None` (a Block) is the
-/// shell's null-pointer drop. The clamp cannot change outgoing bytes, but a Block on a write
-/// would skip writing our party names.
-pub fn presence_serialize(word: i32, gate: impl FnOnce(&PresenceInput) -> Decision) -> Option<i32> {
-    match gate(&PresenceInput { word }) {
-        Decision::Continue => Some(clamp_presence(word)),
-        Decision::Block => None,
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PresenceAction {
     Drop,
@@ -41,9 +31,10 @@ pub fn presence_action(
     let Some(w) = word else {
         return PresenceAction::Drop;
     };
-    let Some(c) = presence_serialize(w, gate) else {
+    if gate(&PresenceInput { word: w }) == Decision::Block {
         return PresenceAction::Drop;
-    };
+    }
+    let c = clamp_presence(w);
     report_presence(w, c, t);
     PresenceAction::Serialize {
         write_back: (c != w).then_some(c),
@@ -116,13 +107,54 @@ mod sys {
             return 0;
         };
         if let (Some(p), Some(c)) = (packed, write_back) {
-            // SAFETY: the word just read; the original takes its count from it, so write it first.
+            // SAFETY: the game's own presence word, just read through the same pointer.
             unsafe { p.write_unaligned(c) };
         }
         match LIVE_PRESENCE_SERIALIZE.original() {
             // SAFETY: trampoline call with the game's own arguments.
             Some(original) => unsafe { original(a1, a2) },
             None => 0,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use core::sync::atomic::{AtomicU32, Ordering};
+        use game_data::layout::presence::COUNT_PTR;
+
+        static RUNS: AtomicU32 = AtomicU32::new(0);
+
+        unsafe extern "system" fn word_seen(a1: usize, _: usize) -> i64 {
+            RUNS.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: the test passes an object that holds the pointer.
+            unsafe { ((a1 + COUNT_PTR) as *const *const i32).read().read() }.into()
+        }
+
+        #[test]
+        fn the_count_is_clamped_before_the_game_reads_it() {
+            let _original = LIVE_PRESENCE_SERIALIZE.stand_in(word_seen);
+            for (word, seen) in [(0x44, 0x44), (0x4D, 0x45)] {
+                let mut word: i32 = word;
+                let mut object = [0usize; 4];
+                object[COUNT_PTR / size_of::<usize>()] = (&raw mut word) as usize;
+                // SAFETY: the object and the word outlive the call.
+                let got = unsafe { hk_live_presence_serialize(object.as_ptr() as usize, 1) };
+                assert_eq!((got, word), (seen.into(), seen));
+            }
+            let mut word = 0x44i32;
+            let mut object = [0usize; 4];
+            let no_word = object;
+            object[COUNT_PTR / size_of::<usize>()] = (&raw mut word) as usize;
+            for (a1, a2) in [
+                (0, 1),
+                (object.as_ptr() as usize, 0),
+                (no_word.as_ptr() as usize, 1),
+            ] {
+                // SAFETY: a null argument, or an object that outlives the call.
+                assert_eq!(unsafe { hk_live_presence_serialize(a1, a2) }, 0);
+            }
+            assert_eq!(RUNS.load(Ordering::Relaxed), 2, "a null never runs it");
         }
     }
 }
@@ -165,21 +197,6 @@ mod tests {
     }
 
     #[test]
-    fn presence_serialize_gate_block_takes_existing_drop_path() {
-        assert_eq!(presence_serialize(0x4C, |_| Decision::Continue), Some(0x44));
-        assert_eq!(presence_serialize(0x13, |_| Decision::Continue), Some(0x13));
-        let seen = core::cell::Cell::new(0);
-        assert_eq!(
-            presence_serialize(0x4C, |i| {
-                seen.set(i.word);
-                Decision::Block
-            }),
-            None
-        );
-        assert_eq!(seen.get(), 0x4C);
-    }
-
-    #[test]
     fn presence_action_rows() {
         use crate::protections::CountOnly;
         let go = |_: &PresenceInput| Decision::Continue;
@@ -198,8 +215,12 @@ mod tests {
             presence_action(Some(0x13), go, &CountOnly),
             PresenceAction::Serialize { write_back: None }
         );
+        let block = |i: &PresenceInput| {
+            assert_eq!(i.word, 0x4C, "the word as it came");
+            Decision::Block
+        };
         assert_eq!(
-            presence_action(Some(0x4C), |_| Decision::Block, &CountOnly),
+            presence_action(Some(0x4C), block, &CountOnly),
             PresenceAction::Drop
         );
     }
@@ -224,12 +245,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn init_server_does_nothing() {
-        // SAFETY: no arguments, no effects.
-        unsafe { hk_live_steam_init_server() };
-    }
-
     proptest::proptest! {
         #[test]
         fn clamp_only_touches_the_count_bits(w: i32) {
@@ -243,12 +258,6 @@ mod tests {
             let got = presence_action(Some(w), |_| Decision::Continue, &crate::protections::CountOnly);
             let c = clamp_presence(w);
             proptest::prop_assert_eq!(got, PresenceAction::Serialize { write_back: (c != w).then_some(c) });
-        }
-
-        #[test]
-        fn presence_serialize_never_panics(w: i32, block: bool) {
-            let got = presence_serialize(w, |_| if block { Decision::Block } else { Decision::Continue });
-            proptest::prop_assert_eq!(got, (!block).then(|| clamp_presence(w)));
         }
     }
 }

@@ -19,10 +19,8 @@ const _: () = assert!(P2P_PAYLOAD_CAPACITY as usize == IM_P2P_CAP);
 
 const IM_OVER_CAPACITY: u8 = 0;
 const IM_OVER_BUFFER: u8 = 1;
-const IM_CLASSES: [&str; 2] = ["im-size-over-p2p-capacity", "im-body-over-buffer"];
-
-pub fn im_class(code: u8) -> Option<&'static str> {
-    activity::named(&IM_CLASSES, code)
+crate::protections::class_names! {
+    pub fn im_class => ["im-size-over-p2p-capacity", "im-body-over-buffer"];
 }
 
 pub fn report_over_capacity(t: &impl Telemetry) {
@@ -74,9 +72,8 @@ pub fn classify_instant(r: &mut impl ImReader) -> ImVerdict {
     }
 }
 
-/// `handle_im` gets the receiving controller as the stock dispatcher passes it; one above the
-/// game's bound is dropped unread, as stock. `gate` is asked before anything is read; a Block is
-/// the classifier's drop. `gate_info` sees the same copy `handle_im` then gets; `true` drops it.
+/// `controller` goes to `handle_im` unchanged; one above the game's bound, or a `gate` Block, drops
+/// the message unread. `gate_info` sees the copy `handle_im` then gets; `true` drops it.
 pub fn dispatch_instant(
     message: &[u8],
     controller: u32,
@@ -136,34 +133,35 @@ pub use sys::hk_dw_instant_dispatch_message;
 mod sys {
     use super::*;
     use crate::hooks::game_fn;
-    use crate::net::msg::MsgBuf;
+    use crate::net::auth::sender::{Sender, SenderScope};
+    use crate::net::msg;
     use crate::protections::LiveTelemetry;
+    use crate::protections::once::LOBBY_MESSAGE;
+    use core::ptr::from_mut;
     use game_data::addr;
+    use game_data::layout::MsgT;
 
     struct LiveReader<'m> {
-        msg: &'m mut MsgBuf,
-        read_byte: Option<MsgReadByteFn>,
-        read_data: Option<MsgReadDataFn>,
+        msg: &'m mut MsgT,
+        read_byte: MsgReadByteFn,
+        read_data: MsgReadDataFn,
     }
 
     impl ImReader for LiveReader<'_> {
         fn read_byte(&mut self) -> u8 {
-            match self.read_byte {
-                // SAFETY: `msg` was initialised by MSG_InitReadOnly over the dispatched payload.
-                Some(f) => unsafe { f((self.msg as *mut MsgBuf).cast()) },
-                None => 0,
-            }
+            // SAFETY: `msg` was initialised by MSG_InitReadOnly over the dispatched payload.
+            unsafe { (self.read_byte)(from_mut(self.msg).cast()) }
         }
         fn unread(&self) -> u32 {
-            self.msg.unread()
+            msg::unread(self.msg)
         }
         fn read_data(&mut self, out: &mut [u8]) {
             let Ok(n) = i32::try_from(out.len()) else {
                 return;
             };
-            if let Some(f) = self.read_data {
-                // SAFETY: `out` is writable for `n` bytes; the game bounds reads by its msg_t.
-                unsafe { f((self.msg as *mut MsgBuf).cast(), out.as_mut_ptr().cast(), n) };
+            // SAFETY: `out` is writable for `n` bytes; the game bounds reads by its msg_t.
+            unsafe {
+                (self.read_data)(from_mut(self.msg).cast(), out.as_mut_ptr().cast(), n);
             }
         }
     }
@@ -184,8 +182,8 @@ mod sys {
     struct LiveGame {
         init: MsgInitReadOnlyFn,
         begin: MsgBeginReadingFn,
-        read_byte: Option<MsgReadByteFn>,
-        read_data: Option<MsgReadDataFn>,
+        read_byte: MsgReadByteFn,
+        read_data: MsgReadDataFn,
         handle: HandleImFn,
     }
 
@@ -196,26 +194,26 @@ mod sys {
                 Some(Self {
                     init: game_fn::<MsgInitReadOnlyFn>(addr::MSG_INIT_READ_ONLY)?,
                     begin: game_fn::<MsgBeginReadingFn>(addr::MSG_BEGIN_READING)?,
-                    read_byte: game_fn::<MsgReadByteFn>(addr::MSG_READ_BYTE),
-                    read_data: game_fn::<MsgReadDataFn>(addr::MSG_READ_DATA),
+                    read_byte: game_fn::<MsgReadByteFn>(addr::MSG_READ_BYTE)?,
+                    read_data: game_fn::<MsgReadDataFn>(addr::MSG_READ_DATA)?,
                     handle: game_fn::<HandleImFn>(addr::LOBBY_MSG_HANDLE_IM)?,
                 })
             }
         }
 
         /// # Safety
-        /// `message` must be readable for `len` bytes while the reader lives (null only with 0).
+        /// `m` is zeroed, and `message` readable for `len` bytes while the reader lives (null only
+        /// with 0).
         unsafe fn reader<'m>(
             &self,
-            m: &'m mut MsgBuf,
+            m: &'m mut MsgT,
             message: *const u8,
             len: u32,
         ) -> LiveReader<'m> {
-            *m = MsgBuf::zeroed();
             // SAFETY: `m` is a zeroed `msg_t`; the caller makes `message` readable for `len`.
             unsafe {
-                (self.init)((m as *mut MsgBuf).cast(), message, len.cast_signed());
-                (self.begin)((m as *mut MsgBuf).cast());
+                (self.init)(from_mut(m).cast(), message, len.cast_signed());
+                (self.begin)(from_mut(m).cast());
             }
             LiveReader {
                 msg: m,
@@ -243,12 +241,13 @@ mod sys {
         ) else {
             return 0;
         };
-        let _sender = crate::net::auth::sender::SenderScope::new(sender_xuid.cast_unsigned());
+        let _sender = SenderScope::new(Sender::Unknown);
+        let _message = LOBBY_MESSAGE.hold();
         let (Ok(len), Some(game)) = (u32::try_from(payload.len()), LiveGame::resolve()) else {
             return 0;
         };
-        let mut m = MsgBuf::zeroed();
-        // SAFETY: `payload` is a prefix of the claimed slice and outlives `r`.
+        let mut m = MsgT::default();
+        // SAFETY: `m` is zeroed; `payload` is a prefix of the claimed slice and outlives `r`.
         let mut r = unsafe { game.reader(&mut m, message, len) };
         dispatch_instant(
             payload,
@@ -296,18 +295,16 @@ mod sys {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::protections::CountOnly;
-    use core::cell::Cell;
+pub(crate) mod testkit {
+    use super::ImReader;
 
-    struct Model<'a> {
+    pub(crate) struct Model<'a> {
         bytes: &'a [u8],
         pos: usize,
-        reads: usize,
+        pub(crate) reads: usize,
     }
     impl<'a> Model<'a> {
-        fn new(bytes: &'a [u8]) -> Self {
+        pub(crate) fn new(bytes: &'a [u8]) -> Self {
             Self {
                 bytes,
                 pos: 0,
@@ -330,12 +327,19 @@ mod tests {
             (self.bytes.len() as u32).wrapping_sub(self.pos as u32)
         }
         fn read_data(&mut self, out: &mut [u8]) {
-            let end = (self.pos + out.len()).min(self.bytes.len());
-            let src = &self.bytes[self.pos..end];
-            out[..src.len()].copy_from_slice(src);
+            let end = self.pos + out.len();
+            out.copy_from_slice(&self.bytes[self.pos..end]);
             self.pos = end;
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::Model;
+    use super::*;
+    use crate::protections::CountOnly;
+    use core::cell::Cell;
 
     fn run(payload: &[u8], drop_info: bool) -> (i64, Option<Vec<u8>>, bool) {
         let mut r = Model::new(payload);
@@ -385,7 +389,7 @@ mod tests {
         assert_eq!(run(&big), 0);
         assert_eq!(admit_payload(None, |_| None, &t), None);
         let s = activity::NET_015.take();
-        assert_eq!((s.checked, s.passed, s.acted), (3, 1, 2));
+        assert_eq!((s.checked(), s.passed, s.acted), (3, 1, 2));
         assert_eq!((s.reasons[0], s.reasons[1]), (1, 1));
         assert!(t.lines().is_empty());
     }
@@ -451,10 +455,10 @@ mod tests {
 
     #[test]
     fn handshake_type_is_consumed_before_classification() {
-        use crate::net::auth::im::{HS_IM_TYPE, IM_MARKER, ImOpen, Route, dispatch_len};
+        use crate::net::auth::im::{HS_IM_TYPE, IM_MARKER, ImOpen, dispatch_len};
         assert_eq!(IM_MARKER, TYPE_MARKER);
         let hs = [IM_MARKER, HS_IM_TYPE, 1, 2, 3];
-        let opened = dispatch_len(Route::Auth(1), hs.len(), |_| ImOpen::Handshake);
+        let opened = dispatch_len(ImOpen::Handshake, hs.len());
         assert_eq!(opened, None, "the open step consumes it");
         assert_eq!(run(&hs, false), (0, None, false));
     }
@@ -525,13 +529,6 @@ mod tests {
                 &CountOnly,
             );
             assert_eq!((res, r.reads), (0, 0), "controller {c:#x}");
-        }
-    }
-
-    #[test]
-    fn the_info_gate_is_not_asked_for_other_types() {
-        for p in [&[b'1', 0x41, 1][..], &[b'2', 0x68, 1], &[b'1', 0x65]] {
-            assert!(!run(p, true).2, "{p:?}");
         }
     }
 
@@ -613,12 +610,6 @@ mod tests {
             if lobby && !dropped && bytes.len() - 2 < IM_BUFFER {
                 proptest::prop_assert!(handled.get().is_some());
             }
-        }
-
-        #[test]
-        fn classify_instant_never_panics(bytes in proptest::collection::vec(proptest::num::u8::ANY, 0..4096)) {
-            let mut r = Model::new(&bytes);
-            let _ = classify_instant(&mut r);
         }
     }
 

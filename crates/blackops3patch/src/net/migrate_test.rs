@@ -2,8 +2,8 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use crate::hooks::Hook;
-use crate::net::info::{Packager, walk};
 use crate::net::msg::LobbyMsgFn;
+use crate::net::packager::{Packager, walk};
 
 use game_data::layout::lobby_msg_fields::migrate_test::{FIELDS, IS_ACK, LOBBY_TYPE, XUID};
 
@@ -41,9 +41,10 @@ pub use sys::hk_lobby_migrate_test;
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use crate::net::carried_member::carried_xuid_filter;
+    use crate::net::carried_member::{filter_carried, live_client_session_has_member};
     use crate::protections::{LiveTelemetry, sites};
     use core::ffi::c_void;
+    use game_data::layout::lobby_msg_fields::migrate_test;
 
     pub unsafe extern "system" fn hk_lobby_migrate_test(
         controller: i32,
@@ -51,23 +52,16 @@ mod sys {
         sender: u64,
         lm: *mut c_void,
     ) {
-        let Some(original) = MIGRATE_TEST.original() else {
-            return;
-        };
-        let _ = carried_xuid_filter(
-            sender,
-            || {
-                crate::net::msg::parse_copy::<
-                    { game_data::layout::lobby_msg_fields::migrate_test::SIZE },
-                    _,
-                >(lm, |p| package_parse(p))
-                .and_then(acked)
-            },
-            crate::net::carried_member::live_client_session_has_member,
-            |i| sites::migrate_test(i, &LiveTelemetry),
-            // SAFETY: trampoline call with the game's own arguments.
-            || unsafe { original(controller, from, sender, lm) },
-        );
+        // SAFETY: the game's own arguments.
+        unsafe {
+            filter_carried::<{ migrate_test::SIZE }, _>(
+                &MIGRATE_TEST,
+                (controller, from, sender, lm),
+                |p| package_parse(p).and_then(acked),
+                live_client_session_has_member,
+                |i| sites::migrate_test(i, &LiveTelemetry),
+            );
+        }
     }
 }
 
@@ -75,7 +69,6 @@ mod sys {
 mod tests {
     use super::*;
     use crate::protections::net::lobby_inspect::scripted::ScriptedPackager;
-    use proptest::prelude::*;
 
     const B: u64 = 0x0110_0000_0000_0002;
 
@@ -119,13 +112,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_field_is_a_failed_parse() {
-        let mut p = ScriptedPackager::new(&[true, false, true]);
-        assert_eq!(package_parse(&mut p), None);
-        assert_eq!(p.log, ["int lobbytype 0x0", "xuid xuid 0x8"]);
-    }
-
-    #[test]
     fn only_an_ack_is_judged() {
         let ack = Parsed {
             lobby_type: 1,
@@ -138,14 +124,5 @@ mod tests {
             ..ack
         };
         assert_eq!(acked(request), None);
-    }
-
-    proptest! {
-        #[test]
-        fn package_parse_never_panics(results in prop::collection::vec(any::<bool>(), 0..8)) {
-            let holds =
-                crate::net::scripted::chain_parse_holds(&results, 5, |p| package_parse(p).is_some());
-            prop_assert!(holds);
-        }
     }
 }

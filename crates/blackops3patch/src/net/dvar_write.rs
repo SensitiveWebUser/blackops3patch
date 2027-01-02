@@ -32,12 +32,7 @@ pub fn dvar_write_filter(
     let Some(target) = lookup() else {
         return original();
     };
-    let write = ServerDvarWrite {
-        route,
-        flags: target.flags.as_option(),
-        saved: target.saved,
-    };
-    if gate(&write) == Decision::Block {
+    if gate(&ServerDvarWrite { route, target }) == Decision::Block {
         return blocked();
     }
     original()
@@ -57,8 +52,8 @@ mod sys {
     use super::*;
     use crate::hooks::game_fn;
     use crate::mem::ProbedMemory;
-    use crate::protections::net::server_dvar::{DvarFlags, ServerDvar, saved_at_quit};
-    use crate::protections::{LiveTelemetry, check, registry};
+    use crate::protections::net::server_dvar::{ServerDvar, saved_at_quit};
+    use crate::protections::{LiveTelemetry, gate};
     use crate::state::GAME;
     use game_data::MemoryExt;
 
@@ -75,23 +70,22 @@ mod sys {
             .is_some_and(|table| saved_at_quit(&table, hash))
     }
 
-    fn resolve(name: *const c_char) -> Option<Target> {
-        // SAFETY: the game's name-hash function, a plain function the setter's worker also calls.
+    /// # Safety
+    /// `name` is NUL-terminated.
+    unsafe fn resolve(name: *const c_char) -> Option<Target> {
+        // SAFETY: DVAR_NAME_HASH is `u32(const char*)`.
         let hash = unsafe { game_fn::<HashFn>(addr::DVAR_NAME_HASH) }?;
-        // SAFETY: the game's dvar lookup; it takes only the reader lock the setter takes anyway.
+        // SAFETY: DVAR_FIND_VAR is `dvar_t*(u32)`.
         let find = unsafe { game_fn::<FindVarFn>(addr::DVAR_FIND_VAR) }?;
-        // SAFETY: `name` is the setter's NUL-terminated name argument.
+        // SAFETY: NUL-terminated, per the caller.
         let hash = unsafe { hash(name) };
-        // SAFETY: the lookup takes any hash.
+        // SAFETY: the lookup takes any hash, and only the reader lock that the setter takes anyway.
         let dvar = unsafe { find(hash) };
         let flags = if dvar == 0 {
-            DvarFlags::Missing
+            None
         } else {
-            DvarFlags::Known(
-                ProbedMemory
-                    .u32(dvar.wrapping_add(game_data::layout::dvar::FLAGS))
-                    .ok()?,
-            )
+            let at = dvar.wrapping_add(game_data::layout::dvar::FLAGS);
+            Some(ProbedMemory.u32(at).ok()?)
         };
         Some(Target {
             flags,
@@ -117,8 +111,9 @@ mod sys {
         };
         dvar_write_filter(
             origin_of(name, return_to, |rva| GAME.get().map_or(0, |g| g.addr(rva))),
-            || resolve(name),
-            |w| check::<ServerDvar>(&registry::NET_047, w, &LiveTelemetry),
+            // SAFETY: the setter's NUL-terminated name argument.
+            || unsafe { resolve(name) },
+            |w| gate::<ServerDvar>(w, &LiveTelemetry),
             // SAFETY: trampoline call with the game's own arguments.
             || unsafe { original(name, value, create) },
             || 0,
@@ -172,8 +167,9 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::net::server_dvar::{DvarFlags, F_ROM, F_SYSTEMINFO, Route, ServerDvar};
-    use crate::protections::{CountOnly, Lock, Mode, Stage, Switch, check};
+    use crate::protections::net::server_dvar::{F_ROM, F_SYSTEMINFO, Route, ServerDvar};
+    use crate::protections::recording::switch;
+    use crate::protections::{CountOnly, Mode, check};
 
     const BASE: usize = 0x10000;
     const INFO_RETURN: usize = 0x500;
@@ -182,23 +178,22 @@ mod tests {
 
     fn known(flags: u32) -> Option<Target> {
         Some(Target {
-            flags: DvarFlags::Known(flags),
+            flags: Some(flags),
             saved: false,
         })
     }
 
     const MISSING: Option<Target> = Some(Target {
-        flags: DvarFlags::Missing,
+        flags: None,
         saved: false,
     });
     const SAVED: Option<Target> = Some(Target {
-        flags: DvarFlags::Known(0),
+        flags: Some(0),
         saved: true,
     });
 
     fn run_from(name_ptr: usize, return_to: usize, lookup: Option<Target>, mode: Mode) -> usize {
-        let sw = Switch::new("NET-047", Stage::Beta, Mode::Enforce, Lock::Free);
-        let _ = sw.set(mode);
+        let sw = switch("NET-047", mode);
         dvar_write_filter(
             Origin {
                 name_ptr,

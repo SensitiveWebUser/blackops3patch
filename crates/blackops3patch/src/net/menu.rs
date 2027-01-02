@@ -4,18 +4,16 @@
 use core::ffi::CStr;
 
 use crate::hooks::Hook;
+use crate::net::connectionless::is_campaign;
 use crate::protections::activity::{self, Verdict};
 use crate::protections::sites::MenuResponseInput;
 use crate::protections::{Decision, Telemetry};
+use contracts::conf::until_nul;
 
-pub use game_data::caps::MENU_BUF as BUF;
-#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-const BUF_I32: i32 = BUF as i32;
-const _: () = assert!(BUF_I32 >= 0 && BUF_I32 as usize == BUF);
 pub use game_data::caps::EVENT_STRING_COUNT as EVENT_LIMIT;
 pub use game_data::caps::MAX_MENU_INDEX;
+pub use game_data::caps::MENU_BUF as BUF;
 use game_data::netproto::menu_response::{self, ARGC, MENU_INDEX_ARG, RESPONSE_ARG, SERVER_ID_ARG};
-use game_data::netproto::session_mode;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Variant {
@@ -44,11 +42,11 @@ pub trait MenuGame {
 }
 
 pub fn msvc_atoi(s: &[u8]) -> i32 {
-    let s = super::until_nul(s);
+    let s = until_nul(s);
     let mut it = s
         .iter()
         .copied()
-        .skip_while(|b| matches!(b, b' ' | 0x09..=0x0D))
+        .skip_while(|b| matches!(b, b' ' | b'\t'..=b'\r'))
         .peekable();
     let negative = match it.peek() {
         Some(b'-') => {
@@ -88,28 +86,16 @@ pub fn temp_ban_command(client: i32) -> [u8; 32] {
 const MENU_ARGC: u8 = 0;
 const MENU_SERVER_ID: u8 = 1;
 const MENU_INDEX: u8 = 2;
-const MENU_ARGS_CLASSES: [&str; 3] = [
-    "menu-response-argument-count",
-    "menu-response-server-id",
-    "menu-response-menu-index",
-];
-
 pub const MENU_ARGS_BLOCKS: u16 = 1 << MENU_SERVER_ID;
 
-pub fn menu_args_class(code: u8) -> Option<&'static str> {
-    activity::named(&MENU_ARGS_CLASSES, code)
-}
-
-const MENU_EVENT_CLASSES: [&str; 1] = ["menu-response-event-index"];
-
-pub fn menu_event_class(code: u8) -> Option<&'static str> {
-    activity::named(&MENU_EVENT_CLASSES, code)
-}
-
-const MENU_BAN_CLASSES: [&str; 1] = ["menu-response-host-command"];
-
-pub fn menu_ban_class(code: u8) -> Option<&'static str> {
-    activity::named(&MENU_BAN_CLASSES, code)
+crate::protections::class_names! {
+    pub fn menu_args_class => [
+        "menu-response-argument-count",
+        "menu-response-server-id",
+        "menu-response-menu-index",
+    ];
+    pub fn menu_event_class => ["menu-response-event-index"];
+    pub fn menu_ban_class => ["menu-response-host-command"];
 }
 
 #[derive(Clone, Copy, Default)]
@@ -122,7 +108,7 @@ struct MenuSeen {
 // NET-023: Bad menu-response arguments or IDs.
 // NET-024: Menu event index outside its table.
 // NET-025: A player who is not the host ending the game or killing the server.
-/// `client_num` is `*(i32*)ent`. `gate` is asked before any argument is read; a Block is `Ignored`.
+/// Asks `gate` before it reads any argument; a Block gives `Ignored`.
 pub fn menu_response_decision(
     v: Variant,
     client_num: i32,
@@ -208,28 +194,22 @@ fn decide(
     if is(menu_response::BAD_SPAWN) {
         return MenuAction::Ignored;
     }
-    let campaign = g
-        .session_mode()
-        .is_some_and(|m| g.stricmp_eq(m, session_mode::CAMPAIGN));
+    let campaign = is_campaign(g.session_mode(), &|a, b| g.stricmp_eq(a, b));
     let kill = is(menu_response::KILL_SERVER);
-    let end_game = is(menu_response::END_GAME);
-    let end_round = is(menu_response::END_ROUND);
+    let end = is(menu_response::END_GAME) || is(menu_response::END_ROUND);
+    let stops_match = kill || (end && !campaign);
+    let ban = if client_num == 0 {
+        stops_match && !g.is_host()
+    } else {
+        stops_match || is(menu_response::RESTART_LEVEL_ZM)
+    };
 
-    if client_num != 0 {
-        let restart_zm = is(menu_response::RESTART_LEVEL_ZM);
-        if kill || restart_zm || (!campaign && (end_game || end_round)) {
-            seen.ban = Some(Verdict::Acted(0));
-            return temp_ban(g, client_num);
-        }
-    }
-    let campaign_transition = campaign && (end_game || end_round);
-    if (!kill && !end_game && !end_round) || campaign_transition || g.is_host() {
-        seen.ban = Some(Verdict::Passed);
+    seen.ban = Some(activity::verdict(!ban, 0));
+    if ban {
+        temp_ban(g, client_num)
+    } else {
         g.run_script(response, menu);
         MenuAction::Script
-    } else {
-        seen.ban = Some(Verdict::Acted(0));
-        temp_ban(g, client_num)
     }
 }
 
@@ -279,7 +259,6 @@ mod sys {
     use core::ffi::{c_char, c_void};
     use game_data::addr;
 
-    type ArgvBufferFn = unsafe extern "system" fn(i32, *mut c_char, i32);
     type NameForIndexFn = unsafe extern "system" fn(i32, i32) -> *const c_char;
     type IsHostFn = unsafe extern "system" fn(i32) -> u8;
     type ScrAddStringFn = unsafe extern "system" fn(i32, *const c_char);
@@ -315,11 +294,7 @@ mod sys {
             crate::net::live::read_game_i32(addr::SV_SERVER_ID)
         }
         fn argv(&self, i: i32, out: &mut [u8; BUF]) {
-            // SAFETY: SV_CMD_ARGV_BUFFER is `void(int, char*, int)`.
-            if let Some(f) = unsafe { game_fn::<ArgvBufferFn>(addr::SV_CMD_ARGV_BUFFER) } {
-                // SAFETY: `out` holds BUF bytes.
-                unsafe { f(i, out.as_mut_ptr().cast(), BUF_I32) };
-            }
+            live::server_arg(i, out);
         }
         fn script_menu_name(&self, idx: i32) -> Option<&CStr> {
             name(addr::BG_CACHE_GET_SCRIPT_MENU_NAME_FOR_INDEX, idx)
@@ -336,7 +311,7 @@ mod sys {
         fn is_host(&self) -> bool {
             // SAFETY: LOBBY_HOST_IS_HOST is `bool(int)`.
             match unsafe { game_fn::<IsHostFn>(addr::LOBBY_HOST_IS_HOST) } {
-                // SAFETY: game call.
+                // SAFETY: the function takes a lobby type by value and no pointer.
                 Some(f) => unsafe { f(1) != 0 },
                 None => false,
             }
@@ -376,11 +351,13 @@ mod sys {
         }
     }
 
-    fn run(v: Variant, ent: *mut u8) {
+    /// # Safety
+    /// `ent` is null or the live entity the game dispatches the command for.
+    unsafe fn run(v: Variant, ent: *mut u8) {
         if ent.is_null() {
             return;
         }
-        // SAFETY: the gentity the game dispatches the command for; its first i32 is the client.
+        // SAFETY: a live entity, per the caller; its first i32 is the client.
         let cn = unsafe { ent.cast::<i32>().read_unaligned() };
         let _ = menu_response_decision(
             v,
@@ -392,11 +369,13 @@ mod sys {
     }
 
     pub unsafe extern "system" fn hk_cmd_menu_response(ent: *mut u8) {
-        run(Variant::Plain, ent);
+        // SAFETY: the game's own argument.
+        unsafe { run(Variant::Plain, ent) };
     }
 
     pub unsafe extern "system" fn hk_cmd_menu_response_cached(ent: *mut u8) {
-        run(Variant::Cached, ent);
+        // SAFETY: the game's own argument.
+        unsafe { run(Variant::Cached, ent) };
     }
 }
 
@@ -463,7 +442,7 @@ mod tests {
             self.mode.as_deref()
         }
         fn stricmp_eq(&self, a: &CStr, b: &CStr) -> bool {
-            crate::net::ascii_stricmp_eq(a.to_bytes(), b.to_bytes())
+            crate::net::same_text(a, b)
         }
         fn is_host(&self) -> bool {
             self.host
@@ -493,7 +472,7 @@ mod tests {
 
     #[test]
     fn menu_reports_activity() {
-        use crate::protections::recording::{Recording, counts};
+        use crate::protections::recording::{Recording, counts, summary_of};
         let t = Recording::new();
         for a in [&activity::NET_023, &activity::NET_024, &activity::NET_025] {
             let _ = a.take();
@@ -510,15 +489,8 @@ mod tests {
         let a = menu_response_decision(Variant::Plain, 2, &mut f, |_| Decision::Continue, &t);
         assert_eq!(a, MenuAction::Ignored);
         let s = activity::NET_023.take();
-        assert_eq!((s.checked, s.passed, s.acted, s.blocked), (3, 1, 2, 1));
-        let mut summary = String::new();
-        assert!(activity::render_summary(
-            &activity::NET_023,
-            &s,
-            5000,
-            false,
-            &mut summary
-        ));
+        assert_eq!((s.checked(), s.passed, s.acted, s.blocked), (3, 1, 2, 1));
+        let summary = summary_of(&activity::NET_023, &s);
         assert!(summary.contains("sanitized 1, blocked 1"), "{summary}");
         assert_eq!(counts(&activity::NET_024), (1, 1, 0, 0));
         assert_eq!(counts(&activity::NET_025), (2, 1, 1, 0));

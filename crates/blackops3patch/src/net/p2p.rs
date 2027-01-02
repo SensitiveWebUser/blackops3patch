@@ -10,6 +10,7 @@ use crate::protections::sites::P2pInput;
 use crate::protections::{Decision, Telemetry, activity};
 use game_data::layout::p2p_im::TYPE_OFFSET;
 
+use crate::net::admission::{LOBBY_MESSAGE, Peers, admitted};
 use crate::net::auth::AuthMode;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,14 +23,48 @@ pub fn degraded_verdict(mode: AuthMode) -> Option<P2pVerdict> {
     mode.refuses_remote().then_some(P2pVerdict::Drop)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PeerPacket<'a> {
+    pub data: &'a [u8],
+    pub size: u32,
+    pub xuid: u64,
+}
+
+/// Whether a packet reaches the game; none does until peer authentication is ready. `p.size` is the
+/// size Steam reports, which can be larger than `p.data`.
+pub fn classify_peer(
+    p: &PeerPacket<'_>,
+    mode: AuthMode,
+    friends_only: bool,
+    peers: &mut impl Peers,
+    gate: impl FnOnce(&P2pInput<'_>) -> Decision,
+    t: &impl Telemetry,
+) -> P2pVerdict {
+    if let Some(v) = degraded_verdict(mode) {
+        return v;
+    }
+    let admitted = || admitted(p.xuid, LOBBY_MESSAGE, peers).is_some();
+    classify_and_report_p2p(p.data, p.size, friends_only, admitted, gate, t)
+}
+
+#[cfg(windows)]
+pub fn classify_peer_live(p: &PeerPacket<'_>) -> P2pVerdict {
+    use crate::protections::{LiveTelemetry, sites};
+    classify_peer(
+        p,
+        crate::net::auth::mode(),
+        crate::net::live::friends_only(),
+        &mut crate::net::admission::LivePeers::default(),
+        |i| sites::read_p2p_packet(i, &LiveTelemetry),
+        &LiveTelemetry,
+    )
+}
+
 // NET-011: Raw P2P join and command packets.
 // NET-012: Lobby messages from non-friends in friends-only mode.
 // STEAM-002: Raw P2P packets of refused kinds, read through Steam.
-/// Drops 0x68 from a sender the friends gate does not admit while friends-only is on; 102, 101
-/// and 109 always; and anything of 5 bytes or less, since the game's P2P handler never checks the size before it reads.
-/// `admitted` is called at most once (it may call Steam). A gate Block is Drop.
-/// Counted under the branch it actually took.
-pub fn classify_and_report_p2p(
+/// `admitted` is called only for a lobby message in friends-only mode. A gate Block is a Drop.
+fn classify_and_report_p2p(
     data: &[u8],
     msg_size: u32,
     friends_only: bool,
@@ -78,9 +113,8 @@ pub trait PeerQueue {
 }
 
 // STEAM-002: Raw P2P packets of refused kinds, read through Steam.
-/// One read for the game: refused packets are skipped, so one does not end the game's read loop
-/// for the frame. Only a packet that fits the caller's buffer is read after a skip; the caller's
-/// own read of a larger one is a single filtered read, whichever size Steam then reports for it.
+/// Skips refused packets. After a skip, reads only a packet that fits `cap`; a first packet larger
+/// than `cap` is read once and never skipped past.
 pub fn read_admitted(q: &mut impl PeerQueue, cap: u32) -> bool {
     for n in 0..MAX_READS_PER_CALL {
         let next = q.next_size();
@@ -113,17 +147,15 @@ const P2P_JOIN_REQUEST: u8 = 2;
 const P2P_CBUF: u8 = 3;
 const P2P_SITE: u8 = 4;
 const P2P_DW_CONNECTED: u8 = 5;
-const P2P_CLASSES: [&str; 6] = [
-    "p2p-short-packet",
-    "p2p-lobby-message-from-non-friend",
-    "p2p-join-request",
-    "p2p-cbuf",
-    "p2p-site-gate",
-    "p2p-dw-connected",
-];
-
-pub fn p2p_class(code: u8) -> Option<&'static str> {
-    activity::named(&P2P_CLASSES, code)
+crate::protections::class_names! {
+    pub fn p2p_class => [
+        "p2p-short-packet",
+        "p2p-lobby-message-from-non-friend",
+        "p2p-join-request",
+        "p2p-cbuf",
+        "p2p-site-gate",
+        "p2p-dw-connected",
+    ];
 }
 
 fn count_p2p(verdict: P2pVerdict, reason: u8, friends_only: bool, t: &impl Telemetry) {
@@ -131,21 +163,21 @@ fn count_p2p(verdict: P2pVerdict, reason: u8, friends_only: bool, t: &impl Telem
         return;
     }
     let v = activity::verdict(verdict == P2pVerdict::Pass, reason);
-    activity::STEAM_002.count(v, t);
-    if reason == P2P_LOBBY_MESSAGE {
-        if friends_only {
-            activity::NET_012.count(v, t);
-        }
-    } else {
-        activity::NET_011.count(v, t);
+    activity::STEAM_002.count_again(v, t);
+    match reason {
+        P2P_LOBBY_MESSAGE if friends_only => activity::NET_012.count(v, t),
+        P2P_LOBBY_MESSAGE => {}
+        P2P_SITE => activity::NET_011.count_again(v, t),
+        _ => activity::NET_011.count(v, t),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::admission::testkit::FakePeers;
-    use crate::net::admission::{LOBBY_MESSAGE, PeerClass, admitted};
+    use crate::attacks::fixtures::SERVER;
+    use crate::net::admission::PeerClass;
+    use crate::net::admission::testkit::{ALL, FakePeers};
     use crate::protections::CountOnly;
     use core::cell::Cell;
 
@@ -208,7 +240,7 @@ mod tests {
         let short = [0u8; 3];
         report(&short, 3, true, || true, &t);
         let s = activity::STEAM_002.take();
-        assert_eq!((s.checked, s.passed, s.acted), (7, 2, 5));
+        assert_eq!((s.checked(), s.passed, s.acted), (7, 2, 5));
         assert_eq!(
             (s.reasons[0], s.reasons[1], s.reasons[2]),
             (1, 1, 1),
@@ -244,7 +276,7 @@ mod tests {
         let v = classify_and_report_p2p(&p, 8, true, || true, |_| Decision::Block, &t);
         assert_eq!(v, P2pVerdict::Drop);
         let s = activity::STEAM_002.take();
-        assert_eq!((s.checked, s.acted), (1, 1));
+        assert_eq!((s.checked(), s.acted), (1, 1));
         assert_eq!(s.reasons[usize::from(P2P_SITE)], 1);
         assert_eq!(counts(&activity::NET_011), (1, 0, 1, 0));
         assert_eq!(counts(&activity::NET_012), (0, 0, 0, 0));
@@ -252,6 +284,40 @@ mod tests {
         assert_eq!(v, P2pVerdict::Drop);
         assert_eq!(counts(&activity::NET_012), (1, 0, 1, 0));
         assert_eq!(counts(&activity::NET_011), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn one_refused_packet_adds_one_to_the_total() {
+        use crate::protections::recording::{Recording, serial};
+        use crate::protections::sites::read_p2p_packet;
+        use game_data::layout::p2p_ticket::KIND_TICKET;
+
+        let _serial = serial();
+        let short = vec![0u8; 3];
+        let ticket = KIND_TICKET.to_le_bytes().to_vec();
+        for (what, data, friends_only) in [
+            ("a short packet", &short, false),
+            ("a short packet, friends only", &short, true),
+            ("a join request", &buf(8, IM_JOIN_REQUEST), false),
+            (
+                "a stranger's lobby message",
+                &buf(8, IM_LOBBY_MESSAGE),
+                true,
+            ),
+            ("a malformed ticket", &ticket, false),
+        ] {
+            let t = Recording::new();
+            let v = classify_and_report_p2p(
+                data,
+                data.len() as u32,
+                friends_only,
+                || false,
+                |i| read_p2p_packet(i, &t),
+                &t,
+            );
+            assert_eq!(v, P2pVerdict::Drop, "{what}");
+            assert_eq!(t.total(), 1, "{what}");
+        }
     }
 
     #[test]
@@ -338,24 +404,59 @@ mod tests {
     }
 
     const PLAYER: u64 = 0x0110_0001_0000_0001;
-    const SERVER: u64 = 0x0130_0001_0000_0001;
+
+    fn classify_from(
+        xuid: u64,
+        ty: u8,
+        mode: AuthMode,
+        friends_only: bool,
+        peers: &mut FakePeers,
+    ) -> P2pVerdict {
+        let data = &buf(64, ty);
+        let p = PeerPacket {
+            data,
+            size: 10,
+            xuid,
+        };
+        let gate = |_: &P2pInput<'_>| Decision::Continue;
+        classify_peer(&p, mode, friends_only, peers, gate, &CountOnly)
+    }
 
     #[test]
-    fn a_bound_server_passes_the_friends_gate() {
-        let p = buf(64, IM_LOBBY_MESSAGE);
-        let from = |sender, bound: bool| {
-            classify(&p, 10, true, || {
-                let held = if bound {
-                    &[PeerClass::BoundServer][..]
+    fn only_the_lobby_message_classes_pass_the_friends_gate() {
+        use PeerClass::*;
+        for class in ALL {
+            let from = |xuid, friends_only| {
+                let peers = &mut FakePeers::holding(&[class]);
+                classify_from(xuid, IM_LOBBY_MESSAGE, AuthMode::Ready, friends_only, peers)
+            };
+            let pass_if = |pass| {
+                if pass {
+                    P2pVerdict::Pass
                 } else {
-                    &[]
-                };
-                admitted(sender, LOBBY_MESSAGE, &mut FakePeers::holding(held)).is_some()
-            })
-        };
-        assert_eq!(from(SERVER, true), P2pVerdict::Pass);
-        assert_eq!(from(SERVER, false), P2pVerdict::Drop);
-        assert_eq!(from(PLAYER, true), P2pVerdict::Drop);
+                    P2pVerdict::Drop
+                }
+            };
+            let player = pass_if(matches!(class, Friend | Asked));
+            assert_eq!(from(PLAYER, true), player, "player held as {class:?}");
+            let server = pass_if(class == BoundServer);
+            assert_eq!(from(SERVER, true), server, "server held as {class:?}");
+            assert_eq!(from(PLAYER, false), P2pVerdict::Pass, "gate off, {class:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_passes_or_is_looked_up_until_auth_is_ready() {
+        for mode in [AuthMode::Starting, AuthMode::Unavailable] {
+            for ty in 0..=u8::MAX {
+                for friends_only in [false, true] {
+                    let mut peers = FakePeers::holding(&[PeerClass::Friend, PeerClass::Asked]);
+                    let v = classify_from(PLAYER, ty, mode, friends_only, &mut peers);
+                    assert_eq!(v, P2pVerdict::Drop, "{mode:?} {ty:#x}");
+                    assert!(peers.asked.is_empty(), "{mode:?} {ty:#x}");
+                }
+            }
+        }
     }
 
     struct Queue {
@@ -486,31 +587,31 @@ mod tests {
     }
 
     proptest::proptest! {
-            #[test]
-            fn never_panics(data in proptest::collection::vec(proptest::num::u8::ANY, 0..16), size: u32, fo: bool, fr: bool) {
-                let _ = classify(&data, size, fo, || fr);
-            }
+        #[test]
+        fn never_panics(data in proptest::collection::vec(proptest::num::u8::ANY, 0..16), size: u32, fo: bool, fr: bool) {
+            let _ = classify(&data, size, fo, || fr);
+        }
 
-            #[test]
-            fn a_read_returns_only_a_passed_packet(
-                packets in proptest::collection::vec((0u32..32, proptest::bool::ANY), 0..200),
-                cap in 0u32..32,
-            ) {
-                let packets: Vec<_> = packets
-                    .into_iter()
-                    .map(|(n, pass)| (n, if pass { P2pVerdict::Pass } else { P2pVerdict::Drop }))
-                    .collect();
-                let mut q = Queue::of(&packets);
-                let got = read_admitted(&mut q, cap);
-                proptest::prop_assert!(q.reads <= MAX_READS_PER_CALL);
-    if got {
-                    let (size, verdict) = q.current.expect("a returned packet was read");
-                    proptest::prop_assert_eq!(verdict, P2pVerdict::Pass);
-                    proptest::prop_assert!(size <= cap || q.reads == 1);
+        #[test]
+        fn a_read_returns_only_a_passed_packet(
+            packets in proptest::collection::vec((0u32..32, proptest::bool::ANY), 0..200),
+            cap in 0u32..32,
+        ) {
+            let packets: Vec<_> = packets
+                .into_iter()
+                .map(|(n, pass)| (n, if pass { P2pVerdict::Pass } else { P2pVerdict::Drop }))
+                .collect();
+            let mut q = Queue::of(&packets);
+            let got = read_admitted(&mut q, cap);
+            proptest::prop_assert!(q.reads <= MAX_READS_PER_CALL);
+            if got {
+                let (size, verdict) = q.current.expect("a returned packet was read");
+                proptest::prop_assert_eq!(verdict, P2pVerdict::Pass);
+                proptest::prop_assert!(size <= cap || q.reads == 1);
             }
             if q.reads > 1 {
                 proptest::prop_assert!(q.current.is_some_and(|p| p.0 <= cap));
-                }
             }
         }
+    }
 }

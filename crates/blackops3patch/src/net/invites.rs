@@ -6,7 +6,6 @@ use core::ffi::c_void;
 use crate::hooks::Hook;
 use crate::protections::{Telemetry, activity};
 
-/// `true` = call the original. The friend check runs only with friends-only on (it may call Steam).
 pub fn invite_allowed(friends_only: bool, is_friend: impl FnOnce() -> bool) -> bool {
     !friends_only || is_friend()
 }
