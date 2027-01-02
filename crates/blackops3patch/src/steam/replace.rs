@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use game_data::layout::{active_client, lobby_session};
+use game_data::layout::{active_client, lobby_session, player_data};
 use game_data::{Memory, MemoryExt};
 
 pub fn is_local_player(xuid: u64, local: Option<u64>) -> bool {
     local == Some(xuid)
 }
 
+/// `None` before sign-in.
 pub fn local_xuid(mem: &impl Memory, player_data_global: usize) -> Option<u64> {
     let pd = mem.ptr(player_data_global).ok()?;
     if pd == 0 {
         return None;
     }
-    mem.u64(pd).ok()
+    let xuid = mem.u64(pd.checked_add(player_data::XUID)?).ok()?;
+    (xuid != 0).then_some(xuid)
 }
 
 pub fn client_xuid(mem: &impl Memory, client: usize) -> Option<u64> {
@@ -26,10 +28,7 @@ pub fn client_xuid(mem: &impl Memory, client: usize) -> Option<u64> {
     if active == 0 {
         return None;
     }
-    let at = active
-        .checked_add(active_client::FIXED_CLIENT_INFO)?
-        .checked_add(active_client::FIXED_CLIENT_INFO_XUID)?;
-    mem.u64(at).ok()
+    mem.u64(active.checked_add(active_client::XUID)?).ok()
 }
 
 pub use game_data::steam::lobby_type::FRIENDS_ONLY as FRIENDS_ONLY_LOBBY_TYPE;
@@ -39,10 +38,8 @@ pub fn create_lobby_type(_requested: i32) -> i32 {
     FRIENDS_ONLY_LOBBY_TYPE
 }
 
-const LOBBY_TYPE_CLASSES: [&str; 1] = ["lobby-type-not-friends-only"];
-
-pub fn lobby_type_class(code: u8) -> Option<&'static str> {
-    crate::protections::activity::named(&LOBBY_TYPE_CLASSES, code)
+crate::protections::class_names! {
+    pub fn lobby_type_class => ["lobby-type-not-friends-only"];
 }
 
 pub fn report_create_lobby(requested: i32, t: &impl crate::protections::Telemetry) {
@@ -93,6 +90,11 @@ mod tests {
         m.map(0x1000, &0x2000usize.to_le_bytes());
         m.map(0x2000, &LOCAL.to_le_bytes());
         assert_eq!(local_xuid(&m, 0x1000), Some(LOCAL));
+
+        let mut m = FakeMemory::new();
+        m.map(0x1000, &0x2000usize.to_le_bytes());
+        m.map(0x2000, &0u64.to_le_bytes());
+        assert_eq!(local_xuid(&m, 0x1000), None, "not signed in");
 
         let mut m = FakeMemory::new();
         m.map(0x1000, &0usize.to_le_bytes());

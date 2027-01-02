@@ -19,15 +19,10 @@ pub fn report_serve(t: &impl crate::protections::Telemetry) {
     );
 }
 
-#[cfg(windows)]
-pub use sys::hk_havok_vdb_serve;
-
-#[cfg(windows)]
-mod sys {
-    // STEAM-024: The game's debug server, reachable from the network.
-    pub unsafe extern "system" fn hk_havok_vdb_serve(_this: *mut core::ffi::c_void, _port: i32) {
-        super::report_serve(&crate::protections::LiveTelemetry);
-    }
+// STEAM-024: The game's debug server, reachable from the network.
+pub unsafe extern "system" fn hk_havok_vdb_serve(_this: *mut core::ffi::c_void, _port: i32) {
+    #[cfg(windows)]
+    report_serve(&crate::protections::LiveTelemetry);
 }
 
 #[cfg(test)]

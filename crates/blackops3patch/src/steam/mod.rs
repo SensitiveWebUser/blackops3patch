@@ -24,10 +24,7 @@ pub use dlc::DlcCaches;
 pub use friends::FriendsCache;
 pub use swap::Originals;
 #[cfg(windows)]
-pub use sys::{
-    classify_peer_packet, friends_known, in_menus, install, install_iat, is_friend,
-    is_listed_friend,
-};
+pub use sys::{friends_known, in_menus, install, install_iat, is_friend, is_listed_friend};
 
 pub struct State {
     pub originals: OnceLock<Originals>,

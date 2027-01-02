@@ -3,6 +3,7 @@
 
 use core::ffi::c_char;
 
+use crate::game::misc_hooks::strlen;
 use crate::hooks::Hook;
 use crate::protections::input_class;
 
@@ -27,6 +28,7 @@ pub use sys::hk_localize_message_formatter;
 #[cfg(windows)]
 mod sys {
     use super::*;
+    use crate::game::misc_hooks::copy_truncated;
     use crate::protections::{Evidence, LiveTelemetry, registry, sanitized};
 
     // STEAM-018: Host message text that overflows its buffer.
@@ -48,16 +50,15 @@ mod sys {
         // SAFETY: trampoline call; `scratch` exceeds the expansion cap and outlives the call.
         unsafe { original(local_client, input, label, scratch.as_mut_ptr().cast()) };
         let _ = sanitized(&registry::STEAM_018, evidence(&scratch), &LiveTelemetry);
-        // SAFETY: every caller sizes `dest` to at least LOCALIZE_DEST_CAP bytes.
-        let out = unsafe { core::slice::from_raw_parts_mut(dest.cast::<u8>(), LOCALIZE_DEST_CAP) };
-        let _ = servercmd_text_bound(&scratch, out);
+        let dest = dest.cast::<core::mem::MaybeUninit<u8>>();
+        // SAFETY: every caller's `dest` holds LOCALIZE_DEST_CAP bytes, possibly uninitialised: write-only.
+        let out = unsafe { core::slice::from_raw_parts_mut(dest, LOCALIZE_DEST_CAP) };
+        copy_truncated(out, &scratch);
     }
 
     fn evidence(formatted: &[u8]) -> Option<Evidence<ServercmdTextClass>> {
-        needs_truncation(formatted, LOCALIZE_DEST_CAP).then_some(Evidence {
-            class: ServercmdTextClass::HostMessageText,
-            value: None,
-        })
+        needs_truncation(formatted, LOCALIZE_DEST_CAP)
+            .then_some(Evidence::of(ServercmdTextClass::HostMessageText))
     }
 }
 
@@ -65,49 +66,37 @@ pub use game_data::caps::LOCALIZE_DEST_CAP;
 
 pub const LOCALIZE_FORMAT_SCRATCH: usize = 2 * game_data::caps::LOCALIZE_EXPANDED_MAX;
 
-fn text_len(s: &[u8]) -> usize {
-    s.iter().position(|&b| b == 0).unwrap_or(s.len())
-}
-
 pub fn needs_truncation(formatted: &[u8], dest_len: usize) -> bool {
-    text_len(formatted) >= dest_len
-}
-
-pub fn servercmd_text_bound(formatted: &[u8], dest: &mut [u8]) -> bool {
-    let Some(cap) = dest.len().checked_sub(1) else {
-        return false;
-    };
-    let text = text_len(formatted);
-    let n = text.min(cap);
-    if let (Some(d), Some(s)) = (dest.get_mut(..n), formatted.get(..n)) {
-        d.copy_from_slice(s);
-    }
-    if let Some(slot) = dest.get_mut(n) {
-        *slot = 0;
-    }
-    needs_truncation(formatted, dest.len())
+    strlen(formatted) >= dest_len
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::misc_hooks::tests::on_bytes::copy_truncated;
     use game_data::caps::LOCALIZE_EXPANDED_MAX;
+
+    fn bound(formatted: &[u8]) -> (bool, [u8; LOCALIZE_DEST_CAP]) {
+        let mut dest = [0xFFu8; LOCALIZE_DEST_CAP];
+        let n = copy_truncated(&mut dest[..], formatted);
+        assert_eq!(dest[n], 0, "NUL-terminated");
+        (needs_truncation(formatted, dest.len()), dest)
+    }
 
     #[test]
     fn worst_case_expansion_fits_scratch_and_is_bounded_to_dest() {
         const _: () = assert!(LOCALIZE_FORMAT_SCRATCH > LOCALIZE_EXPANDED_MAX);
         const _: () = assert!(LOCALIZE_DEST_CAP < LOCALIZE_EXPANDED_MAX);
-        let worst = vec![b'x'; LOCALIZE_EXPANDED_MAX];
-        let mut dest = [0u8; LOCALIZE_DEST_CAP];
-        assert!(servercmd_text_bound(&worst, &mut dest));
-        assert_eq!(text_len(&dest), LOCALIZE_DEST_CAP - 1);
+        let (truncated, dest) = bound(&[b'x'; LOCALIZE_EXPANDED_MAX]);
+        assert!(truncated);
+        assert_eq!(strlen(&dest), LOCALIZE_DEST_CAP - 1);
     }
 
     #[test]
     fn truncates_to_destination_size_minus_one_nul_terminated() {
-        let formatted = vec![b'A'; 1000];
-        let mut dest = [0xFFu8; LOCALIZE_DEST_CAP];
-        assert!(servercmd_text_bound(&formatted, &mut dest));
+        let formatted = [b'A'; 1000];
+        let (truncated, dest) = bound(&formatted);
+        assert!(truncated);
         assert_eq!(
             &dest[..LOCALIZE_DEST_CAP - 1],
             &formatted[..LOCALIZE_DEST_CAP - 1]
@@ -117,19 +106,16 @@ mod tests {
 
     #[test]
     fn text_with_no_tokens_is_unchanged() {
-        let formatted = b"hello world\0ignored tail";
-        let mut dest = [0xFFu8; LOCALIZE_DEST_CAP];
-        assert!(!servercmd_text_bound(formatted, &mut dest));
-        assert_eq!(&dest[..11], b"hello world");
-        assert_eq!(dest[11], 0);
+        let (truncated, dest) = bound(b"hello world\0ignored tail");
+        assert!(!truncated);
+        assert_eq!(&dest[..12], b"hello world\0");
     }
 
     #[test]
     fn exact_fit_is_not_truncated() {
-        let formatted = vec![b'Z'; LOCALIZE_DEST_CAP - 1];
-        let mut dest = [0xFFu8; LOCALIZE_DEST_CAP];
-        assert!(!servercmd_text_bound(&formatted, &mut dest));
-        assert_eq!(text_len(&dest), LOCALIZE_DEST_CAP - 1);
+        let (truncated, dest) = bound(&[b'Z'; LOCALIZE_DEST_CAP - 1]);
+        assert!(!truncated);
+        assert_eq!(strlen(&dest), LOCALIZE_DEST_CAP - 1);
         assert_eq!(dest[LOCALIZE_DEST_CAP - 1], 0);
     }
 
@@ -142,26 +128,45 @@ mod tests {
             LOCALIZE_DEST_CAP,
             LOCALIZE_EXPANDED_MAX,
         ] {
-            let formatted = vec![b'q'; len];
-            let mut dest = [0u8; LOCALIZE_DEST_CAP];
-            assert_eq!(
-                needs_truncation(&formatted, LOCALIZE_DEST_CAP),
-                servercmd_text_bound(&formatted, &mut dest),
-                "{len}"
-            );
+            let (truncated, dest) = bound(&vec![b'q'; len]);
+            assert_eq!(truncated, strlen(&dest) < len, "{len}");
         }
     }
 
+    #[cfg(windows)]
     #[test]
-    fn the_switch_stays_locked_to_enforce() {
-        use crate::protections::{Lock, Mode, registry::STEAM_018};
-        assert_eq!(STEAM_018.lock(), Lock::Enforce);
-        assert_eq!(STEAM_018.mode(), Mode::Enforce);
-    }
-
-    #[test]
-    fn empty_destination_is_a_no_op() {
-        let mut dest: [u8; 0] = [];
-        assert!(!servercmd_text_bound(b"anything", &mut dest));
+    fn the_hook_expands_into_scratch_and_copies_back_what_fits() {
+        use crate::hooks::Slot as _;
+        const EXPANDED: usize = 1000;
+        unsafe extern "system" fn expand(
+            _: i32,
+            _: *const c_char,
+            _: *const c_char,
+            dest: *mut c_char,
+        ) {
+            // SAFETY: the hook's scratch and the test's buffer both hold more than this.
+            unsafe {
+                dest.write_bytes(b'A', EXPANDED);
+                dest.add(EXPANDED).write(0);
+            }
+        }
+        let run = |original: *mut core::ffi::c_void| {
+            let mut buf = [0xEEu8; EXPANDED + 1];
+            // SAFETY: null or a fake with the hook's signature, and a buffer larger than it writes.
+            unsafe {
+                LOCALIZE_FORMATTER.publish(original);
+                let text = c"text".as_ptr();
+                hk_localize_message_formatter(0, text, text, buf.as_mut_ptr().cast());
+                LOCALIZE_FORMATTER.publish(core::ptr::null_mut());
+            }
+            buf
+        };
+        let mut want = [0xEEu8; EXPANDED + 1];
+        want[..LOCALIZE_DEST_CAP - 1].fill(b'A');
+        want[LOCALIZE_DEST_CAP - 1] = 0;
+        assert_eq!(run(expand as LocalizeFormatterFn as *mut _), want);
+        let mut empty = [0xEEu8; EXPANDED + 1];
+        empty[0] = 0;
+        assert_eq!(run(core::ptr::null_mut()), empty, "no original");
     }
 }

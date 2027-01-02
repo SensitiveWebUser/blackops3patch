@@ -16,21 +16,17 @@ pub trait IatMemory {
     fn restore(&self, slot: usize, old: u32);
 }
 
-pub fn detour_iat_ptr(slot: Option<usize>, new_fn: usize, mem: &impl IatMemory) -> usize {
-    let Some(slot) = slot.filter(|&s| s != 0) else {
-        return 0;
-    };
+/// Puts `new_fn` in the slot and returns what it held, or `None` when nothing was written.
+pub fn detour_iat_ptr(slot: usize, new_fn: usize, mem: &impl IatMemory) -> Option<usize> {
     let current = mem.read(slot);
     if current == new_fn || current == 0 {
-        return 0;
+        return None;
     }
-    let Some(old) = mem.protect_rw(slot) else {
-        return 0;
-    };
+    let old = mem.protect_rw(slot)?;
     let prev = mem.read(slot);
     mem.write(slot, new_fn);
     mem.restore(slot, old);
-    prev
+    Some(prev)
 }
 
 #[cfg(test)]
@@ -77,21 +73,20 @@ mod tests {
     #[test]
     fn detour_swaps_and_returns_the_previous_value() {
         let s = Slot::new(0x1111);
-        assert_eq!(detour_iat_ptr(Some(AT), 0x2222, &s), 0x1111);
+        assert_eq!(detour_iat_ptr(AT, 0x2222, &s), Some(0x1111));
         assert_eq!(s.value.get(), 0x2222);
         assert_eq!(*s.log.borrow(), ["rw", "restore"]);
-        assert_eq!(detour_iat_ptr(Some(AT), 0x2222, &s), 0);
+        assert_eq!(detour_iat_ptr(AT, 0x2222, &s), None);
     }
 
     #[test]
     fn detour_refuses_null_missing_and_unprotectable_slots() {
         let s = Slot::new(0);
-        assert_eq!(detour_iat_ptr(Some(AT), 0x2222, &s), 0);
+        assert_eq!(detour_iat_ptr(AT, 0x2222, &s), None);
         assert_eq!(s.value.get(), 0);
-        assert_eq!(detour_iat_ptr(None, 0x2222, &s), 0);
         let mut s = Slot::new(0x1111);
         s.protect_ok = false;
-        assert_eq!(detour_iat_ptr(Some(AT), 0x2222, &s), 0);
+        assert_eq!(detour_iat_ptr(AT, 0x2222, &s), None);
         assert_eq!(s.value.get(), 0x1111);
     }
 

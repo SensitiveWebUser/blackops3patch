@@ -3,9 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+
+use crate::state::locked;
 
 pub const DOWNLOAD_PROGRESS_TTL_MS: u64 = 5 * 60 * 1000;
+pub const NOT_OWNED_TTL_MS: u64 = 10_000;
 
 pub use game_data::steam::mode_content::{
     CAMPAIGN as CP_APPID, MULTIPLAYER as MP_APPID, ZOMBIES as ZM_APPID,
@@ -38,16 +41,18 @@ pub fn mode_content_file_present(appid: i32, fs: &impl ContentFs) -> bool {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Progress {
-    outputs: Option<(u64, u64)>,
+struct Answer<T> {
+    value: T,
     next_ms: u64,
 }
 
+type Answers<T> = BTreeMap<i32, Answer<T>>;
+
 #[derive(Debug, Default)]
 pub struct DlcCaches {
-    installed: BTreeMap<i32, bool>,
-    subscribed: BTreeMap<i32, bool>,
-    progress: BTreeMap<i32, Progress>,
+    installed: Answers<bool>,
+    subscribed: Answers<bool>,
+    progress: Answers<Option<(u64, u64)>>,
 }
 
 impl DlcCaches {
@@ -60,49 +65,53 @@ impl DlcCaches {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Ownership {
-    Installed,
-    Subscribed,
-}
-
-fn map(c: &mut DlcCaches, which: Ownership) -> &mut BTreeMap<i32, bool> {
-    match which {
-        Ownership::Installed => &mut c.installed,
-        Ownership::Subscribed => &mut c.subscribed,
+/// A yes is kept for the session; a no is asked again later.
+fn owned(
+    lock: &Mutex<DlcCaches>,
+    answers: fn(&mut DlcCaches) -> &mut Answers<bool>,
+    appid: i32,
+    tick_ms: impl Fn() -> u64,
+    ask: impl FnOnce() -> bool,
+) -> bool {
+    let now = tick_ms();
+    let hit = {
+        let mut g = locked(lock);
+        answers(&mut g).get(&appid).copied()
+    };
+    if let Some(a) = hit.filter(|a| a.value || now < a.next_ms) {
+        return a.value;
     }
-}
-
-fn cached(lock: &Mutex<DlcCaches>, which: Ownership, appid: i32) -> Option<bool> {
-    let mut g = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    map(&mut g, which).get(&appid).copied()
-}
-
-fn store_first_wins(lock: &Mutex<DlcCaches>, which: Ownership, appid: i32, owns: bool) -> bool {
-    let mut g = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    *map(&mut g, which).entry(appid).or_insert(owns)
+    let new = Answer {
+        value: ask(),
+        next_ms: tick_ms().saturating_add(NOT_OWNED_TTL_MS),
+    };
+    let mut g = locked(lock);
+    let kept = answers(&mut g).entry(appid).or_insert(new);
+    if !kept.value {
+        *kept = new;
+    }
+    kept.value
 }
 
 /// Steam's answer AND the mode file on disk; the file alone never decides.
 pub fn dlc_installed(
     lock: &Mutex<DlcCaches>,
     appid: i32,
+    tick_ms: impl Fn() -> u64,
     steam: impl FnOnce() -> bool,
     fs: &impl ContentFs,
 ) -> bool {
-    if let Some(v) = cached(lock, Ownership::Installed, appid) {
-        return v;
-    }
-    let owns = steam() && mode_content_file_present(appid, fs);
-    store_first_wins(lock, Ownership::Installed, appid, owns)
+    let ask = || steam() && mode_content_file_present(appid, fs);
+    owned(lock, |c| &mut c.installed, appid, tick_ms, ask)
 }
 
-pub fn subscribed_app(lock: &Mutex<DlcCaches>, appid: i32, steam: impl FnOnce() -> bool) -> bool {
-    if let Some(v) = cached(lock, Ownership::Subscribed, appid) {
-        return v;
-    }
-    let owns = steam();
-    store_first_wins(lock, Ownership::Subscribed, appid, owns)
+pub fn subscribed_app(
+    lock: &Mutex<DlcCaches>,
+    appid: i32,
+    tick_ms: impl Fn() -> u64,
+    steam: impl FnOnce() -> bool,
+) -> bool {
+    owned(lock, |c| &mut c.subscribed, appid, tick_ms, steam)
 }
 
 /// A hit always writes the outputs, zeros for a cached false answer.
@@ -115,22 +124,22 @@ pub fn download_progress(
 ) -> bool {
     let now = tick_ms();
     let hit = {
-        let g = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let g = locked(lock);
         g.progress.get(&appid).copied().filter(|p| now < p.next_ms)
     };
     if let Some(p) = hit {
-        let (downloaded, total) = p.outputs.unwrap_or((0, 0));
+        let (downloaded, total) = p.value.unwrap_or((0, 0));
         write_out(downloaded, total);
-        return p.outputs.is_some();
+        return p.value.is_some();
     }
-    let outputs = steam();
-    let entry = Progress {
-        outputs,
+    let value = steam();
+    let entry = Answer {
+        value,
         next_ms: tick_ms().saturating_add(DOWNLOAD_PROGRESS_TTL_MS),
     };
-    let mut g = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut g = locked(lock);
     g.progress.insert(appid, entry);
-    outputs.is_some()
+    value.is_some()
 }
 
 #[cfg(test)]
@@ -171,6 +180,15 @@ mod tests {
         }
     }
 
+    fn installed(
+        lock: &Mutex<DlcCaches>,
+        appid: i32,
+        steam: impl FnOnce() -> bool,
+        fs: &Fs,
+    ) -> bool {
+        dlc_installed(lock, appid, || 0, steam, fs)
+    }
+
     #[test]
     fn content_file_table() {
         assert_eq!(content_file(366_840), Some("cp_common.xpak"));
@@ -198,8 +216,8 @@ mod tests {
         let lock = Mutex::new(DlcCaches::new());
         let calls = Cell::new(0);
         let fs = Fs::new(true);
-        assert!(dlc_installed(&lock, ZM_APPID, steam(true, &calls), &fs));
-        assert!(dlc_installed(&lock, ZM_APPID, steam(false, &calls), &fs));
+        assert!(installed(&lock, ZM_APPID, steam(true, &calls), &fs));
+        assert!(installed(&lock, ZM_APPID, steam(false, &calls), &fs));
         assert_eq!(calls.get(), 1);
     }
 
@@ -208,8 +226,8 @@ mod tests {
         let lock = Mutex::new(DlcCaches::new());
         let calls = Cell::new(0);
         let fs = Fs::new(false);
-        assert!(!dlc_installed(&lock, ZM_APPID, steam(true, &calls), &fs));
-        assert!(!dlc_installed(&lock, ZM_APPID, steam(true, &calls), &fs));
+        assert!(!installed(&lock, ZM_APPID, steam(true, &calls), &fs));
+        assert!(!installed(&lock, ZM_APPID, steam(true, &calls), &fs));
         assert_eq!(calls.get(), 1);
     }
 
@@ -218,7 +236,7 @@ mod tests {
         let lock = Mutex::new(DlcCaches::new());
         let calls = Cell::new(0);
         let fs = Fs::new(true);
-        assert!(!dlc_installed(&lock, ZM_APPID, steam(false, &calls), &fs));
+        assert!(!installed(&lock, ZM_APPID, steam(false, &calls), &fs));
         assert!(fs.asked.borrow().is_empty());
     }
 
@@ -227,7 +245,7 @@ mod tests {
         let lock = Mutex::new(DlcCaches::new());
         let calls = Cell::new(0);
         let fs = Fs::new(false);
-        assert!(dlc_installed(&lock, 311_210, steam(true, &calls), &fs));
+        assert!(installed(&lock, 311_210, steam(true, &calls), &fs));
         assert!(fs.asked.borrow().is_empty());
     }
 
@@ -235,22 +253,48 @@ mod tests {
     fn subscribed_is_the_raw_steam_answer() {
         let lock = Mutex::new(DlcCaches::new());
         let calls = Cell::new(0);
-        assert!(subscribed_app(&lock, ZM_APPID, steam(true, &calls)));
-        assert!(subscribed_app(&lock, ZM_APPID, steam(false, &calls)));
+        assert!(subscribed_app(&lock, ZM_APPID, || 0, steam(true, &calls)));
+        assert!(subscribed_app(&lock, ZM_APPID, || 0, steam(false, &calls)));
         assert_eq!(calls.get(), 1);
         let fs = Fs::new(false);
-        assert!(!dlc_installed(&lock, ZM_APPID, steam(true, &calls), &fs));
+        assert!(!installed(&lock, ZM_APPID, steam(true, &calls), &fs));
     }
 
     #[test]
-    fn first_write_wins() {
+    fn a_no_is_asked_again_later_and_a_yes_is_kept() {
+        let clock = Cell::new(1_000);
+        let tick = || clock.get();
+        let calls = Cell::new(0);
         let lock = Mutex::new(DlcCaches::new());
-        let fs = Fs::new(true);
-        let racing = || {
-            store_first_wins(&lock, Ownership::Installed, ZM_APPID, false);
-            true
-        };
-        assert!(!dlc_installed(&lock, ZM_APPID, racing, &fs));
+        let installed = |fs: &Fs| dlc_installed(&lock, ZM_APPID, tick, steam(true, &calls), fs);
+        let subscribed = |answer| subscribed_app(&lock, ZM_APPID, tick, steam(answer, &calls));
+        assert!(!installed(&Fs::new(false)));
+        assert!(!subscribed(false));
+        clock.set(1_000 + NOT_OWNED_TTL_MS - 1);
+        assert!(!installed(&Fs::new(true)));
+        assert!(!subscribed(true));
+        assert_eq!(calls.get(), 2);
+        clock.set(1_000 + NOT_OWNED_TTL_MS);
+        assert!(installed(&Fs::new(true)));
+        assert!(subscribed(true));
+        assert_eq!(calls.get(), 4);
+        clock.set(u64::MAX);
+        assert!(installed(&Fs::new(false)));
+        assert!(subscribed(false));
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn a_yes_found_meanwhile_beats_a_late_no() {
+        for (meanwhile, late) in [(true, false), (false, true)] {
+            let lock = Mutex::new(DlcCaches::new());
+            let racing = || {
+                subscribed_app(&lock, ZM_APPID, || 0, || meanwhile);
+                late
+            };
+            assert!(subscribed_app(&lock, ZM_APPID, || 0, racing));
+            assert!(subscribed_app(&lock, ZM_APPID, || 0, || unreachable!()));
+        }
     }
 
     struct Outputs {

@@ -20,7 +20,7 @@ unsafe fn c_bytes<'a>(p: *const c_char) -> Option<&'a [u8]> {
     if p.is_null() {
         return None;
     }
-    // SAFETY: forwarded from this function's contract.
+    // SAFETY: `p` is not null here, and NUL-terminated by this function's contract.
     Some(unsafe { CStr::from_ptr(p) }.to_bytes())
 }
 
@@ -42,9 +42,7 @@ pub unsafe extern "system" fn hk_system_info(
             None => 0,
         };
     }
-    let Ok(len) = usize::try_from(out_len) else {
-        return 0;
-    };
+    let len = usize::try_from(out_len).unwrap_or(0);
     if out.is_null() || len == 0 {
         report_system_info(0, &LiveTelemetry);
         return 0;
@@ -71,9 +69,7 @@ pub unsafe extern "system" fn hk_qmemcpy(dest: *mut c_char, src: *mut c_char, si
             qmemcpy_refuse(unsafe { &mut *dest });
             0
         }
-        QmemcpyAction::Fault => {
-            crate::mem::raise_access_violation("qmemcpy: negative size with a null destination")
-        }
+        QmemcpyAction::Fault => crate::mem::raise_access_violation(),
     }
 }
 
@@ -131,7 +127,7 @@ pub unsafe extern "system" fn hk_replace_directive(
     translated: *const c_char,
     final_string: *mut c_char,
 ) -> *const c_char {
-    // SAFETY: the game's string or null.
+    // SAFETY: null or the game's NUL-terminated string.
     let src = unsafe { c_bytes(translated) }.unwrap_or_default();
     let mut result = core::ptr::null();
     let run = |input: *const c_char| {
@@ -161,7 +157,7 @@ pub unsafe extern "system" fn hk_do_model_string(
     if dest.is_null() || dest_size == 0 {
         return 0;
     }
-    // SAFETY: the game's string or null.
+    // SAFETY: null or the game's NUL-terminated string.
     let src = unsafe { c_bytes(source) }.unwrap_or_default();
     let run = |input: *const c_char| match DO_MODEL_STRING.original() {
         // SAFETY: trampoline call; `input` is NUL-terminated and outlives the call.
@@ -183,7 +179,7 @@ unsafe fn with_clean_text<R>(
     class: WrappedTextClass,
     original: impl FnOnce(*const c_char) -> R,
 ) -> R {
-    // SAFETY: forwarded.
+    // SAFETY: `text` is null or NUL-terminated by this function's contract.
     let clean = unsafe { c_bytes(text) }.and_then(|t| clean_wrapped_text(t, class));
     report_wrapped_text(class, clean.is_some(), &LiveTelemetry);
     original(clean.as_ref().map_or(text, |c| c.as_ptr().cast()))
@@ -202,7 +198,7 @@ pub unsafe extern "system" fn hk_con_print_text(
     let Some(original) = CON_PRINT_TEXT.original() else {
         return color;
     };
-    // SAFETY: the game's string; the original copies what it prints before it returns.
+    // SAFETY: null or the game's NUL-terminated string, which the original does not keep.
     unsafe {
         with_clean_text(text, WrappedTextClass::Console, |text| {
             original(lc, channel, text, a4, width, color, flags)
@@ -222,7 +218,7 @@ pub unsafe extern "system" fn hk_count_text_lines(
     let Some(original) = COUNT_TEXT_LINES.original() else {
         return 1;
     };
-    // SAFETY: the game's string or null; the original only counts and keeps no pointer to it.
+    // SAFETY: null or the game's NUL-terminated string, which the original does not keep.
     unsafe {
         with_clean_text(text, WrappedTextClass::CountedLines, |text| {
             original(lc, text, font, width, scale, a6)
@@ -233,7 +229,7 @@ pub unsafe extern "system" fn hk_count_text_lines(
 /// # Safety
 /// `path` is null or the game's NUL-terminated string.
 unsafe fn model_path(hook: &Hook<ModelPathFn>, parent: i64, path: *const c_char) -> i32 {
-    // SAFETY: forwarded.
+    // SAFETY: `path` is null or NUL-terminated by this function's contract.
     let Some(bytes) = (unsafe { c_bytes(path) }) else {
         return 0;
     };
@@ -250,17 +246,17 @@ unsafe fn model_path(hook: &Hook<ModelPathFn>, parent: i64, path: *const c_char)
 }
 
 pub unsafe extern "system" fn hk_get_model_from_path_0(parent: i64, path: *const c_char) -> i32 {
-    // SAFETY: the game's arguments.
+    // SAFETY: the game passes null or a NUL-terminated path.
     unsafe { model_path(&GET_MODEL_FROM_PATH_0, parent, path) }
 }
 
 pub unsafe extern "system" fn hk_get_model_from_path(parent: i64, path: *const c_char) -> i32 {
-    // SAFETY: the game's arguments.
+    // SAFETY: the game passes null or a NUL-terminated path.
     unsafe { model_path(&GET_MODEL_FROM_PATH, parent, path) }
 }
 
 pub unsafe extern "system" fn hk_create_model_from_path(parent: i64, path: *const c_char) -> i32 {
-    // SAFETY: the game's arguments.
+    // SAFETY: the game passes null or a NUL-terminated path.
     unsafe { model_path(&CREATE_MODEL_FROM_PATH, parent, path) }
 }
 
@@ -270,8 +266,6 @@ pub unsafe extern "system" fn hk_allocate_node(
     path: *const c_char,
     persistent: u8,
 ) -> i32 {
-    // SAFETY: the game's string or null.
-    let bytes = unsafe { c_bytes(path) };
     let free_head = || {
         let Some(game) = crate::state::GAME.get() else {
             return 0;
@@ -280,6 +274,20 @@ pub unsafe extern "system" fn hk_allocate_node(
         let mem = unsafe { crate::mem::DirectMemory::trusting() };
         mem.u16(game.addr(addr::UI_MODEL_FREE_HEAD)).unwrap_or(0)
     };
+    // SAFETY: the game passes null or a NUL-terminated path.
+    unsafe { allocate_node(ancestor, path, persistent, free_head) }
+}
+
+/// # Safety
+/// `path` is null or the game's NUL-terminated string.
+pub(super) unsafe fn allocate_node(
+    ancestor: i32,
+    path: *const c_char,
+    persistent: u8,
+    free_head: impl FnOnce() -> u16,
+) -> i32 {
+    // SAFETY: `path` is null or NUL-terminated by this function's contract.
+    let bytes = unsafe { c_bytes(path) };
     let v = allocate_node_verdict(bytes, free_head);
     report_allocate_node(v, &LiveTelemetry);
     if v != Verdict::Passed {
@@ -292,22 +300,18 @@ pub unsafe extern "system" fn hk_allocate_node(
     }
 }
 
-/// Bypasses the original: `Memset` then `Live_Base_UserGetName`, capped as the original caps it.
-/// No null check on `buf` (the game's functions handle it). The split-screen suffix is not added.
+/// Fills the name without calling the original; the split-screen suffix is not added.
 pub unsafe extern "system" fn hk_user_get_name(_ctrl: i32, buf: *mut c_char, size: i32) -> u8 {
-    type MemsetFn = unsafe extern "system" fn(*mut c_char, i64, u64) -> i32;
     type BaseUserGetNameFn = unsafe extern "system" fn(*mut u8, i32, c_char) -> u8;
-    // SAFETY: these signatures match, and neither function is hooked.
-    let (memset, base) = unsafe {
-        (
-            game_fn::<MemsetFn>(addr::MEMSET),
-            game_fn::<BaseUserGetNameFn>(addr::LIVE_BASE_USER_GET_NAME),
-        )
-    };
-    if let (Some(memset), Some(base)) = (memset, base) {
-        // SAFETY: the game's buffer and size, passed on (size sign-extended).
+    // SAFETY: the signature matches, and the function is not hooked.
+    let base = unsafe { game_fn::<BaseUserGetNameFn>(addr::LIVE_BASE_USER_GET_NAME) };
+    if let Some(base) = base {
+        if let (false, Ok(n)) = (buf.is_null(), usize::try_from(size)) {
+            // SAFETY: `buf` is not null, and the game's buffer is writable for `size` bytes.
+            unsafe { buf.write_bytes(0, n) };
+        }
+        // SAFETY: the signature matches, and the game's `buf` is writable for `size` bytes.
         unsafe {
-            memset(buf, 0, i64::from(size).cast_unsigned());
             base(
                 buf.cast(),
                 user_name_len(size),
@@ -336,21 +340,13 @@ pub unsafe extern "system" fn hk_subscribe_ugc(a1: i64) -> u8 {
 }
 
 pub unsafe extern "system" fn cl_switch_state_idle_update(sw: i64) -> i32 {
-    type ModeNameFn = unsafe extern "system" fn() -> *const c_char;
     type IdleUpdateFn = unsafe extern "system" fn(i64) -> i32;
-    // SAFETY: Com_SessionMode_GetModeName takes nothing and returns a C string or null.
-    let Some(mode_name) = (unsafe { game_fn::<ModeNameFn>(addr::COM_SESSION_MODE_GET_MODE_NAME) })
-    else {
-        return 0;
-    };
-    // SAFETY: the game's mode name, NUL-terminated or null.
-    let mode = unsafe { c_bytes(mode_name()) };
-    if !idle_update_runs(mode) {
+    if !idle_update_runs(crate::net::live::session_mode().map(CStr::to_bytes)) {
         return 0;
     }
-    // SAFETY: only a data pointer to it was replaced, so the raw address is unhooked.
+    // SAFETY: the address is an unhooked game function with this signature.
     match unsafe { game_fn::<IdleUpdateFn>(addr::CL_SWITCH_STATE_IDLE_UPDATE) } {
-        // SAFETY: the game's own argument.
+        // SAFETY: `f` has this signature and gets the game's own argument.
         Some(f) => unsafe { f(sw) },
         None => 0,
     }
@@ -371,7 +367,7 @@ pub fn apply_memory_patches(mut done: impl FnMut(&'static str, bool)) {
     };
     for w in memory_patch_writes(game, game_data::patches::MEMORY_PATCHES) {
         let ok = apply_patch(&w, &crate::mem::ProbedMemory, |w| {
-            // SAFETY: a code site inside the game image; the code around it was just checked.
+            // SAFETY: a code site inside the game image and its protected range, whose code was just checked.
             unsafe {
                 crate::mem::patch_bytes_ignoring_protect(w.at, w.protect_at, w.protect_len, w.bytes)
             };

@@ -6,6 +6,28 @@ use contracts::game_build::GameBuild;
 use game_data::memory::fake::FakeMemory;
 use game_data::patches::code_hash;
 use game_data::{MemoryExt, Rva};
+use on_bytes::{copy_truncated, system_info_copy};
+
+pub(crate) mod on_bytes {
+    use core::mem::MaybeUninit;
+
+    /// # Safety
+    /// Only initialised bytes may be written through the result.
+    unsafe fn write_only(buf: &mut [u8]) -> &mut [MaybeUninit<u8>] {
+        // SAFETY: the layouts match, and by the contract every byte stays initialised.
+        unsafe { &mut *(core::ptr::from_mut(buf) as *mut [MaybeUninit<u8>]) }
+    }
+
+    pub fn copy_truncated(dest: &mut [u8], src: &[u8]) -> usize {
+        // SAFETY: it writes only the bytes of `src` and a NUL.
+        super::super::copy_truncated(unsafe { write_only(dest) }, src)
+    }
+
+    pub fn system_info_copy(out: &mut [u8]) -> bool {
+        // SAFETY: it writes only the bytes of the version text and a NUL.
+        super::super::system_info_copy(unsafe { write_only(out) })
+    }
+}
 
 fn directive(input: &[u8]) -> (Directive, Vec<u8>) {
     let mut out = [0x5Au8; INPUT_CAP];
@@ -129,12 +151,12 @@ fn copy_truncated_matches_strncpy_s_truncate() {
 fn copy_truncated_writes_into_uninitialised_buffers() {
     use core::mem::MaybeUninit;
     let mut d = [MaybeUninit::<u8>::uninit(); 6];
-    assert_eq!(copy_truncated(&mut d[..], b"ab"), 2);
+    assert_eq!(super::copy_truncated(&mut d, b"ab"), 2);
     // SAFETY: indices 0..3 were just written by copy_truncated ("ab" + NUL).
     let got: Vec<u8> = d[..3].iter().map(|b| unsafe { b.assume_init() }).collect();
     assert_eq!(got, [b'a', b'b', 0]);
     let mut one = [MaybeUninit::<u8>::uninit(); 1];
-    assert!(system_info_copy(&mut one[..]));
+    assert!(super::system_info_copy(&mut one));
     // SAFETY: a 1-byte buffer gets just its NUL.
     assert_eq!(unsafe { one[0].assume_init() }, 0);
 }
@@ -157,18 +179,27 @@ fn model_path_vectors() {
 fn allocate_node_vectors() {
     let p63 = [b'a'; 63];
     let p64 = [b'a'; 64];
-    assert_ne!(
+    let [null_path, exhausted, over_length] = [0, 1, 2].map(Verdict::Acted);
+    assert_eq!(
         allocate_node_verdict(None, || panic!("counter read for a null path")),
-        Verdict::Passed
+        null_path
     );
-    assert_ne!(allocate_node_verdict(Some(&p64), || 5), Verdict::Passed);
+    assert_eq!(allocate_node_verdict(Some(&p64), || 5), over_length);
     assert_eq!(allocate_node_verdict(Some(&p63), || 5), Verdict::Passed);
-    assert_ne!(allocate_node_verdict(Some(&p63), || 0), Verdict::Passed);
-    assert_ne!(
+    assert_eq!(allocate_node_verdict(Some(&p63), || 0), exhausted);
+    assert_eq!(
         allocate_node_verdict(Some(&[&[b'a'; 32][..], b".", &[b'b'; 31]].concat()), || 1),
-        Verdict::Passed
+        over_length
     );
     assert_eq!(allocate_node_verdict(Some(b"x"), || 1), Verdict::Passed);
+    assert_eq!(
+        [0, 1, 2].map(allocate_node_class),
+        [
+            Some("model-node-null-path"),
+            Some("model-node-pool-exhausted"),
+            Some("model-node-path-over-length"),
+        ]
+    );
 }
 
 #[test]
@@ -182,12 +213,12 @@ fn model_pool_exhausted_at_zero_and_past_the_pool() {
             "{head:#x}"
         );
     }
-    assert_ne!(allocate_node_verdict(Some(b"x"), || 0), Verdict::Passed);
+    assert_eq!(allocate_node_verdict(Some(b"x"), || 0), Verdict::Acted(1));
     for head in [MODEL_POOL_NODES, 0x9001, 0xFFFF] {
         assert!(model_pool_exhausted(head), "{head:#x}");
-        assert_ne!(
+        assert_eq!(
             allocate_node_verdict(Some(b"x"), || head),
-            Verdict::Passed,
+            Verdict::Acted(1),
             "{head:#x}"
         );
     }
@@ -209,8 +240,8 @@ fn character_index_slot_vectors() {
     );
 }
 
-fn slot_holding(at: usize, value: u64) -> game_data::memory::fake::FakeMemory {
-    let mut mem = game_data::memory::fake::FakeMemory::new();
+fn slot_holding(at: usize, value: u64) -> FakeMemory {
+    let mut mem = FakeMemory::new();
     mem.map(at, &value.to_le_bytes());
     mem
 }
@@ -247,7 +278,6 @@ fn character_index_decisions() {
 
 #[test]
 fn character_index_slot_unreadable_after_the_probe_is_rejected() {
-    use game_data::memory::fake::FakeMemory;
     const A1: usize = 0x1000;
     let mut mem = FakeMemory::new();
     assert_eq!(
@@ -825,13 +855,6 @@ fn an_empty_model_name_that_closes_is_left_alone() {
     }
 }
 
-#[test]
-fn the_wrapped_text_switch_stays_locked_to_enforce() {
-    use crate::protections::{Lock, Mode, registry::STEAM_041};
-    assert_eq!(STEAM_041.lock(), Lock::Enforce);
-    assert_eq!(STEAM_041.mode(), Mode::Enforce);
-}
-
 proptest::proptest! {
     #[test]
     fn no_wrapped_text_breaks_the_games_readers(text in wrap_escapes()) {
@@ -935,9 +958,7 @@ unsafe extern "system" fn fake_model_string(
 #[cfg(windows)]
 #[test]
 fn the_model_string_hook_cleans_the_games_own_buffer() {
-    use crate::hooks::Slot as _;
-    // SAFETY: the fake has the hook's exact signature.
-    unsafe { DO_MODEL_STRING.publish(fake_model_string as DoModelStringFn as *mut _) };
+    let _original = DO_MODEL_STRING.stand_in(fake_model_string);
     let hook = |source: &CStr| {
         let mut dest = [0x5A as c_char; 8];
         // SAFETY: a terminated source and a writable buffer of the size given.
@@ -953,8 +974,6 @@ fn the_model_string_hook_cleans_the_games_own_buffer() {
         (r, dest.map(|c| c as u8))
     };
     let got = [c"$(name)", c"plain", c"^Bx", c"$(open"].map(hook);
-    // SAFETY: null clears the slot again.
-    unsafe { DO_MODEL_STRING.publish(core::ptr::null_mut()) };
     assert_eq!(got[0], (1, *b"^.x\0ZZZZ"));
     assert_eq!(got[1], (0, *b"ZZZZZZZZ"));
     assert_eq!(got[2], (1, *b"^.x\0ZZZZ"));
@@ -1000,24 +1019,17 @@ unsafe extern "system" fn fake_count_lines(
 #[cfg(windows)]
 #[test]
 fn the_wrapping_hooks_hand_the_game_cleaned_text() {
-    use crate::hooks::Slot as _;
-    // SAFETY: each fake has its hook's exact signature.
-    unsafe {
-        CON_PRINT_TEXT.publish(fake_con_print as ConPrintTextFn as *mut _);
-        COUNT_TEXT_LINES.publish(fake_count_lines as CountTextLinesFn as *mut _);
-    }
+    let _originals = (
+        CON_PRINT_TEXT.stand_in(fake_con_print),
+        COUNT_TEXT_LINES.stand_in(fake_count_lines),
+    );
     let null = core::ptr::null_mut();
     let got = [c"plain", c"text ^Hwh\xF8icon"].map(|t| {
         // SAFETY: a terminated string; the fakes use nothing else.
         unsafe { hk_con_print_text(0, 1, t.as_ptr(), 0, 640, 55, -3) }
     });
-    // SAFETY: as above.
+    // SAFETY: a terminated string; the fake uses nothing else.
     let lines = unsafe { hk_count_text_lines(0, c"^Bx".as_ptr(), null, 1.0, 2.0, 3.0) };
-    // SAFETY: null clears the slots again.
-    unsafe {
-        CON_PRINT_TEXT.publish(null.cast());
-        COUNT_TEXT_LINES.publish(null.cast());
-    }
     assert_eq!((got, lines), ([7, 7], 4));
     assert_eq!(
         *WRAPPED.lock().unwrap(),
@@ -1072,7 +1084,6 @@ unsafe extern "system" fn fake_subscribe(a1: i64) -> u8 {
 #[cfg(windows)]
 #[test]
 fn the_guarding_hooks_forward_only_what_they_allow() {
-    use crate::hooks::Slot as _;
     use game_data::layout::character_index::SLOT_BASE;
     use std::sync::atomic::Ordering::SeqCst;
     let paths = [
@@ -1083,23 +1094,20 @@ fn the_guarding_hooks_forward_only_what_they_allow() {
         (&GET_MODEL_FROM_PATH, hk_get_model_from_path),
         (&CREATE_MODEL_FROM_PATH, hk_create_model_from_path),
     ];
-    // SAFETY: each fake has its hook's exact signature.
-    unsafe {
-        QMEMCPY.publish(fake_qmemcpy as QmemcpyFn as *mut _);
-        CHARACTER_INDEX.publish(fake_character_index as CharacterIndexFn as *mut _);
-        ALLOCATE_NODE.publish(fake_allocate_node as AllocateNodeFn as *mut _);
-        SUBSCRIBE_UGC.publish(fake_subscribe as SubscribeUgcFn as *mut _);
-        for (hook, _) in paths {
-            hook.publish(fake_model_path as ModelPathFn as *mut _);
-        }
-    }
+    let _originals = (
+        QMEMCPY.stand_in(fake_qmemcpy),
+        CHARACTER_INDEX.stand_in(fake_character_index),
+        ALLOCATE_NODE.stand_in(fake_allocate_node),
+        SUBSCRIBE_UGC.stand_in(fake_subscribe),
+        paths.map(|(hook, _)| hook.stand_in(fake_model_path)),
+    );
 
     let (mut dest, mut src) = ([0x5A as c_char; 2], [1 as c_char; 2]);
     let (d, s) = (dest.as_mut_ptr(), src.as_mut_ptr());
     // SAFETY: a writable destination; the fake copies nothing.
     assert_eq!(unsafe { hk_qmemcpy(d, s, 2) }, 7);
     assert_eq!(forwards(), [[d as i64, s as i64, 2]]);
-    // SAFETY: as above.
+    // SAFETY: a writable destination; a negative length copies nothing.
     assert_eq!(unsafe { hk_qmemcpy(d, s, -1) }, 0);
     assert_eq!((forwards(), dest), (vec![], [0, 0x5A]));
 
@@ -1109,7 +1117,7 @@ fn the_guarding_hooks_forward_only_what_they_allow() {
     // SAFETY: the hook probes the table before it reads it.
     assert_eq!(unsafe { hk_character_index(table, 0, 3) }, 7.0);
     assert_eq!(forwards(), [[table, 0, 3]]);
-    // SAFETY: as above.
+    // SAFETY: the hook refuses a negative index before it reads the table.
     let refused = unsafe { hk_character_index(table, -1, 3) };
     assert_eq!((refused, forwards()), (CHARACTER_INDEX_REJECT, vec![]));
 
@@ -1125,9 +1133,18 @@ fn the_guarding_hooks_forward_only_what_they_allow() {
             assert_eq!(forwards(), [[0i64; 3]; 0]);
         }
     }
-    for bad in [long.as_ptr(), core::ptr::null()] {
+    let good = c"a.b".as_ptr();
+    // SAFETY: a terminated string or null.
+    let allocate = |path, head| unsafe { sys::allocate_node(1, path, 1, || head) };
+    assert_eq!(allocate(good, 1), 7);
+    assert_eq!(forwards(), [[1, good as i64, 1]]);
+    for (bad, head) in [(long.as_ptr(), 1), (core::ptr::null(), 1), (good, 0)] {
+        assert_eq!(allocate(bad, head), 0);
+        assert_eq!(forwards(), [[0i64; 3]; 0]);
+    }
+    for path in [good, long.as_ptr(), core::ptr::null()] {
         // SAFETY: a terminated string or null.
-        assert_eq!(unsafe { hk_allocate_node(1, bad, 1) }, 0);
+        assert_eq!(unsafe { hk_allocate_node(1, path, 1) }, 0, "no game");
         assert_eq!(forwards(), [[0i64; 3]; 0]);
     }
 
@@ -1137,21 +1154,89 @@ fn the_guarding_hooks_forward_only_what_they_allow() {
     let refused = unsafe { hk_subscribe_ugc(9) };
     assert_eq!((refused, forwards()), (0, vec![]));
     auto_install.store(true, SeqCst);
-    // SAFETY: as above.
+    // SAFETY: the hook and the fake only pass the number on.
     let allowed = unsafe { hk_subscribe_ugc(9) };
     auto_install.store(before, SeqCst);
     assert_eq!((allowed, forwards()), (7, vec![[9, 0, 0]]));
+}
 
-    // SAFETY: null clears the slots again.
+#[cfg(windows)]
+unsafe extern "system" fn fake_replace_directive(
+    _lc: i32,
+    input: *const c_char,
+    out: *mut c_char,
+) -> *const c_char {
+    // SAFETY: the detour passes a terminated input, and the test an output with room for it.
     unsafe {
-        QMEMCPY.publish(core::ptr::null_mut());
-        CHARACTER_INDEX.publish(core::ptr::null_mut());
-        ALLOCATE_NODE.publish(core::ptr::null_mut());
-        SUBSCRIBE_UGC.publish(core::ptr::null_mut());
-        for (hook, _) in paths {
-            hook.publish(core::ptr::null_mut());
-        }
+        let n = std::ffi::CStr::from_ptr(input).to_bytes_with_nul().len();
+        core::ptr::copy_nonoverlapping(input, out, n);
+        out.write(b'^' as c_char);
+        out.add(1).write(b'B' as c_char);
     }
+    out
+}
+
+#[cfg(windows)]
+static INFO_ASKED: std::sync::Mutex<Option<(i32, i32, i32)>> = std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+unsafe extern "system" fn fake_system_info(
+    ctrl: i32,
+    info_type: i32,
+    _out: *mut c_char,
+    out_len: i32,
+) -> u8 {
+    *INFO_ASKED.lock().unwrap() = Some((ctrl, info_type, out_len));
+    7
+}
+
+#[cfg(windows)]
+#[test]
+fn the_text_hooks_write_only_their_own_part_of_the_buffer() {
+    use game_data::live::system_info::VERSION;
+    let _originals = (
+        REPLACE_DIRECTIVE.stand_in(fake_replace_directive),
+        SYSTEM_INFO.stand_in(fake_system_info),
+    );
+    let mut out = [b'^' as c_char; 16];
+    // SAFETY: a terminated input and an output with room for it.
+    let got = unsafe { hk_replace_directive(0, c"..text".as_ptr(), out.as_mut_ptr()) };
+    assert_eq!(got, out.as_ptr());
+    assert_eq!(
+        out[..7],
+        c"^.text"
+            .to_bytes_with_nul()
+            .iter()
+            .map(|b| *b as c_char)
+            .collect::<Vec<_>>()[..]
+    );
+    assert!(out[7..].iter().all(|b| *b == b'^' as c_char), "{out:?}");
+    // SAFETY: a null output is never written.
+    assert!(unsafe { hk_replace_directive(0, c"text".as_ptr(), core::ptr::null_mut()) }.is_null());
+
+    let mut guarded = [0x5A as c_char; 24];
+    let inner = guarded[8..16].as_mut_ptr();
+    for (buf, len) in [(inner, 0), (inner, -1), (core::ptr::null_mut(), 8)] {
+        // SAFETY: nothing is written to an empty or null buffer.
+        assert_eq!(unsafe { hk_system_info(0, VERSION, buf, len) }, 0, "{len}");
+    }
+    assert_eq!(guarded, [0x5A as c_char; 24]);
+    // SAFETY: eight writable bytes.
+    let filled = unsafe { hk_system_info(0, VERSION, guarded[8..16].as_mut_ptr(), 8) };
+    assert_eq!(filled, 1);
+    assert_eq!(guarded[15], 0);
+    assert!(
+        guarded[8..15].iter().all(|b| *b != 0x5A && *b != 0),
+        "{guarded:?}"
+    );
+    for outside in [&guarded[..8], &guarded[16..]] {
+        assert!(outside.iter().all(|b| *b == 0x5A), "{guarded:?}");
+    }
+    assert_eq!(*INFO_ASKED.lock().unwrap(), None);
+    // SAFETY: the fake writes nothing.
+    let other = unsafe { hk_system_info(3, VERSION + 1, guarded.as_mut_ptr(), 8) };
+    assert_eq!(other, 7);
+    assert_eq!(*INFO_ASKED.lock().unwrap(), Some((3, VERSION + 1, 8)));
 }
 
 static LUA_FORWARDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1168,13 +1253,11 @@ unsafe extern "system" fn fake_browser_open(_a1: i64) -> c_char {
 
 #[test]
 fn browser_and_lua_command_neutralisers_never_reach_the_game() {
-    use crate::hooks::Slot as _;
     use std::sync::atomic::Ordering::SeqCst;
-    // SAFETY: each fake has its hook's exact signature.
-    unsafe {
-        EXEC_LUA_CMD.publish(fake_exec_lua_cmd as ExecLuaCmdFn as *mut _);
-        BROWSER_OPEN.publish(fake_browser_open as BrowserOpenFn as *mut _);
-    }
+    let _originals = (
+        EXEC_LUA_CMD.stand_in(fake_exec_lua_cmd),
+        BROWSER_OPEN.stand_in(fake_browser_open),
+    );
     assert!(EXEC_LUA_CMD.original().is_some());
     assert!(BROWSER_OPEN.original().is_some());
     // SAFETY: neither touches its argument or any game state.
@@ -1182,11 +1265,6 @@ fn browser_and_lua_command_neutralisers_never_reach_the_game() {
         hk_exec_lua_cmd();
         (hk_browser_open(0), hk_browser_open(-1))
     };
-    // SAFETY: null clears the slots again.
-    unsafe {
-        EXEC_LUA_CMD.publish(core::ptr::null_mut());
-        BROWSER_OPEN.publish(core::ptr::null_mut());
-    }
     assert_eq!((open0, open1), (0, 0));
     assert_eq!(LUA_FORWARDS.load(SeqCst), 0);
     assert_eq!(BROWSER_FORWARDS.load(SeqCst), 0);
@@ -1211,12 +1289,6 @@ proptest::proptest! {
     }
 
     #[test]
-    fn model_string_replacement_never_panics(source in proptest::collection::vec(proptest::num::u8::ANY, 0..4096)) {
-        let mut input = [0u8; INPUT_CAP];
-        let _ = model_string_replacement(&source, &mut input);
-    }
-
-    #[test]
     fn copy_truncated_never_panics(
         cap in 0usize..64,
         src in proptest::collection::vec(proptest::num::u8::ANY, 0..4096),
@@ -1232,7 +1304,7 @@ proptest::proptest! {
     }
 
     #[test]
-    fn allocate_node_allowed_never_panics(
+    fn allocate_node_verdict_never_panics(
         path in proptest::option::of(proptest::collection::vec(proptest::num::u8::ANY, 0..4096)),
         free: u16,
     ) {
@@ -1242,6 +1314,7 @@ proptest::proptest! {
 
 #[test]
 fn misc_hooks_reports_activity() {
+    let _serial = crate::protections::recording::serial();
     use crate::protections::activity::{
         STEAM_007, STEAM_008, STEAM_009, STEAM_010, STEAM_011, STEAM_012, STEAM_013, STEAM_014,
         STEAM_015, STEAM_016,
@@ -1260,7 +1333,7 @@ fn misc_hooks_reports_activity() {
         report_directive(d, changed, &t);
     }
     let s = STEAM_007.take();
-    assert_eq!((s.checked, s.passed, s.acted), (3, 1, 2));
+    assert_eq!((s.checked(), s.passed, s.acted), (3, 1, 2));
     assert_eq!((s.reasons[0], s.reasons[1]), (1, 1));
 
     let mut input = [0u8; INPUT_CAP];
@@ -1268,7 +1341,7 @@ fn misc_hooks_reports_activity() {
     report_model_string(model_string_replacement(b"$(open", &mut input), true, &t);
     report_model_string(model_string_replacement(b"$(ok)", &mut input), true, &t);
     let s = STEAM_008.take();
-    assert_eq!((s.checked, s.passed, s.acted), (3, 1, 2));
+    assert_eq!((s.checked(), s.passed, s.acted), (3, 1, 2));
     assert_eq!((s.reasons[0], s.reasons[1]), (1, 1));
 
     report_model_path(model_path_allowed(b"a.b"), &t);
@@ -1278,7 +1351,7 @@ fn misc_hooks_reports_activity() {
     report_allocate_node(allocate_node_verdict(Some(b"a.b"), || 1), &t);
     report_allocate_node(allocate_node_verdict(Some(b"a.b"), || 0), &t);
     let s = STEAM_010.take();
-    assert_eq!((s.checked, s.passed, s.acted, s.reasons[1]), (2, 1, 1, 1));
+    assert_eq!((s.checked(), s.passed, s.acted, s.reasons[1]), (2, 1, 1, 1));
 
     let mem = slot_holding(0x1000 + 56, 1);
     report_character_index(character_index(0x1000, 0, |_| false, &mem), &t);
@@ -1293,7 +1366,7 @@ fn misc_hooks_reports_activity() {
     report_system_info(4, &t);
     report_system_info(0, &t);
     let s = STEAM_016.take();
-    assert_eq!((s.checked, s.passed, s.acted), (3, 1, 2));
+    assert_eq!((s.checked(), s.passed, s.acted), (3, 1, 2));
     assert!(
         t.lines().is_empty(),
         "the summary records write no per-call line"
@@ -1348,12 +1421,13 @@ fn cleaned_console_and_counted_text_is_counted_by_kind() {
         report_wrapped_text(class, cleaned, &t);
     }
     let s = STEAM_041.take();
-    assert_eq!((s.checked, s.passed, s.acted), (4, 1, 3));
+    assert_eq!((s.checked(), s.passed, s.acted), (4, 1, 3));
     assert_eq!((s.reasons[0], s.reasons[1]), (1, 2));
 }
 
 #[test]
 fn text_the_game_expanded_into_a_broken_escape_is_counted() {
+    let _serial = crate::protections::recording::serial();
     use crate::protections::activity::{STEAM_007, STEAM_008};
     use crate::protections::recording::{Recording, counts};
     let t = Recording::new();

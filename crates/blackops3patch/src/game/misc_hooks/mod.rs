@@ -8,6 +8,7 @@
 )]
 
 use core::ffi::{CStr, c_char};
+use core::mem::MaybeUninit;
 
 use game_data::patches::{Around, BytePatch};
 use game_data::{Game, Memory};
@@ -19,13 +20,15 @@ mod report;
 mod strings;
 
 pub use report::*;
-use strings::strlen;
+pub(crate) use strings::strlen;
 pub use strings::{
-    Directive, ModelString, OutBytes, TextCall, clean_wrapped_text, copy_truncated,
-    model_string_replacement, model_string_text, replace_directive_changed, replace_directive_text,
+    Directive, ModelString, TextCall, clean_wrapped_text, copy_truncated, model_string_text,
+    replace_directive_text,
 };
 #[cfg(test)]
 use strings::{at, brace_pass, find, find_byte, set};
+#[cfg(test)]
+pub(crate) use strings::{model_string_replacement, replace_directive_changed};
 
 pub const WINDOW_TEXT: &CStr = c"Call of Duty: Black Ops III (BlackOps3Patch)";
 
@@ -37,8 +40,7 @@ pub const MODEL_KEY_LIMIT: usize = game_data::caps::UI_MODEL_KEY_BUF;
 
 // STEAM-009: Over-long menu model paths.
 pub fn model_path_allowed(path: &[u8]) -> bool {
-    path.get(..strlen(path))
-        .unwrap_or_default()
+    contracts::conf::until_nul(path)
         .split(|&b| b == b'.')
         .all(|key| key.len() < MODEL_KEY_LIMIT)
 }
@@ -96,7 +98,6 @@ pub fn character_index(
     CharacterIndex::CallOriginal
 }
 
-/// The copy takes a 64-bit size, but every caller passes an `int`: anything outside it is refused.
 pub fn qmemcpy_rejects(size: i64) -> bool {
     !(0..=i64::from(i32::MAX)).contains(&size)
 }
@@ -120,8 +121,8 @@ pub fn qmemcpy_refuse(dest: &mut c_char) {
     *dest = 0;
 }
 
-pub fn system_info_copy<D: OutBytes + ?Sized>(out: &mut D) -> bool {
-    if out.out_len() == 0 {
+pub fn system_info_copy(out: &mut [MaybeUninit<u8>]) -> bool {
+    if out.is_empty() {
         return false;
     }
     copy_truncated(out, contracts::version::VERSION_FULL.as_bytes());
@@ -257,8 +258,7 @@ pub use sys::{
 };
 
 #[cfg(windows)]
-#[allow(clippy::missing_safety_doc)]
 mod sys;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

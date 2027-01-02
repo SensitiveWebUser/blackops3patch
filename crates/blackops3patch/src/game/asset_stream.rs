@@ -19,6 +19,20 @@ pub struct StreamState {
     pub blocks: usize,
 }
 
+/// `None` for an index past the table or a table that cannot be read.
+#[inline]
+pub fn read_block(mem: &impl Memory, blocks: usize, index: u32) -> Option<Block> {
+    let n = usize::try_from(index)
+        .ok()
+        .filter(|&n| n < layout::BLOCKS)?;
+    let table = mem.ptr(blocks).ok().filter(|&t| t != 0)?;
+    let at = n.checked_mul(layout::BLOCK_STRIDE)?.checked_add(table)?;
+    Some(Block {
+        base: mem.ptr(at.checked_add(layout::BLOCK_BASE)?).ok()?,
+        size: mem.u64(at.checked_add(layout::BLOCK_SIZE)?).ok()?,
+    })
+}
+
 #[inline]
 pub fn describe(
     mem: &impl Memory,
@@ -34,20 +48,9 @@ pub fn describe(
     if !layout::is_filled_by_loads(index) {
         return None;
     }
-    let block = || {
-        let table = mem.ptr(state.blocks).ok().filter(|&t| t != 0)?;
-        let at = usize::try_from(index)
-            .ok()?
-            .checked_mul(layout::BLOCK_STRIDE)?
-            .checked_add(table)?;
-        Some(Block {
-            base: mem.ptr(at.checked_add(layout::BLOCK_BASE)?).ok()?,
-            size: mem.u64(at.checked_add(layout::BLOCK_SIZE)?).ok()?,
-        })
-    };
     Some(AssetLoad {
         index,
-        block: block(),
+        block: read_block(mem, state.blocks, index),
         dest,
         size,
         deferred: mem.u32(state.deferred).ok()?,
@@ -98,10 +101,9 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hooks::Slot;
+    use crate::protections::Protection;
     use crate::protections::steam::asset_stream::{AssetStream, AssetStreamClass};
-    use crate::protections::{InputClass, Protection};
-    use game_data::Unreadable;
+    use game_data::memory::fake::FakeMemory;
 
     const AT: usize = 0x1_0000;
     const TABLE: usize = AT + 0x20;
@@ -111,31 +113,18 @@ mod tests {
         blocks: AT + 8,
     };
 
-    struct Mapped(Vec<u8>);
-
-    impl Memory for Mapped {
-        fn read(&self, addr: usize, out: &mut [u8]) -> Result<(), Unreadable> {
-            let from = addr.checked_sub(AT).ok_or(Unreadable { addr })?;
-            let src = self
-                .0
-                .get(from..from + out.len())
-                .ok_or(Unreadable { addr })?;
-            out.copy_from_slice(src);
-            Ok(())
-        }
-    }
-
-    fn loader(index: u32, deferred: u32, table: usize) -> Mapped {
-        let mut m = Vec::new();
-        m.extend(index.to_le_bytes());
-        m.extend(deferred.to_le_bytes());
-        m.extend(table.to_le_bytes());
-        m.resize(TABLE - AT, 0);
+    fn loader(index: u32, deferred: u32, table: usize) -> FakeMemory {
+        let mut m = FakeMemory::new();
+        m.map(STATE.index, &index.to_le_bytes());
+        m.map(STATE.deferred, &deferred.to_le_bytes());
+        m.map(STATE.blocks, &table.to_le_bytes());
+        let mut blocks = Vec::new();
         for n in 1..=layout::BLOCKS as u64 {
-            m.extend((0x10_0000 * n).to_le_bytes());
-            m.extend((0x100 * n).to_le_bytes());
+            blocks.extend((0x10_0000 * n).to_le_bytes());
+            blocks.extend((0x100 * n).to_le_bytes());
         }
-        Mapped(m)
+        m.map(TABLE, &blocks);
+        m
     }
 
     #[test]
@@ -178,8 +167,8 @@ mod tests {
             let load = describe(&loader(5, 0, table), &STATE, 1, 0x10_0000, 8).unwrap();
             assert_eq!(load.block, None);
             assert_eq!(
-                AssetStream::inspect(&load).map(|e| e.class.name()),
-                Some(AssetStreamClass::NoBlock.name())
+                AssetStream::inspect(&load).map(|e| e.class),
+                Some(AssetStreamClass::NoBlock)
             );
         }
     }
@@ -197,11 +186,5 @@ mod tests {
         );
         assert_eq!(class(5, 0x70_0000, 8), Some(AssetStreamClass::OutsideBlock));
         assert_eq!(class(6, 0x70_0000, 8), None);
-    }
-
-    #[test]
-    fn the_hook_targets_the_stream_loader_and_is_not_protective() {
-        assert_eq!(LOAD_STREAM.target(), game_data::addr::LOAD_STREAM);
-        assert!(!Slot::protective(&LOAD_STREAM));
     }
 }

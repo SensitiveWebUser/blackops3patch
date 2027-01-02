@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use core::ffi::CStr;
+use core::mem::MaybeUninit;
 
 use game_data::caps::{KEY_BINDING_NAME_BUF, TEXT_BUTTON_NAME_BUF};
 
@@ -32,8 +32,8 @@ pub fn replace_directive_changed(translated: &[u8], out: &mut [u8]) -> (Directiv
     (Directive::Forward { len }, changed)
 }
 
-/// Neutralises each `^` escape that would send one of the game's text readers past the end of the
-/// text or of its button-name buffer. Carets stay: each may close a button for some reader.
+/// Replaces with `.` the letter of each `^` escape, and each cut-off character, that would send a
+/// game text reader past its buffer. The `^` must stay. Returns whether anything changed.
 pub(super) fn escape_pass(buf: &mut [u8]) -> bool {
     let mut changed = false;
     let mut in_step = true;
@@ -76,12 +76,14 @@ pub fn clean_wrapped_text(text: &[u8], class: WrappedTextClass) -> Option<Vec<u8
         changed |= icon_pass(&mut copy);
     }
     changed |= escape_pass(&mut copy);
-    copy.push(0);
-    changed.then_some(copy)
+    changed.then(|| {
+        copy.push(0);
+        copy
+    })
 }
 
-/// The console reads an icon's name length as signed, knows no button, and may take any `^` as an
-/// opener: every `^H` and `^I` must hold a name of at most 127 bytes that fits, every character fit.
+/// Replaces with `.` every cut-off character, and the letter of every `^H` or `^I`, also inside
+/// another escape, whose name is over 127 bytes or does not fit. Returns whether anything changed.
 fn icon_pass(buf: &mut [u8]) -> bool {
     let mut changed = false;
     for i in 0..buf.len() {
@@ -132,9 +134,8 @@ fn whole_char(buf: &[u8], i: usize) -> Option<bool> {
     Some(rest.iter().all(|b| b.leading_ones() == 1))
 }
 
-/// An unterminated `[{` binding, or one whose `}]` is [`KEY_BINDING_NAME_BUF`]+ bytes on, loses
-/// its opening pair.
-/// The first `}]` is cached (the pass never moves one), avoiding a quadratic rescan.
+/// Replaces `[{` with `..` when its `}]` is missing or [`KEY_BINDING_NAME_BUF`] or more bytes on.
+/// Returns whether anything changed.
 pub(super) fn brace_pass(buf: &mut [u8]) -> bool {
     let mut changed = false;
     let mut close: Option<Option<usize>> = None;
@@ -227,8 +228,8 @@ pub fn replace_directive_text(
     done
 }
 
-/// The whole model-string hook: true when the buffer holds the text to draw. On false the game
-/// draws its own source text, so a broken source is replaced even with nothing to expand.
+/// Returns true when the buffer holds the text to draw, and false when the game is to draw `source`
+/// itself. A broken source must give true.
 pub fn model_string_text(source: &[u8], call: &mut impl TextCall, t: &impl Telemetry) -> bool {
     let mut input = [0u8; INPUT_CAP];
     let m = model_string_replacement(source, &mut input);
@@ -257,45 +258,20 @@ pub fn model_string_text(source: &[u8], call: &mut impl TextCall, t: &impl Telem
     done
 }
 
-pub trait OutBytes {
-    fn out_len(&self) -> usize;
-    fn put(&mut self, i: usize, v: u8);
-}
-
-impl OutBytes for [u8] {
-    fn out_len(&self) -> usize {
-        self.len()
-    }
-    fn put(&mut self, i: usize, v: u8) {
-        set(self, i, v);
-    }
-}
-
-impl OutBytes for [core::mem::MaybeUninit<u8>] {
-    fn out_len(&self) -> usize {
-        self.len()
-    }
-    fn put(&mut self, i: usize, v: u8) {
-        if let Some(b) = self.get_mut(i) {
-            b.write(v);
-        }
-    }
-}
-
-pub fn copy_truncated<D: OutBytes + ?Sized>(dest: &mut D, src: &[u8]) -> usize {
-    let Some(room) = dest.out_len().checked_sub(1) else {
+pub fn copy_truncated(dest: &mut [MaybeUninit<u8>], src: &[u8]) -> usize {
+    let Some(room) = dest.len().checked_sub(1) else {
         return 0;
     };
     let n = strlen(src).min(room);
-    for (i, &b) in src.iter().take(n).enumerate() {
-        dest.put(i, b);
+    let text = src.iter().take(n).chain(&[0]);
+    for (to, &b) in dest.iter_mut().zip(text) {
+        to.write(b);
     }
-    dest.put(n, 0);
     n
 }
 
-pub(super) fn strlen(s: &[u8]) -> usize {
-    CStr::from_bytes_until_nul(s).map_or(s.len(), CStr::count_bytes)
+pub(crate) fn strlen(s: &[u8]) -> usize {
+    contracts::conf::until_nul(s).len()
 }
 
 pub(super) fn at(buf: &[u8], i: usize) -> u8 {
