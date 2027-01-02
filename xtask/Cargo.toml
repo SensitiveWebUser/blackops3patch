@@ -2,7 +2,7 @@
 # Copyright (C) 2026 The BlackOps3Patch Authors
 [package]
 name = "xtask"
-description = "cargo xtask {build, check, test, dist, notices, protections, locate, disasm, verify-redirects}"
+description = "cargo xtask: build, check, test and packaging commands"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,7 +22,6 @@ toml = { workspace = true }
 [dev-dependencies]
 contracts = { workspace = true, features = ["test-support"] }
 pe = { workspace = true, features = ["test-support"] }
-netauth = { workspace = true }
 
 [lints]
 workspace = true

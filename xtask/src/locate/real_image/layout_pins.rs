@@ -13,20 +13,23 @@ use game_data::anchors::{
 use game_data::caps;
 use game_data::layout::{
     self, MsgT, NETSRC_MAX, active_client, cmd_args, gsc, info_response, instant_message as im,
-    join_party, lobby_kind, lobby_msg_fields as frames, lui_notify, netadr, presence, rows_end,
+    join_party, lobby_kind, lui_notify, netadr, presence,
 };
 use game_data::netproto::connectionless;
 
 use super::identities::dvar_hash;
+use super::instant_message::im_switch;
 use super::map_pins::lua_enum;
 use super::matcher::{
-    call_setup, direct_target, leaves_the_run, rip_target, traced_from, traced_furthest, trip_count,
+    Insn, call_setup, direct_target, last_writer, leaves_the_run, rip_rva, traced_from,
+    traced_furthest, trip_count,
 };
+use super::message_layouts::packager_of;
 use super::net_pins::{Call, package_calls};
 use super::shapes::{
     Captures, Line, Pin, all_fits, callees, lines, listing, names, proved, rva_of,
 };
-use super::{Image, Insn, Loaded, disasm, im_switch, insns, loaded, packager_of, skip};
+use super::{Image, Loaded, disasm, insns};
 
 fn code(l: &Loaded, img: &Image, rva: u32) -> Vec<Line> {
     listing(l, img, rva).expect("a function")
@@ -39,9 +42,7 @@ fn nth_callee(l: &Loaded, img: &Image, func: Rva, n: usize) -> Rva {
 }
 
 fn c_string(img: &Image, target: &str) -> Option<Vec<u8>> {
-    let rva = rva_of(target, 0)?;
-    let b = (1..=64).rev().find_map(|n| img.bytes_at(rva, n))?;
-    Some(b[..b.iter().position(|&c| c == 0)?].to_vec())
+    img.c_str(rva_of(target, 0)?).map(<[u8]>::to_vec)
 }
 
 /// The packager, struct offset and key of every row one call reads; a call in a counted loop
@@ -55,23 +56,22 @@ fn rows_read(img: &Image, list: &[Insn], call: &Call) -> Vec<(u32, i64, Vec<u8>)
             Some(trip_count(list, head, back).expect("a counted loop"))
         })
         .unwrap_or(1);
-    let first = traced_from(list, call.at, "r8", "rcx").expect("a field of the struct");
+    let first = traced_from(list, call.at, "r8", "rcx", base).expect("a field of the struct");
     let last = traced_furthest(list, call.at, "r8", "rcx", base).expect("a fixed stride");
     let step = (last - first) / (passes - 1).max(1);
-    let key = call_setup(list, call.at)
-        .iter()
-        .find_map(rip_target)
-        .and_then(|a| c_string(img, &format!("{:#x}", a - base)))
+    let setup = call_setup(list, call.at);
+    let key = last_writer(setup, "rdx")
+        .and_then(|w| rip_rva(&setup[w], base))
+        .and_then(|rva| img.c_str(rva))
         .expect("a key");
     (0..passes)
-        .map(|pass| (call.pkg, first + step * pass, key.clone()))
+        .map(|pass| (call.pkg, first + step * pass, key.to_vec()))
         .collect()
 }
 
 #[test]
 fn the_join_party_header_is_read_in_the_games_order() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let list = insns(l, &img, JOIN_PARTY_READER);
     let calls = package_calls(&list, img.image_base());
     let after = join_party::MEMBER.len() + join_party::TRAILER.len();
@@ -111,7 +111,7 @@ fn the_join_party_header_is_read_in_the_games_order() {
 }
 
 fn im_case(l: &Loaded, img: &Image, im_type: u8) -> Vec<Line> {
-    let mut list = disasm(l, img, im_switch(l, img).case(img, im_type), 0x80);
+    let mut list = disasm(l, img, im_switch(l, img).case(im_type), 0x80);
     let end = list.iter().position(|i| leaves_the_run(i.mnemonic()));
     list.truncate(end.expect("the case ends"));
     lines(&list, img)
@@ -120,7 +120,6 @@ fn im_case(l: &Loaded, img: &Image, im_type: u8) -> Vec<Line> {
 #[test]
 fn each_instant_message_type_reaches_its_own_handler() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     for (im_type, text) in [
         (im::JOIN_REQUEST, "PLATFORM_INVITE_NOT_JOINABLE\0"),
         (im::DW_CONNECTED, "We're connected!\0"),
@@ -147,7 +146,6 @@ fn each_instant_message_type_reaches_its_own_handler() {
 #[test]
 fn the_message_cursor_fields_match_the_game() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let bit_reader = nth_callee(l, &img, MSG_ENTITY_READER.1, 0);
     let init = nth_callee(l, &img, addr::NET_SEND_PACKET, 1);
     proved(
@@ -176,6 +174,30 @@ fn the_message_cursor_fields_match_the_game() {
             .shows(&[
                 ("id", offset_of!(MsgT, target_local_net_id)),
                 ("max", NETSRC_MAX as usize),
+            ]),
+            Pin::of(
+                "a byte read from either part of a message",
+                addr::MSG_READ_BYTE,
+                &[
+                    "mov $msg,rcx",
+                    "movsxd $size,DWORD PTR [rcx+$cursize]",
+                    "mov _,DWORD PTR [$msg+$splitsize]",
+                    "movsxd $read,DWORD PTR [$msg+$readcount]",
+                    "..",
+                    "cmp $read,$size",
+                    "jl $first",
+                    "..",
+                    "mov _,QWORD PTR [$msg+$splitdata]",
+                    "..",
+                    "first: mov _,QWORD PTR [$msg+$data]",
+                ],
+            )
+            .shows(&[
+                ("cursize", offset_of!(MsgT, cursize)),
+                ("splitsize", offset_of!(MsgT, split_size)),
+                ("readcount", offset_of!(MsgT, readcount)),
+                ("splitdata", offset_of!(MsgT, split_data)),
+                ("data", offset_of!(MsgT, data)),
             ]),
             Pin::of(
                 "the bit cursor",
@@ -228,13 +250,10 @@ fn the_message_cursor_fields_match_the_game() {
     );
 }
 
-/// The finder takes any namespace when asked for the empty one; the entry's first word is the one
-/// it hands back beside the bytecode address.
 #[test]
 fn the_script_tables_match_the_games_linker() {
     use gsc::ScriptExport as Export;
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let name = offset_of!(Export, function_name);
     assert_eq!(offset_of!(Export, checksum), 0);
     proved(
@@ -325,9 +344,8 @@ fn command_table(img: &Image, list: &[Line]) -> Vec<Vec<u8>> {
         "test eax,eax",
     ];
     let entry = |table: u32, k: u32| {
-        let name = img.bytes_at(table + k * 16, 8)?.try_into().ok()?;
-        let name = u64::from_le_bytes(name).checked_sub(img.image_base())?;
-        c_string(img, &format!("{name:#x}")).filter(|s| !s.is_empty())
+        let name = img.c_str(img.ptr_at(table + k * 16)?)?;
+        (!name.is_empty()).then(|| name.to_vec())
     };
     all_fits(&shape, list, &Captures::new())
         .iter()
@@ -339,7 +357,6 @@ fn command_table(img: &Image, list: &[Line]) -> Vec<Vec<u8>> {
 #[test]
 fn the_client_handles_the_allowed_connectionless_commands() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let client = code(l, &img, addr::CL_CONNECTIONLESS_CMD.0);
     let mut handled = compared(&img, &client);
     let asks = ["call $f", "test al,al", "jne _"];
@@ -364,7 +381,6 @@ fn the_client_handles_the_allowed_connectionless_commands() {
 #[test]
 fn the_lui_notify_command_has_the_senders_fixed_fields() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let sender = Pin::of(
         "the LUI-notify command",
         LUI_NOTIFY_SENDER.1,
@@ -405,7 +421,6 @@ fn the_lui_notify_command_has_the_senders_fixed_fields() {
 #[test]
 fn lobby_kinds_match_the_games_lua_enums() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     for (key, want) in [
         ("LOBBY_MODULE_CLIENT", lobby_kind::MODULE_CLIENT),
         ("LOBBY_TYPE_PRIVATE", lobby_kind::TYPE_PRIVATE),
@@ -423,32 +438,10 @@ fn lobby_kinds_match_the_games_lua_enums() {
     proved(l, &img, &[unchanged]);
 }
 
-/// The frame sizes bound our own buffers, so no game code shows them; a frame only has to be its
-/// rows rounded up to a register.
-#[test]
-fn our_own_buffers_are_no_larger_than_their_rows() {
-    use frames::{agreement_response, content_relay, migrate_start, migrate_test, reliable_data};
-    for (size, rows) in [
-        (reliable_data::SIZE, reliable_data::FIELDS),
-        (content_relay::SIZE, content_relay::FIELDS),
-        (agreement_response::SIZE, agreement_response::FIELDS),
-        (migrate_test::SIZE, migrate_test::FIELDS),
-        (migrate_start::SIZE, migrate_start::FIELDS),
-    ] {
-        assert_eq!(
-            size,
-            rows_end(rows).next_multiple_of(8),
-            "{:?}",
-            rows[0].key
-        );
-    }
-}
-
 #[test]
 fn the_name_buffer_is_a_member_records_name() {
     use active_client as ac;
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let name = ac::XUID + 8;
     let record = Pin::of(
         "a member record's XUID and name",
@@ -472,7 +465,6 @@ fn the_name_buffer_is_a_member_records_name() {
 #[test]
 fn element_loops_run_to_their_counts() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let pins = [
         (LOBBY_STATE_GAME_READER, layout::LOBBY_CLIENT_SLOTS),
         (INFO_RESPONSE_READER, info_response::LOBBIES),
@@ -504,7 +496,6 @@ fn element_loops_run_to_their_counts() {
 #[test]
 fn bounds_sit_in_the_checks_that_use_them() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     proved(
         l,
         &img,

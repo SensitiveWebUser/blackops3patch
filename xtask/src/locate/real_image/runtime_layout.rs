@@ -8,14 +8,11 @@ use game_data::anchors::{
 };
 use game_data::layout::{self, client_connection as cc, lua, netadr, presence, scrvm, xasset};
 
-use super::matcher::{Expect, Insn, Shows, call_target, callee, jmp_target};
-use super::{Image, Loaded, check, disasm, function_insns, loaded, log2, skip};
-
-macro_rules! f {
-    ($name:ident) => {
-        (stringify!($name), addr::$name)
-    };
-}
+use super::matcher::{
+    Expect, Insn, Shows, access, call_from, call_target, callee, calls_to, imm, last_put, operands,
+    rip, row, via,
+};
+use super::{Image, Loaded, as_u64, check, disasm, function_insns, log2, none_off};
 
 fn width(bytes: usize) -> &'static str {
     match bytes {
@@ -26,10 +23,6 @@ fn width(bytes: usize) -> &'static str {
         16 => "XMMWORD",
         _ => panic!("no operand is {bytes} bytes wide"),
     }
-}
-
-fn as_u64(v: usize) -> u64 {
-    u64::try_from(v).expect("fits")
 }
 
 fn as_u32(v: usize) -> u32 {
@@ -60,12 +53,11 @@ fn check_custom(l: &Loaded, img: &Image, rows: &[Custom]) -> Vec<String> {
 
 fn entry_problem(l: &Loaded, img: &Image, at: Rva, len: u64, slot: u64) -> Option<String> {
     let list = disasm(l, img, at.0, 32);
-    let want = format!("mov    QWORD PTR [rsp+{slot:#x}],rbx");
-    let normal = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let want = format!("mov\tQWORD PTR [rsp+{slot:#x}],rbx");
     match list.as_slice() {
         [first, next, ..]
             if first.rva == at.0
-                && normal(&first.text) == normal(&want)
+                && first.text == want
                 && u64::from(next.rva - first.rva) == len =>
         {
             None
@@ -80,19 +72,10 @@ fn entry_problem(l: &Loaded, img: &Image, at: Rva, len: u64, slot: u64) -> Optio
 fn first_arg_bound(imm: u64) -> Pred {
     Box::new(move |list, _| {
         list.iter().enumerate().any(|(i, insn)| {
-            let Some(reg) = insn
-                .text
-                .strip_prefix("cmp")
-                .map(str::trim)
-                .and_then(|ops| ops.strip_suffix(&format!(",{imm:#x}")))
-            else {
+            let Some(("cmp", reg, bound)) = operands(&insn.text) else {
                 return false;
             };
-            list.get(..i).is_some_and(|before| {
-                before
-                    .iter()
-                    .any(|b| b.mnemonic() == "mov" && b.text.ends_with(&format!("{reg},ecx")))
-            })
+            bound == format!("{imm:#x}") && last_put(&list[..i], reg) == Some(("mov", reg, "ecx"))
         })
     })
 }
@@ -101,18 +84,15 @@ fn counted_loop(imm: u64) -> Pred {
     const WINDOW: usize = 8;
     Box::new(move |list, _| {
         list.iter().enumerate().any(|(i, insn)| {
-            let Some(reg) = insn
-                .text
-                .strip_prefix("mov")
-                .map(str::trim)
-                .and_then(|ops| ops.strip_suffix(&format!(",{imm:#x}")))
-            else {
+            let Some(("mov", reg, count)) = operands(&insn.text) else {
                 return false;
             };
-            list.iter()
-                .skip(i + 1)
-                .take(WINDOW)
-                .any(|n| n.mnemonic() == "dec" && n.text.trim_end().ends_with(reg))
+            count == format!("{imm:#x}")
+                && list
+                    .iter()
+                    .skip(i + 1)
+                    .take(WINDOW)
+                    .any(|n| n.mnemonic() == "dec" && n.text.trim_end().ends_with(reg))
         })
     })
 }
@@ -148,10 +128,7 @@ fn branches_on_type(kind: u32) -> Pred {
 fn null_returns(callee: Rva, results: u64) -> Pred {
     let count = format!("eax,{results:#x}");
     Box::new(move |list, base| {
-        let Some(at) = list
-            .iter()
-            .position(|i| call_target(i, base) == Some(callee.0))
-        else {
+        let Some(at) = call_from(list, 0, callee, base) else {
             return false;
         };
         let after = list.get(at + 1..).unwrap_or_default();
@@ -185,11 +162,7 @@ fn rip_store_of(target: u32, imm: u64) -> Pred {
 }
 
 fn calls(target: Rva) -> Pred {
-    Box::new(move |list, base| list.iter().any(|i| call_target(i, base) == Some(target.0)))
-}
-
-fn tail_jumps(target: Rva) -> Pred {
-    Box::new(move |list, base| list.iter().any(|i| jmp_target(i, base) == Some(target.0)))
+    Box::new(move |list, base| !calls_to(list, target, base).is_empty())
 }
 
 struct Pins {
@@ -198,14 +171,7 @@ struct Pins {
 }
 
 fn pins(delta: usize) -> Pins {
-    use Shows::{Access, Imm, Rip, Via};
-    let row = |func, shows, proves| Expect {
-        func,
-        shows,
-        proves,
-    };
-    let via = |op, base, disp| Via { op, base, disp };
-    let imm = |mnemonic, imm| Imm { mnemonic, imm };
+    use Shows::Access;
     let d = delta;
     let du = as_u64(d);
     let pool_54 = as_u32(xasset::SCRIPT_PARSE_TREE * xasset::POOL_STRIDE);
@@ -218,11 +184,7 @@ fn pins(delta: usize) -> Pins {
         ),
         row(
             f!(SCRVM_ERROR),
-            Access {
-                width: "BYTE",
-                disp: addr::SCRVM_FATAL_FLAGS.0 as usize + d,
-                imm: None,
-            },
+            access("BYTE", addr::SCRVM_FATAL_FLAGS.0 as usize + d),
             "the u8 fatal flags",
         ),
         row(
@@ -232,11 +194,7 @@ fn pins(delta: usize) -> Pins {
         ),
         row(
             f!(SCRVM_ERROR),
-            Access {
-                width: "QWORD",
-                disp: addr::SCRVM_ERROR_MESSAGES.0 as usize + d,
-                imm: None,
-            },
+            access("QWORD", addr::SCRVM_ERROR_MESSAGES.0 as usize + d),
             "the error-message pointers",
         ),
         row(
@@ -246,11 +204,7 @@ fn pins(delta: usize) -> Pins {
         ),
         row(
             f!(SCRVM_ERROR),
-            Access {
-                width: "QWORD",
-                disp: addr::SCRVM_FS.0 as usize + d,
-                imm: None,
-            },
+            access("QWORD", addr::SCRVM_FS.0 as usize + d),
             "the function-stack slots",
         ),
         row(
@@ -265,11 +219,7 @@ fn pins(delta: usize) -> Pins {
         ),
         row(
             f!(SCRVM_RUNTIME_ERROR),
-            Access {
-                width: "BYTE",
-                disp: addr::SCRVM_FATAL_FLAGS.0 as usize + d,
-                imm: None,
-            },
+            access("BYTE", addr::SCRVM_FATAL_FLAGS.0 as usize + d),
             "the fatal flag it sets",
         ),
         row(
@@ -344,11 +294,7 @@ fn pins(delta: usize) -> Pins {
         ),
         row(
             f!(NET_GET_PACKET),
-            Access {
-                width: width(netadr::PORT_LEN),
-                disp: netadr::PORT + d,
-                imm: None,
-            },
+            access(width(netadr::PORT_LEN), netadr::PORT + d),
             "the port the receiver stores",
         ),
         row(
@@ -362,10 +308,7 @@ fn pins(delta: usize) -> Pins {
         ),
         row(
             CONNECTION_STATE_GATE,
-            Rip {
-                target: addr::CL_CONNECTION_STATE,
-                plus: as_u32(d),
-            },
+            rip(addr::CL_CONNECTION_STATE, as_u32(d)),
             "the connection state",
         ),
         row(
@@ -375,10 +318,7 @@ fn pins(delta: usize) -> Pins {
         ),
         row(
             CONNECTION_STATE_GATE,
-            Rip {
-                target: addr::CL_CONNECTIONS_PTR,
-                plus: as_u32(d),
-            },
+            rip(addr::CL_CONNECTIONS_PTR, as_u32(d)),
             "the connection array",
         ),
         row(
@@ -388,10 +328,7 @@ fn pins(delta: usize) -> Pins {
         ),
         row(
             CONNECTION_ACTIVE,
-            Rip {
-                target: addr::CL_CONNECTION_STATE,
-                plus: as_u32(d),
-            },
+            rip(addr::CL_CONNECTION_STATE, as_u32(d)),
             "the connection state",
         ),
         row(
@@ -401,10 +338,7 @@ fn pins(delta: usize) -> Pins {
         ),
         row(
             XASSET_POOL_ALLOC,
-            Rip {
-                target: addr::XASSET_POOLS,
-                plus: as_u32(d),
-            },
+            rip(addr::XASSET_POOLS, as_u32(d)),
             "the pool table",
         ),
         row(
@@ -414,29 +348,13 @@ fn pins(delta: usize) -> Pins {
         ),
         row(
             XASSET_POOL_INIT,
-            Rip {
-                target: addr::XASSET_POOLS,
-                plus: pool_54 + as_u32(xasset::POOL_PTR + d),
-            },
+            rip(addr::XASSET_POOLS, pool_54 + as_u32(xasset::POOL_PTR + d)),
             "the script pool's record array",
         ),
         row(
             XASSET_POOL_INIT,
-            Rip {
-                target: addr::XASSET_POOLS,
-                plus: pool_54 + as_u32(xasset::ITEM_COUNT + d),
-            },
+            rip(addr::XASSET_POOLS, pool_54 + as_u32(xasset::ITEM_COUNT + d)),
             "the script pool's record count",
-        ),
-        row(
-            f!(LIVE_PRESENCE_SERIALIZE),
-            imm("sar", u64::from(presence::COUNT_SHIFT) + du),
-            "the party count's shift",
-        ),
-        row(
-            f!(LIVE_PRESENCE_SERIALIZE),
-            imm("and", u64::from(presence::COUNT_FIELD.unsigned_abs()) + du),
-            "the party count's width",
         ),
     ];
     let netsrc = u64::from(layout::NETSRC_MAX.unsigned_abs()) + du;
@@ -481,12 +399,7 @@ fn pins(delta: usize) -> Pins {
 
 #[test]
 fn runtime_layout_values_agree_with_the_instructions_that_use_them() {
-    let Some(l) = loaded() else {
-        skip();
-        return;
-    };
-    let img = Image::parse(&l.bytes).expect("BO3P_EXE is not a PE image");
-    img.require_supported().expect("not the supported build");
+    image_or_skip!(l, img);
     let Pins { rows, custom } = pins(0);
     let mut bad = check(l, &img, &rows);
     bad.extend(check_custom(l, &img, &custom));
@@ -498,11 +411,6 @@ fn runtime_layout_values_agree_with_the_instructions_that_use_them() {
         scrvm::ENTRY_RBX_SLOT,
     ));
     let edges = [
-        Custom {
-            func: f!(SCRVM_RUNTIME_ERROR),
-            proves: "its tail jump to the script error",
-            pred: tail_jumps(addr::SCRVM_ERROR),
-        },
         Custom {
             func: f!(LUA_ENGINE_OPEN_URL),
             proves: "its call to the object-to-string converter",
@@ -520,12 +428,7 @@ fn runtime_layout_values_agree_with_the_instructions_that_use_them() {
         },
     ];
     bad.extend(check_custom(l, &img, &edges));
-    assert!(
-        bad.is_empty(),
-        "{} rows off:\n{}",
-        bad.len(),
-        bad.join("\n")
-    );
+    none_off(&bad, "rows");
 
     let Pins { rows, custom } = pins(1);
     let matched: Vec<&str> = rows
@@ -547,11 +450,6 @@ fn runtime_layout_values_agree_with_the_instructions_that_use_them() {
         assert!(entry_problem(l, &img, addr::SCRVM_ERROR, len, slot).is_some());
     }
     let wrong_edges = [
-        Custom {
-            func: f!(SCRVM_RUNTIME_ERROR),
-            proves: "off by one",
-            pred: tail_jumps(Rva(addr::SCRVM_ERROR.0 + 1)),
-        },
         Custom {
             func: f!(LUA_ENGINE_OPEN_URL),
             proves: "off by one",

@@ -5,12 +5,14 @@ use std::fmt::Write as _;
 
 use contracts::game_build::{GameBuild, identify};
 use game_data::addr;
+use game_data::memory::executable_section;
 use pe::{Layout, Pe, RuntimeFunction, Section};
 
 use super::redirects::{Unwind, frame_codes};
-use super::{
-    ENCRYPTED_ENTROPY, ENTROPY_WINDOW, IMAGE_SCN_MEM_EXECUTE, MAX_HITS, UNSUPPORTED_IMAGE,
-};
+use super::{ENCRYPTED_ENTROPY, ENTROPY_WINDOW, MAX_HITS, UNSUPPORTED_IMAGE};
+
+#[cfg(test)]
+mod probes;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StringHit {
@@ -79,87 +81,36 @@ impl<'a> Image<'a> {
         })
     }
 
-    fn raw(&self, rva: u32, len: usize) -> Option<&'a [u8]> {
+    pub(super) fn raw(&self, rva: u32, len: usize) -> Option<&'a [u8]> {
         self.section_data().find_map(|(s, data)| {
             let at = usize::try_from(rva.checked_sub(s.virtual_address)?).ok()?;
             data.get(at..at.checked_add(len)?)
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn executable_sections(&self) -> Vec<(u32, &'a [u8])> {
+    /// Every four bytes of code read as a rip-relative displacement: its section's data, its index
+    /// there, its RVA and the RVA it would reach.
+    fn disp32s(&self) -> impl Iterator<Item = (&'a [u8], usize, u32, u32)> + '_ {
         self.section_data()
-            .filter(|(s, _)| Self::executable(s))
-            .map(|(s, d)| (s.virtual_address, d))
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub(super) fn cstr_copies(&self, s: &[u8]) -> Vec<u32> {
-        let mut needle = s.to_vec();
-        needle.push(0);
-        self.section_data()
-            .filter(|(sec, _)| !Self::executable(sec) && sec.characteristics & SCN_MEM_WRITE == 0)
-            .flat_map(|(sec, data)| {
-                data.windows(needle.len())
-                    .enumerate()
-                    .filter(|(_, w)| *w == needle.as_slice())
-                    .filter_map(|(i, _)| rva_at(sec, i))
-                    .collect::<Vec<_>>()
+            .filter(|(s, _)| executable_section(s))
+            .flat_map(|(s, data)| {
+                data.windows(4).enumerate().filter_map(move |(i, w)| {
+                    let at = rva_at(s, i)?;
+                    let disp = i32::from_le_bytes(w.try_into().ok()?);
+                    Some((data, i, at, at.wrapping_add(4).wrapping_add_signed(disp)))
+                })
             })
+    }
+
+    /// Every place in code that reads as a direct call of `rva`.
+    #[cfg(test)]
+    pub(super) fn call_sites(&self, rva: u32) -> Vec<u32> {
+        let call =
+            |data: &[u8], i: usize| i.checked_sub(1).and_then(|i| data.get(i)) == Some(&0xE8);
+        self.disp32s()
+            .filter(|&(data, i, _, to)| to == rva && call(data, i))
+            .filter_map(|(_, _, at, _)| at.checked_sub(1))
             .collect()
-    }
-
-    #[cfg(test)]
-    pub(super) fn qword_slots(&self, value: u64) -> Vec<u32> {
-        self.qword_slots_in(value, false)
-    }
-
-    #[cfg(test)]
-    pub(super) fn qword_slots_in(&self, value: u64, writable: bool) -> Vec<u32> {
-        let want = value.to_le_bytes();
-        self.section_data()
-            .filter(|(sec, _)| {
-                !Self::executable(sec) && (writable || sec.characteristics & SCN_MEM_WRITE == 0)
-            })
-            .flat_map(|(sec, data)| {
-                data.as_chunks::<8>()
-                    .0
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, w)| **w == want)
-                    .filter_map(|(i, _)| rva_at(sec, i.checked_mul(8)?))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub(super) fn disp32_sites(
-        &self,
-        targets: &std::collections::HashSet<u32>,
-    ) -> std::collections::HashMap<u32, Vec<u32>> {
-        let mut out: std::collections::HashMap<u32, Vec<u32>> = Default::default();
-        for (sec, data) in self.section_data().filter(|(s, _)| Self::executable(s)) {
-            for (i, w) in data.windows(4).enumerate() {
-                let (Some(disp_rva), Ok(disp)) = (
-                    rva_at(sec, i),
-                    <[u8; 4]>::try_from(w).map(i32::from_le_bytes),
-                ) else {
-                    continue;
-                };
-                let t = disp_rva.wrapping_add(4).wrapping_add_signed(disp);
-                if targets.contains(&t) {
-                    out.entry(t).or_default().push(disp_rva);
-                }
-            }
-        }
-        out
-    }
-
-    #[cfg(test)]
-    pub(super) fn bytes_at(&self, rva: u32, len: usize) -> Option<&'a [u8]> {
-        self.raw(rva, len)
     }
 
     fn extent(s: &Section) -> u32 {
@@ -173,62 +124,12 @@ impl<'a> Image<'a> {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn chunks_by_root(&self) -> std::collections::HashMap<u32, Vec<RuntimeFunction>> {
-        let mut out = std::collections::HashMap::<u32, Vec<RuntimeFunction>>::new();
-        let Some((dir, size)) = self.pe.exception_directory() else {
-            return out;
-        };
-        for i in 0..size / 12 {
-            let Some(row) = self.raw(dir + i * 12, 12) else {
-                break;
-            };
-            let field = |o: usize| {
-                row.get(o..o + 4)
-                    .and_then(|b| b.try_into().ok())
-                    .map_or(0, u32::from_le_bytes)
-            };
-            let chunk = RuntimeFunction {
-                begin: field(0),
-                end: field(4),
-                unwind_info: field(8),
-            };
-            if let Ok(root) = self.pe.primary_function(chunk) {
-                out.entry(root.begin).or_default().push(chunk);
-            }
-        }
-        for chunks in out.values_mut() {
-            chunks.sort_by_key(|c| c.begin);
-        }
-        out
-    }
-
-    #[cfg(test)]
-    pub(super) fn section_at(&self, rva: u32) -> Option<(&Section, bool)> {
-        self.section_containing(rva)
-            .map(|s| (s, Self::executable(s)))
-    }
-
-    #[cfg(test)]
-    pub(super) fn image_end(&self) -> u32 {
-        self.pe
-            .sections()
-            .iter()
-            .map(|s| s.virtual_address.saturating_add(Self::extent(s)))
-            .max()
-            .unwrap_or(0)
-    }
-
-    fn executable(s: &Section) -> bool {
-        s.characteristics & IMAGE_SCN_MEM_EXECUTE != 0
-    }
-
     pub fn find_pattern(&self, pat: &[Option<u8>]) -> Vec<u32> {
         let mut out = Vec::new();
         if pat.is_empty() {
             return out;
         }
-        for (s, data) in self.section_data().filter(|(s, _)| Self::executable(s)) {
+        for (s, data) in self.section_data().filter(|(s, _)| executable_section(s)) {
             for (i, w) in data.windows(pat.len()).enumerate() {
                 if w.iter().zip(pat).all(|(b, p)| p.is_none_or(|p| p == *b)) {
                     out.extend(rva_at(s, i));
@@ -270,36 +171,25 @@ impl<'a> Image<'a> {
         if hits.is_empty() {
             return (hits, copies_dropped);
         }
-        for (sec, data) in self.section_data().filter(|(s, _)| Self::executable(s)) {
-            for (i, w) in data.windows(4).enumerate() {
-                let Some(disp_rva) = rva_at(sec, i) else {
-                    continue;
-                };
-                let Ok(disp) = <[u8; 4]>::try_from(w).map(i32::from_le_bytes) else {
-                    continue;
-                };
-                let target = disp_rva.wrapping_add(4).wrapping_add_signed(disp);
-                let Some(hit) = hits.iter_mut().find(|h| h.rva == target) else {
-                    continue;
-                };
-                if hit.xrefs.len() == MAX_HITS {
-                    hit.xrefs_dropped = true;
-                    continue;
-                }
-                let insn_rva = i
-                    .checked_sub(3)
-                    .and_then(|start| data.get(start..i))
-                    .filter(
-                        |p| matches!(p, [0x48 | 0x4C, 0x8D | 0x8B, modrm] if modrm & 0xC7 == 0x05),
-                    )
-                    .map(|_| disp_rva.wrapping_sub(3));
-                let function = self.function_of(insn_rva.unwrap_or(disp_rva));
-                hit.xrefs.push(Xref {
-                    disp_rva,
-                    insn_rva,
-                    function,
-                });
+        for (data, i, disp_rva, target) in self.disp32s() {
+            let Some(hit) = hits.iter_mut().find(|h| h.rva == target) else {
+                continue;
+            };
+            if hit.xrefs.len() == MAX_HITS {
+                hit.xrefs_dropped = true;
+                continue;
             }
+            let insn_rva = i
+                .checked_sub(3)
+                .and_then(|start| data.get(start..i))
+                .filter(|p| matches!(p, [0x48 | 0x4C, 0x8D | 0x8B, modrm] if modrm & 0xC7 == 0x05))
+                .map(|_| disp_rva.wrapping_sub(3));
+            let function = self.function_of(insn_rva.unwrap_or(disp_rva));
+            hit.xrefs.push(Xref {
+                disp_rva,
+                insn_rva,
+                function,
+            });
         }
         (hits, copies_dropped)
     }
@@ -313,7 +203,7 @@ impl<'a> Image<'a> {
 
     pub fn site(&self, rva: u32) -> Site {
         let why = |w: String| Site::Unverifiable { rva, why: w };
-        let in_code = self.section_containing(rva).is_some_and(Self::executable);
+        let in_code = self.section_containing(rva).is_some_and(executable_section);
         if !in_code {
             return why(String::from("not in an executable section"));
         }
@@ -363,7 +253,6 @@ impl<'a> Image<'a> {
         };
         Ok(Unwind {
             root,
-            size_of_prolog: info.size_of_prolog,
             frame_prolog: decoded.map_or(info.size_of_prolog, |(_, settled)| settled),
             chunk_changes_frame: chunk != root && decoded.is_none_or(|(any, _)| any),
         })
@@ -410,18 +299,19 @@ impl<'a> Image<'a> {
         self.build.ok_or_else(|| String::from(UNSUPPORTED_IMAGE))
     }
 
-    pub fn named(&self, name: &str) -> Result<Option<(&'static addr::Entry, u32)>, String> {
+    pub fn named(&self, name: &str) -> Result<Option<&'static addr::Entry>, String> {
         let Some(e) = addr::ALL.iter().find(|e| e.name.eq_ignore_ascii_case(name)) else {
             return Ok(None);
         };
         self.require_supported()?;
-        Ok(Some((e, e.rva.0)))
+        Ok(Some(e))
     }
 
     pub fn report_name(&self, name: &str) -> Result<String, String> {
-        let (e, rva) = self
+        let e = self
             .named(name)?
             .ok_or_else(|| format!("`{name}` is not a game_data::addr name"))?;
+        let rva = e.rva.0;
         let mut out = String::new();
         let _ = writeln!(
             out,
@@ -509,7 +399,7 @@ impl<'a> Image<'a> {
                     .map_or_else(|| String::from("?"), |r| format!("0x{r:07X}"));
                 let func = x
                     .function
-                    .map_or_else(|| String::from("not in .pdata"), |r| format!("0x{r:07X}"));
+                    .map_or_else(|| String::from("unknown"), |r| format!("0x{r:07X}"));
                 let _ = writeln!(
                     out,
                     "  disp32 at 0x{:07X}  insn {insn}  function {func}",
@@ -541,9 +431,6 @@ impl<'a> Image<'a> {
 pub(super) fn build_name(build: Option<GameBuild>) -> String {
     build.map_or_else(|| String::from("unknown build"), |b| format!("{b:?}"))
 }
-
-#[cfg(test)]
-const SCN_MEM_WRITE: u32 = 0x8000_0000;
 
 fn rva_at(s: &Section, i: usize) -> Option<u32> {
     s.virtual_address.checked_add(u32::try_from(i).ok()?)

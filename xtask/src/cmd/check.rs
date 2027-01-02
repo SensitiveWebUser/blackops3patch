@@ -6,14 +6,16 @@ use std::process::Command as Process;
 
 use anyhow::{Result, bail};
 
+use super::bindings::PAYLOAD_DIR_ENV;
 use crate::{
-    Workspace, all_files, capture, deps, on_path, owned, plan, read_file, report, rust_files,
+    Workspace, all_files, capture, deps, on_path, owned, plan, read_file, report, run, rust_files,
     source_checks,
 };
 
 impl Workspace {
     pub(crate) fn check(&self, fast: bool) -> Result<()> {
         let mut failed: Vec<String> = Vec::new();
+        let mut skipped: Vec<&str> = Vec::new();
         let mut step = |name: &str, r: Result<Vec<String>>| {
             if let Err(e) = r.and_then(|p| report(name, &p)) {
                 eprintln!("error: {name}: {e:#}");
@@ -39,6 +41,10 @@ impl Workspace {
                 "clippy (devdump, windows-gnu)",
                 ran(self.cargo(&plan::devdump_clippy_args(true, self.locked))),
             );
+            step(
+                "clippy (fuzz coverage)",
+                ran(self.cargo(&plan::fuzz_clippy_args(self.locked))),
+            );
         }
         step("version sync", self.version_problems());
         step("expose rule", self.expose_problems());
@@ -50,11 +56,19 @@ impl Workspace {
             ),
         );
         step("address literals", self.hex_problems());
-        step("layout literals", self.layout_problems());
-        step("decimal comparisons", self.compare_problems());
+        match self.runtime_sources(&LAYOUT_SCOPE) {
+            Ok(files) => {
+                let table = source_checks::ConstTable::from_files(&files);
+                step("const values", Ok(table.clashes()));
+                step("layout literals", self.layout_problems(&files, &table));
+                step("decimal comparisons", self.compare_problems(&files, &table));
+            }
+            Err(e) => step("layout literals", Err(e)),
+        }
         step("unsafe placement", self.unsafe_problems());
         step("risky calls", self.risky_call_problems());
         step("game versions in the docs", self.version_doc_problems());
+        step("launch option in the docs", self.launch_option_problems());
         step("activity records", self.activity_record_problems());
         step(
             "comment rule",
@@ -68,80 +82,88 @@ impl Workspace {
             self.read_text("README.md")
                 .map(|t| source_checks::readme_problems(&t)),
         );
-        step("devdump hygiene", self.devdump_problems());
+        step("game files", self.game_file_problems());
+        match self.tracked_files() {
+            Ok(files) => step(
+                "committed game files",
+                Ok(source_checks::tracked_game_file_problems(&files)),
+            ),
+            Err(e) => {
+                eprintln!("check: skipped the search for committed game files: {e:#}");
+                skipped.push("the search for committed game files");
+            }
+        }
         step("third-party notices", self.notice_problems());
         if !fast {
-            step("ui typecheck", ran(self.ui_typecheck()));
-            step("ui format", ran(self.ui_format()));
+            step(
+                "ui typecheck",
+                ran(self.bun_script(plan::UI_DIR, UI_TSC, "typecheck")),
+            );
+            for (name, result) in self.ui_formats() {
+                step(&name, ran(result));
+            }
         }
         step("protections", ran(self.protections(false)));
         step("dependency allowlist", self.dependency_problems());
-        if fast {
-            if !failed.is_empty() {
-                bail!("check failed: {}", failed.join(", "));
+        if !fast {
+            match self.bindings_blocker() {
+                None => step(
+                    "installer shell tests and IPC bindings",
+                    self.binding_problems(),
+                ),
+                Some(why) => {
+                    eprintln!(
+                        "check: skipped the installer shell's tests and the IPC bindings freshness \
+                         gate: {why}. They need the shell to build (WebKitGTK dev packages off \
+                         Windows); the container and CI have them."
+                    );
+                    skipped.push("the installer shell's tests and IPC bindings");
+                }
             }
-            eprintln!("check: ok (fast: no clippy, UI checks or IPC bindings)");
-            return Ok(());
-        }
-        let bindings_blocker = self.bindings_blocker();
-        match &bindings_blocker {
-            None => step("IPC bindings", self.binding_problems()),
-            Some(why) => eprintln!(
-                "check: skipped the IPC bindings freshness gate: {why}. It needs the installer \
-                 shell to build (WebKitGTK dev packages off Windows); the container and CI have them."
-            ),
-        }
-        let missing = plan::shell_lint_missing(
-            |rel| std::fs::metadata(self.root.join(rel)).is_ok_and(|m| m.is_file() && m.len() > 0),
-            on_path,
-        );
-        if missing.is_empty() {
-            step(
-                "clippy (installer shell, windows-gnu)",
-                ran(self.cargo(&plan::shell_clippy_args(self.locked))),
-            );
-        } else {
-            eprintln!(
-                "check: skipped clippy (installer shell, windows-gnu): missing {}. \
-                 `cargo xtask dist` stages the payload and builds the UI; install the \
-                 unsuffixed mingw-w64 gcc and windres to run it.",
-                missing.join(", ")
-            );
+            let mut missing = plan::SHELL_LINT_TOOLS.to_vec();
+            missing.retain(|t| !on_path(t));
+            if missing.is_empty() {
+                step(
+                    "clippy (installer shell, windows-gnu)",
+                    ran(self.shell_clippy()),
+                );
+            } else {
+                eprintln!(
+                    "check: skipped clippy (installer shell, windows-gnu): {} not on PATH. \
+                     Install the unsuffixed mingw-w64 gcc and windres to run it.",
+                    missing.join(" and ")
+                );
+                skipped.push("the installer shell's lints");
+            }
         }
         if !failed.is_empty() {
             bail!("check failed: {}", failed.join(", "));
         }
-        match (missing.is_empty(), bindings_blocker.is_none()) {
-            (true, true) => eprintln!("check: ok"),
-            (false, true) => {
-                eprintln!("check: ok, except the installer shell, which was not linted")
-            }
-            (true, false) => {
-                eprintln!("check: ok, except the IPC bindings, which were not exported")
-            }
-            (false, false) => eprintln!(
-                "check: ok, except the installer shell (not linted) and the IPC bindings (not exported)"
-            ),
-        }
+        eprintln!("{}", ok_line(fast, &skipped));
         Ok(())
     }
 
-    fn ui_typecheck(&self) -> Result<()> {
-        let installed = self.root.join(plan::UI_DIR).join(UI_TSC).is_file();
-        for args in ui_typecheck_steps(installed) {
-            self.bun(args)?;
-        }
-        Ok(())
+    fn shell_clippy(&self) -> Result<()> {
+        let payload = self.stub_payload()?;
+        run(self
+            .cargo_cmd(&plan::shell_clippy_args(self.locked))
+            .env(PAYLOAD_DIR_ENV, payload))
     }
 
-    fn ui_format(&self) -> Result<()> {
-        for dir in FORMATTED_DIRS {
-            let installed = self.root.join(dir).join(UI_FMT).is_file();
-            for args in ui_format_steps(installed) {
-                self.bun_in(dir, args)?;
-            }
-        }
-        Ok(())
+    /// Checks the format of every UI project, whatever the others gave.
+    fn ui_formats(&self) -> [(String, Result<()>); plan::BUN_DIRS.len()] {
+        plan::BUN_DIRS.map(|dir| {
+            let result = self.bun_script(dir, UI_FMT, "fmt:check");
+            (format!("format of {dir}"), result)
+        })
+    }
+
+    /// Runs `script` in the UI project `dir`, after an install when `tool` is missing there.
+    fn bun_script(&self, dir: &str, tool: &str, script: &str) -> Result<()> {
+        let installed = self.root.join(dir).join(tool).is_file();
+        bun_steps(installed, script)
+            .iter()
+            .try_for_each(|args| self.bun_in(dir, args))
     }
 
     fn scan_files<V: IntoIterator<Item = String>>(
@@ -183,61 +205,32 @@ impl Workspace {
     }
 
     fn expose_problems(&self) -> Result<Vec<String>> {
-        let allow = source_checks::parse_path_list(&self.read_text("xtask/expose-allowlist.txt")?);
-        let mut out = Vec::new();
-        for dir in ["crates", "installer/core"] {
-            for file in rust_files(&self.root.join(dir))? {
-                let rel = self.rel(&file);
-                let text = read_file(&file)?;
-                out.extend(source_checks::expose_violation(&rel, &text, &allow));
-                out.extend(source_checks::expose_in_protections_violation(&rel, &text));
-            }
-        }
-        Ok(out)
+        let allow = source_checks::parse_list(&self.read_text(source_checks::EXPOSE_ALLOWLIST)?);
+        let files = self.rust_sources(&["crates", "installer/core"])?;
+        Ok(source_checks::expose_problems(&files, &allow))
     }
 
-    /// The DLL crate's sources, without the files of test-only `#[cfg(test)] mod x;` modules.
-    fn dll_runtime_sources(&self) -> Result<Vec<(std::path::PathBuf, String)>> {
-        self.runtime_sources("crates/blackops3patch/src")
-    }
-
-    fn named_sources(&self, dirs: &[&str]) -> Result<Vec<(String, String)>> {
+    /// The name and text of every Rust file under `dirs`.
+    pub(crate) fn rust_sources(&self, dirs: &[&str]) -> Result<Vec<(String, String)>> {
         let mut out = Vec::new();
         for dir in dirs {
-            let files = self.runtime_sources(dir)?.into_iter();
-            out.extend(files.map(|(file, text)| (self.rel(&file), text)));
+            for file in rust_files(&self.root.join(dir))? {
+                out.push((self.rel(&file), read_file(&file)?));
+            }
         }
         Ok(out)
     }
 
-    fn runtime_sources(&self, dir: &str) -> Result<Vec<(std::path::PathBuf, String)>> {
-        let files = rust_files(&self.root.join(dir))?;
-        let mut texts = Vec::with_capacity(files.len());
-        for file in files {
-            let text = read_file(&file)?;
-            texts.push((file, text));
-        }
-        let mut test_only = BTreeSet::new();
-        for (file, text) in &texts {
+    /// [`Self::rust_sources`] without the files of test-only `#[cfg(test)] mod x;` modules.
+    pub(crate) fn runtime_sources(&self, dirs: &[&str]) -> Result<Vec<(String, String)>> {
+        let mut files = self.rust_sources(dirs)?;
+        let mut test_only = owned(&TEST_SUPPORT_FILES);
+        for (rel, text) in &files {
             let names = source_checks::cfg_test_mod_files(text);
-            let (Some(parent), Some(stem)) = (file.parent(), file.file_stem()) else {
-                continue;
-            };
-            let dir = if matches!(stem.to_str(), Some("mod" | "lib" | "main")) {
-                parent.to_path_buf()
-            } else {
-                parent.join(stem)
-            };
-            for name in names {
-                test_only.insert(dir.join(format!("{name}.rs")));
-                test_only.insert(dir.join(&name));
-            }
+            test_only.extend(source_checks::mod_files(rel, names));
         }
-        for t in TEST_SUPPORT_FILES {
-            test_only.insert(self.root.join(t));
-        }
-        texts.retain(|(file, _)| !test_only.iter().any(|t| file == t || file.starts_with(t)));
-        Ok(texts)
+        files.retain(|(rel, _)| !test_only.iter().any(|t| rel.starts_with(t)));
+        Ok(files)
     }
 
     fn allowlist(&self, check: &str) -> Result<source_checks::AddressAllowlist> {
@@ -250,13 +243,10 @@ impl Workspace {
         let image = source_checks::address_image();
         let mut used = BTreeSet::new();
         let mut out = Vec::new();
-        for dir in ADDRESS_SCOPE {
-            for (file, text) in &self.runtime_sources(dir)? {
-                let rel = self.rel(file);
-                out.extend(source_checks::address_problems(
-                    &rel, text, &image, &allow, &mut used,
-                ));
-            }
+        for (rel, text) in self.runtime_sources(&ADDRESS_SCOPE)? {
+            out.extend(source_checks::address_problems(
+                &rel, &text, &image, &allow, &mut used,
+            ));
         }
         for (file, name, value) in allow.difference(&used) {
             let value = value.map_or("table".to_owned(), |v| format!("{v:#X}"));
@@ -267,19 +257,27 @@ impl Workspace {
         Ok(out)
     }
 
-    fn layout_problems(&self) -> Result<Vec<String>> {
-        let files = self.named_sources(&LAYOUT_SCOPE)?;
+    fn layout_problems(
+        &self,
+        files: &[(String, String)],
+        table: &source_checks::ConstTable,
+    ) -> Result<Vec<String>> {
         Ok(source_checks::layout_problems(
-            &files,
+            files,
+            table,
             ALLOWLIST,
             &self.allowlist("layout")?,
         ))
     }
 
-    fn compare_problems(&self) -> Result<Vec<String>> {
-        let files = self.named_sources(&LAYOUT_SCOPE)?;
+    fn compare_problems(
+        &self,
+        files: &[(String, String)],
+        table: &source_checks::ConstTable,
+    ) -> Result<Vec<String>> {
         Ok(source_checks::compare_problems(
-            &files,
+            files,
+            table,
             &["crates/netauth/"],
             ALLOWLIST,
             &self.allowlist("compare")?,
@@ -287,8 +285,8 @@ impl Workspace {
     }
 
     fn unsafe_problems(&self) -> Result<Vec<String>> {
-        let allow = source_checks::parse_path_list(&self.read_text(UNSAFE_ALLOWLIST)?);
-        let files = self.named_sources(&["crates/blackops3patch/src"])?;
+        let allow = source_checks::parse_list(&self.read_text(UNSAFE_ALLOWLIST)?);
+        let files = self.runtime_sources(&["crates/blackops3patch/src"])?;
         Ok(source_checks::unsafe_problems(
             &files,
             "crates/blackops3patch/src/",
@@ -298,13 +296,22 @@ impl Workspace {
     }
 
     fn risky_call_problems(&self) -> Result<Vec<String>> {
-        let allow = source_checks::parse_path_list(&self.read_text(RISKY_CALLS)?);
-        let files = self.named_sources(&RISKY_SCOPE)?;
+        let allow = source_checks::parse_list(&self.read_text(RISKY_CALLS)?);
+        let files = self.runtime_sources(&RISKY_SCOPE)?;
         Ok(source_checks::risky_call_problems(
             &files,
             RISKY_CALLS,
             &allow,
         ))
+    }
+
+    fn launch_option_problems(&self) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for name in source_checks::LAUNCH_OPTION_DOCS {
+            let text = self.read_text(name)?;
+            out.extend(source_checks::launch_option_problems(name, &text));
+        }
+        Ok(out)
     }
 
     fn version_doc_problems(&self) -> Result<Vec<String>> {
@@ -320,16 +327,12 @@ impl Workspace {
     }
 
     fn activity_record_problems(&self) -> Result<Vec<String>> {
-        let activity_path = self.root.join(crate::protections::ACTIVITY_PATH);
-        let records =
-            source_checks::activity_records(&self.read_text(crate::protections::ACTIVITY_PATH)?);
-        let sources: Vec<(String, String)> = self
-            .dll_runtime_sources()?
-            .into_iter()
-            .filter(|(file, _)| *file != activity_path)
-            .map(|(file, text)| (self.rel(&file), text))
-            .collect();
+        let activity = self.read_text(crate::protections::ACTIVITY_PATH)?;
+        let records = crate::protections::activity_ids(&activity);
+        let mut sources = self.runtime_sources(&["crates/blackops3patch/src"])?;
+        sources.retain(|(rel, _)| rel != crate::protections::ACTIVITY_PATH);
         let mut out = source_checks::unbumped_activity_records(&records, &sources);
+        out.extend(source_checks::unpinned_input_classes(&activity, &sources));
         out.extend(source_checks::uncalled_sites(
             &self.read_text(crate::protections::SITES_PATH)?,
             &sources,
@@ -337,35 +340,45 @@ impl Workspace {
         Ok(out)
     }
 
-    fn devdump_problems(&self) -> Result<Vec<String>> {
+    fn game_file_problems(&self) -> Result<Vec<String>> {
         let mut out =
-            source_checks::devdump_ignore_problems(".gitignore", &self.read_text(".gitignore")?);
+            source_checks::game_file_ignore_problems(".gitignore", &self.read_text(".gitignore")?);
         for f in source_checks::workflow_files(&self.root) {
             let text = read_file(&f)?;
             out.extend(source_checks::workflow_problems(&self.rel(&f), &text));
         }
-        let ls = Process::new("git")
-            .args(["ls-files", "--full-name", "--", ":/"])
-            .current_dir(&self.root)
-            .output();
-        match ls {
-            Ok(o) if o.status.success() => out.extend(source_checks::tracked_devdump_problems(
-                &String::from_utf8_lossy(&o.stdout),
-            )),
-            _ => eprintln!("check: git ls-files unavailable; tracked devdumps not checked"),
-        }
         Ok(out)
     }
 
+    fn tracked_files(&self) -> Result<String> {
+        capture(
+            Process::new("git")
+                .args(["ls-files", "-z", "--full-name", "--", ":/"])
+                .current_dir(&self.root),
+        )
+    }
+
     fn dependency_problems(&self) -> Result<Vec<String>> {
-        let allowed = deps::parse_allowlist(&self.read_text("xtask/allowed-deps.txt")?);
+        let allowed = source_checks::parse_list(&self.read_text("xtask/allowed-deps.txt")?);
         let mut found = BTreeSet::new();
         for p in plan::ALLOWLISTED_PACKAGES {
             let out = capture(&mut self.cargo_cmd(&plan::tree_args(p, self.locked)))?;
             found.extend(deps::parse_tree(&out));
         }
-        Ok(deps::unexpected(&found, &allowed))
+        Ok(deps::allowlist_problems(&found, &allowed))
     }
+}
+
+fn ok_line(fast: bool, skipped: &[&str]) -> String {
+    let mut line = "check: ok".to_owned();
+    if fast {
+        line.push_str(" (fast: no clippy, UI checks or IPC bindings)");
+    }
+    if !skipped.is_empty() {
+        line.push_str(", but skipped ");
+        line.push_str(&skipped.join(", "));
+    }
+    line
 }
 
 const ALLOWLIST: &str = "xtask/literal-allowlist.txt";
@@ -401,32 +414,19 @@ const RISKY_SCOPE: [&str; 8] = [
     "crates/pe/src",
 ];
 
-const TEST_SUPPORT_FILES: [&str; 2] = [
+const TEST_SUPPORT_FILES: [&str; 3] = [
+    "crates/contracts/src/test_dir.rs",
     "crates/pe/src/test_image.rs",
-    "crates/netauth-engine/src/testkit",
+    "crates/netauth-engine/src/testkit/",
 ];
 
 const UI_TSC: &str = "node_modules/typescript/package.json";
 
 const UI_FMT: &str = "node_modules/oxfmt/package.json";
 
-const FORMATTED_DIRS: [&str; 2] = [plan::UI_DIR, plan::WEBSITE_DIR];
-
-fn ui_typecheck_steps(installed: bool) -> Vec<&'static [&'static str]> {
-    bun_steps(installed, &["run", "typecheck"])
-}
-
-fn ui_format_steps(installed: bool) -> Vec<&'static [&'static str]> {
-    bun_steps(installed, &["run", "fmt:check"])
-}
-
-fn bun_steps(installed: bool, script: &'static [&'static str]) -> Vec<&'static [&'static str]> {
-    const INSTALL: &[&str] = &["install", "--frozen-lockfile"];
-    if installed {
-        vec![script]
-    } else {
-        vec![INSTALL, script]
-    }
+fn bun_steps(installed: bool, script: &str) -> Vec<Vec<&str>> {
+    let install = (!installed).then(|| vec!["install", "--frozen-lockfile"]);
+    install.into_iter().chain([vec!["run", script]]).collect()
 }
 
 #[cfg(test)]
@@ -442,30 +442,37 @@ mod tests {
     }
 
     #[test]
-    fn ui_typecheck_installs_only_when_node_modules_is_missing() {
-        assert_eq!(
-            ui_typecheck_steps(false),
-            [&["install", "--frozen-lockfile"][..], &["run", "typecheck"]]
-        );
-        assert_eq!(ui_typecheck_steps(true), [&["run", "typecheck"][..]]);
+    fn the_last_line_names_every_skipped_check() {
+        assert_eq!(ok_line(false, &[]), "check: ok");
+        assert_eq!(ok_line(false, &["a", "b"]), "check: ok, but skipped a, b");
+        let fast = ok_line(true, &["a"]);
+        assert!(fast.contains("(fast: ") && fast.ends_with(", but skipped a"));
     }
 
     #[test]
-    fn ui_format_installs_only_when_the_formatter_is_missing() {
+    fn a_ui_check_installs_only_when_its_tool_is_missing() {
+        assert_eq!(bun_steps(true, "typecheck"), [["run", "typecheck"]]);
         assert_eq!(
-            ui_format_steps(false),
-            [&["install", "--frozen-lockfile"][..], &["run", "fmt:check"]]
+            bun_steps(false, "typecheck"),
+            [["install", "--frozen-lockfile"], ["run", "typecheck"]]
         );
-        assert_eq!(ui_format_steps(true), [&["run", "fmt:check"][..]]);
+    }
+
+    #[test]
+    fn a_format_failure_in_one_ui_project_does_not_hide_the_other() {
+        let mut ws = Workspace::locate().unwrap();
+        ws.root = crate::test_dir::TempDir::new("no-ui").to_path_buf();
+        let failed = ws.ui_formats().map(|(name, r)| (name, r.is_err()));
+        let want = plan::BUN_DIRS.map(|dir| (format!("format of {dir}"), true));
+        assert_eq!(failed, want);
     }
 
     #[test]
     fn both_ui_projects_have_the_format_check_script() {
-        for pkg in [
-            include_str!("../../../installer/ui/package.json"),
-            include_str!("../../../website/package.json"),
-        ] {
-            assert!(pkg.contains(r#""fmt:check": "oxfmt --check""#));
+        let ws = Workspace::locate().unwrap();
+        for dir in plan::BUN_DIRS {
+            let pkg = ws.read_text(&format!("{dir}/package.json")).unwrap();
+            assert!(pkg.contains(r#""fmt:check": "oxfmt --check""#), "{dir}");
         }
     }
 

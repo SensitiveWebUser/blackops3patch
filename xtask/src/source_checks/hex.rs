@@ -3,8 +3,9 @@
 
 use std::collections::BTreeSet;
 
+use super::consts::literal_consts_in;
+use super::runtime_code;
 use super::tok::{self, Tok};
-use super::{lex, strip_test_items};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Image {
@@ -47,7 +48,8 @@ pub struct AddressHit {
     pub owner: Option<(String, Option<u128>)>,
 }
 
-fn joined(t: &[Tok<'_>]) -> String {
+/// The text of the tokens of an expression.
+pub(super) fn joined(t: &[Tok<'_>]) -> String {
     let mut out = String::new();
     for (k, x) in t.iter().enumerate() {
         let prev = k.checked_sub(1).and_then(|p| t.get(p));
@@ -81,10 +83,34 @@ fn in_expr(t: &[Tok<'_>], k: usize) -> usize {
         "&" | "|" if next == Some(x.text) => 0,
         "-" if next == Some(">") => 0,
         "(" | ")" | "*" | "/" | "%" | "+" | "-" | "&" | "^" | "|" => 1,
-        "as" if next.is_some_and(|ty| tok::int_literal(&format!("0{ty}")).is_some()) => 2,
+        "as" if next.is_some_and(tok::is_cast_type) => 2,
         _ if x.is_number() && !tok::not_an_int(t, k) => 1,
         _ => 0,
     }
+}
+
+/// The parts of `t[a..b]` between empty brackets and brackets whose partner is outside it.
+fn balanced_pieces(t: &[Tok<'_>], a: usize, b: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = a;
+    for k in a..b {
+        let empty = |open: usize| {
+            t.get(open).is_some_and(|x| x.is("("))
+                && t.get(open.saturating_add(1)).is_some_and(|x| x.is(")"))
+        };
+        let cut = empty(k)
+            || k.checked_sub(1).is_some_and(empty)
+            || t.get(k).is_some_and(|x| {
+                (x.is("(") && tok::closer(t, k, "(", ")").is_none_or(|c| c >= b))
+                    || (x.is(")") && tok::opener(t, k, "(", ")").is_none_or(|o| o < a))
+            });
+        if cut {
+            out.push((from, k));
+            from = k.saturating_add(1);
+        }
+    }
+    out.push((from, b));
+    out
 }
 
 fn expr_runs(t: &[Tok<'_>]) -> Vec<(usize, usize)> {
@@ -103,10 +129,8 @@ fn expr_runs(t: &[Tok<'_>]) -> Vec<(usize, usize)> {
             k = k.saturating_add(1);
             continue;
         }
-        let (mut a, mut b) = (k, end);
-        loop {
-            let before = (a, b);
-            while t.get(a).is_some_and(|x| !(x.is_number() || x.is("("))) && a < b {
+        for (mut a, mut b) in balanced_pieces(t, k, end) {
+            while a < b && t.get(a).is_some_and(|x| !(x.is_number() || x.is("("))) {
                 a = a.saturating_add(1);
             }
             while b > a
@@ -115,25 +139,10 @@ fn expr_runs(t: &[Tok<'_>]) -> Vec<(usize, usize)> {
             {
                 b = b.saturating_sub(1);
             }
-            if t.get(a).is_some_and(|x| x.is("("))
-                && tok::closer(t, a, "(", ")").is_none_or(|c| c >= b)
-            {
-                a = a.saturating_add(1);
+            let span = t.get(a..b).unwrap_or(&[]);
+            if span.iter().filter(|x| x.is_number()).count() >= 2 {
+                out.push((a, b));
             }
-            if b > a
-                && t.get(b.saturating_sub(1)).is_some_and(|x| x.is(")"))
-                && tok::opener(t, b.saturating_sub(1), "(", ")").is_none_or(|o| o < a)
-            {
-                b = b.saturating_sub(1);
-            }
-            if (a, b) == before {
-                break;
-            }
-        }
-        let span = t.get(a..b).unwrap_or(&[]);
-        let numbers = span.iter().filter(|x| x.is_number()).count();
-        if numbers >= 2 {
-            out.push((a, b));
         }
         k = end;
     }
@@ -141,10 +150,6 @@ fn expr_runs(t: &[Tok<'_>]) -> Vec<(usize, usize)> {
 }
 
 fn byte_array_value(t: &[Tok<'_>], open: usize) -> Option<(u128, usize)> {
-    let prev = open.checked_sub(1).and_then(|p| t.get(p));
-    if prev.is_some_and(|p| p.is_ident() || p.is(")") || p.is("]")) {
-        return None;
-    }
     let args = tok::call_args(t, open);
     if args.len() != 4 && args.len() != 8 {
         return None;
@@ -170,7 +175,7 @@ fn byte_array_value(t: &[Tok<'_>], open: usize) -> Option<(u128, usize)> {
 }
 
 pub fn address_literals(contents: &str, image: &Image) -> Vec<AddressHit> {
-    let code = lex::rust_code(&strip_test_items(contents));
+    let code = runtime_code(contents);
     let t = tok::tokens(&code);
     let consts = tok::const_items(&t);
     let owner = |k: usize| {
@@ -211,7 +216,7 @@ pub fn address_literals(contents: &str, image: &Image) -> Vec<AddressHit> {
             push(&mut out, k, x.text.to_owned(), v);
         }
     }
-    let named: Vec<super::consts::LiteralConst> = super::consts::literal_consts("", contents);
+    let named = literal_consts_in("", &t);
     for (k, x) in t.iter().enumerate() {
         let back = |n: usize| k.checked_sub(n).and_then(|p| t.get(p));
         let ctor = back(2).is_some_and(|c| {
@@ -280,7 +285,7 @@ pub fn address_problems(
         out.push(format!(
             "{rel}:{}: `{}` ({value}) looks like a game address or size. Move it to crates/game-data \
              (addr for RVAs, layout for offsets/strides/sizes, caps for limits) and pin it in \
-             xtask/src/locate/real_image.rs. Only if it is not game-derived: make it the whole \
+             xtask/src/locate/real_image/. Only if it is not game-derived: make it the whole \
              initializer of a named const and add `{rel} <NAME> {value} address` to xtask/literal-allowlist.txt",
             hit.line, hit.text
         ));
@@ -373,6 +378,13 @@ mod tests {
     }
 
     #[test]
+    fn absolute_addresses_run_from_the_base_to_the_end_of_the_image() {
+        let (base, end) = (u128::from(IMAGE.base), u128::from(IMAGE.rva_end));
+        assert!(IMAGE.holds(base) && IMAGE.holds(base + end - 1));
+        assert!(!IMAGE.holds(base - 1) && !IMAGE.holds(base + end));
+    }
+
+    #[test]
     fn an_rva_below_the_floor_is_found_in_an_address_constructor() {
         let src = "const H: Rva = Rva(0x1234);\nlet a = GAME.addr(0xF000);\n\
                    let b = Rva::new(4096);\nlet c = rva(0x2000);\n\
@@ -392,10 +404,17 @@ mod tests {
                    let e = u32::from_be_bytes([0x01, 0xEE, 0xA5, 0x60]);\n\
                    let f = [0x56, 0x34, 0x12, 0x40, 0x01, 0, 0, 0];\n\
                    let g = 1 << 4 | 2;\nlet h = [0x90, 0x90, 0x90, 0x90];\nlet i = x[0x10] + 4;\n\
-                   let j = 60 * 60 * 1000;\n";
+                   let j = 60 * 60 * 1000;\nreturn [0x60, 0xA5, 0xEE, 0x01];\n\
+                   let k = &mut [0x60, 0xA5, 0xEE, 0x01];\n\
+                   for b in [0x60, 0xA5, 0xEE, 0x01] {}\nlet l = x[0x60];\n\
+                   let m = (base + ((0x1EE << 16) | 0xA560)) as usize;\n\
+                   let n = read(m, 0x1EE << 16) + 4;\nlet o = ((0x1EE << 16) | 0xA560) as _;\n\
+                   let p = (base + 0x1EE * 0x1000) as usize;\n\
+                   let q = base() + 0x1EE * 0x1000;\n\
+                   let r = base() as usize + ((0x1EE << 16) | 0xA560);\n";
         assert_eq!(
             hits(src).iter().map(|h| h.0).collect::<Vec<_>>(),
-            [1, 2, 3, 4, 5, 6, 10]
+            [1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20]
         );
     }
 

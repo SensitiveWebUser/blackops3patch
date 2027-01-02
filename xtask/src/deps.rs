@@ -33,19 +33,14 @@ pub fn parse_tree(output: &str) -> BTreeSet<String> {
         .collect()
 }
 
-pub fn parse_allowlist(text: &str) -> BTreeSet<String> {
-    text.lines()
-        .map(|l| l.split('#').next().unwrap_or("").trim())
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-pub fn unexpected(found: &BTreeSet<String>, allowed: &BTreeSet<String>) -> Vec<String> {
-    found
+pub fn allowlist_problems(found: &BTreeSet<String>, allowed: &BTreeSet<String>) -> Vec<String> {
+    let new = found
         .difference(allowed)
-        .map(|n| format!("dependency `{n}` is not in xtask/allowed-deps.txt"))
-        .collect()
+        .map(|n| format!("dependency `{n}` is not in xtask/allowed-deps.txt"));
+    let stale = allowed
+        .difference(found)
+        .map(|n| format!("xtask/allowed-deps.txt: `{n}` is no longer a dependency; remove it"));
+    new.chain(stale).collect()
 }
 
 #[cfg(test)]
@@ -109,21 +104,12 @@ fwd v0.0.1 (C:/w/crates/fwd)
     }
 
     #[test]
-    fn allowlist_ignores_comments_and_blank_lines() {
-        let text = "# header\n\nzeroize\n  minhook   # build of MinHook only\nwindows-sys\n";
-        assert_eq!(
-            parse_allowlist(text),
-            set(&["minhook", "windows-sys", "zeroize"])
-        );
-    }
-
-    #[test]
-    fn unexpected_names_are_reported_sorted() {
+    fn new_and_stale_names_are_reported_sorted() {
         let found = set(&["zeroize", "evil", "aaa"]);
-        let allowed = set(&["zeroize"]);
-        let p = unexpected(&found, &allowed);
-        assert_eq!(p.len(), 2);
+        let p = allowlist_problems(&found, &set(&["gone", "zeroize"]));
+        assert_eq!(p.len(), 3, "{p:?}");
         assert!(p[0].contains("aaa") && p[1].contains("evil"), "{p:?}");
-        assert!(unexpected(&set(&["zeroize"]), &allowed).is_empty());
+        assert!(p[2].contains("`gone` is no longer"), "{p:?}");
+        assert!(allowlist_problems(&found, &found).is_empty());
     }
 }

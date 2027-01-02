@@ -3,11 +3,12 @@
 
 use std::collections::BTreeSet;
 
-use super::consts::{ConstTable, literal_consts, substituted};
-use super::hex::AddressAllowlist;
-use super::layout::LayoutHit;
-use super::tok::{self, Tok, call_args, tokens};
-use super::{lex, strip_test_items};
+use super::consts::{ConstTable, substituted};
+use super::hex::{AddressAllowlist, joined};
+use super::layout::{LayoutHit, unlisted};
+use super::patterns::pattern_spans;
+use super::runtime_code;
+use super::tok::{self, Operand, Tok, tokens};
 
 const FLOOR: u128 = 1000;
 
@@ -20,18 +21,17 @@ fn big_decimal(t: &[Tok<'_>], k: usize) -> bool {
         && matches!(tok::int_literal(x.text), Some((v, 10)) if v >= FLOOR)
 }
 
-/// Whether the number at `k` is an operand of `==`, `!=`, `<`, `<=`, `>` or `>=`. Shifts,
-/// arrows, match arrows and const generics (`Line::<1200>`, `Line<1200>`) do not count.
-fn compared(t: &[Tok<'_>], k: usize) -> bool {
+fn big_sum(o: &Operand<'_, '_>) -> bool {
+    o.value >= FLOOR && !o.sum.first().is_some_and(Tok::is_hex)
+}
+
+/// Whether `o` is an operand of `==`, `!=`, `<`, `<=`, `>` or `>=`. Shifts, arrows, match arrows
+/// and const generics (`Line::<1200>`, `Line<1200>`) do not count.
+fn compared(t: &[Tok<'_>], o: &Operand<'_, '_>) -> bool {
     let at = |n: Option<usize>| n.and_then(|n| t.get(n));
     let is = |n: Option<usize>, s: &str| at(n).is_some_and(|x| x.is(s));
-    let start = (0..k)
-        .rev()
-        .take_while(|&m| is(Some(m), "-"))
-        .last()
-        .unwrap_or(k);
-    let b = |n: usize| start.checked_sub(n);
-    let f = |n: usize| k.checked_add(n);
+    let b = |n: usize| o.from.checked_sub(n);
+    let f = |n: usize| o.to.checked_add(n);
     let type_name = at(b(2)).is_some_and(|x| {
         x.text.starts_with(|c: char| c.is_ascii_uppercase()) && !x.is_const_name()
     });
@@ -48,126 +48,43 @@ fn compared(t: &[Tok<'_>], k: usize) -> bool {
     } else {
         false
     };
-    let after = if is(f(1), "=") {
+    let after = if is(f(1), "=") || is(f(1), "!") {
         is(f(2), "=")
-    } else if is(f(1), "!") || is(f(1), "<") {
-        is(f(1), "!") && is(f(2), "=") || is(f(1), "<") && !is(f(2), "<")
+    } else if is(f(1), "<") {
+        !is(f(2), "<")
     } else if is(f(1), ">") {
-        !is(f(2), ">") && !(is(b(1), "<") && (is(b(2), "::") || generic_open))
+        !is(f(2), ">") && !generic_open
     } else {
         false
     };
     before || after
 }
 
-fn arm_start(t: &[Tok<'_>], arrow: usize) -> usize {
-    let mut from = arrow;
-    while let Some(p) = from.checked_sub(1) {
-        let opener = match t.get(p).map_or("", |x| x.text) {
-            ")" => tok::opener(t, p, "(", ")"),
-            "]" => tok::opener(t, p, "[", "]"),
-            "}" => tok::opener(t, p, "{", "}"),
-            "{" | "(" | "[" | "," | ";" => break,
-            ">" if p
-                .checked_sub(1)
-                .and_then(|e| t.get(e))
-                .is_some_and(|e| e.is("=")) =>
-            {
-                return block_end(t, from);
-            }
-            _ => Some(p),
-        };
-        let Some(at) = opener else { break };
-        from = at;
-    }
-    from
-}
-
-fn block_end(t: &[Tok<'_>], at: usize) -> usize {
-    let mut k = at;
-    while let Some(open) = (k..t.len()).find(|&n| t.get(n).is_some_and(|x| x.is("{")))
-        && let Some(close) = tok::closer(t, open, "{", "}")
-    {
-        k = close.saturating_add(1);
-        if !t.get(k).is_some_and(|x| x.is("else")) {
-            break;
-        }
-    }
-    k
-}
-
-fn let_pattern_end(t: &[Tok<'_>], at: usize) -> usize {
-    let mut depth = 0usize;
-    for (k, x) in t.iter().enumerate().skip(at.saturating_add(1)) {
-        match x.text {
-            "(" | "[" | "{" => depth = depth.saturating_add(1),
-            ")" | "]" | "}" => depth = depth.saturating_sub(1),
-            "=" if t
-                .get(k.saturating_sub(1))
-                .is_some_and(|p| p.is(".") && p.touches(x)) => {}
-            "=" | ":" | ";" if depth == 0 => return k,
-            _ => {}
-        }
-    }
-    t.len()
-}
-
-fn pattern_spans(t: &[Tok<'_>]) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    for (k, x) in t.iter().enumerate() {
-        if x.is("=") && t.get(k.saturating_add(1)).is_some_and(|g| g.is(">")) {
-            let from = arm_start(t, k);
-            let end = (from..k)
-                .find(|&g| t.get(g).is_some_and(|y| y.is("if")))
-                .unwrap_or(k);
-            out.push((from, end));
-        }
-        if x.is("let") {
-            out.push((k.saturating_add(1), let_pattern_end(t, k)));
-        }
-        if x.is("matches")
-            && t.get(k.saturating_add(1)).is_some_and(|b| b.is("!"))
-            && t.get(k.saturating_add(2)).is_some_and(|o| o.is("("))
-        {
-            let open = k.saturating_add(2);
-            let args = call_args(t, open);
-            let mut at = open.saturating_add(1);
-            for (n, a) in args.iter().enumerate() {
-                if n > 0 {
-                    let end = (0..a.len())
-                        .find(|&g| a.get(g).is_some_and(|y| y.is("if")))
-                        .unwrap_or(a.len());
-                    out.push((at, at.saturating_add(end)));
-                }
-                at = at.saturating_add(a.len()).saturating_add(1);
-            }
-        }
-    }
-    out
-}
-
 pub fn compare_hits(file: &str, contents: &str, table: &ConstTable) -> Vec<LayoutHit> {
-    let code = lex::rust_code(&strip_test_items(contents));
+    let code = runtime_code(contents);
     let raw = tokens(&code);
     let t = substituted(file, &raw, table);
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    let mut flag = |k: usize, what: &str| {
-        if let Some(x) = t.get(k)
+    let mut flag = |k: usize, what: &str, sum: &[Tok<'_>]| {
+        if let Some(x) = sum.first()
             && seen.insert(k)
         {
-            out.push(LayoutHit::at(x, format!("{what} {}", x.text)));
+            out.push(LayoutHit::at(x, format!("{what} {}", joined(sum))));
         }
     };
     for k in 0..t.len() {
-        if big_decimal(&t, k) && compared(&t, k) {
-            flag(k, "comparison with");
+        if let Some(o) = tok::operand(&t, k)
+            && (big_decimal(&t, k) || big_sum(&o))
+            && (compared(&t, &o) || o.bounds_contains(&t))
+        {
+            flag(k, "comparison with", o.sum);
         }
     }
     for (a, b) in pattern_spans(&t) {
         for k in a..b {
             if big_decimal(&t, k) {
-                flag(k, "pattern");
+                flag(k, "pattern", t.get(k..=k).unwrap_or(&[]));
             }
         }
     }
@@ -177,49 +94,35 @@ pub fn compare_hits(file: &str, contents: &str, table: &ConstTable) -> Vec<Layou
 
 pub fn compare_problems(
     files: &[(String, String)],
+    table: &ConstTable,
     exempt_dirs: &[&str],
     own_path: &str,
     own: &AddressAllowlist,
 ) -> Vec<String> {
-    let table = ConstTable::new(
-        files
-            .iter()
-            .flat_map(|(rel, text)| literal_consts(rel, text)),
-    );
-    let mut used = BTreeSet::new();
-    let mut out = Vec::new();
-    for (rel, text) in files {
-        for hit in compare_hits(rel, text, &table) {
-            if let Some(d) = &hit.konst {
-                if exempt_dirs.iter().any(|dir| d.file.starts_with(dir)) {
-                    continue;
-                }
-                let key = (d.file.clone(), d.name.clone(), Some(d.value));
-                if own.contains(&key) {
-                    used.insert(key);
-                    continue;
-                }
-            }
-            out.push(format!(
-                "{rel}:{}: decimal {}. Game layout values, protocol constants and limits belong \
-                 in crates/game-data (layout, netproto, caps), pinned by a real-image test; use \
-                 the named value here. A number we chose (a timeout, our own buffer) goes in a \
-                 named const with a `compare` row in {own_path}",
-                hit.line, hit.what
-            ));
-        }
-    }
-    for (file, name, value) in own.difference(&used) {
+    let (hits, stale) = unlisted(files, exempt_dirs, own, |rel, text| {
+        compare_hits(rel, text, table)
+    });
+    let new = hits.into_iter().map(|(rel, hit)| {
+        format!(
+            "{rel}:{}: decimal {}. Game layout values, protocol constants and limits belong in \
+             crates/game-data (layout, netproto, caps), pinned by a real-image test; use the named \
+             value here. A number we chose (a timeout, our own buffer) goes in a named const with \
+             a `compare` row in {own_path}",
+            hit.line, hit.what
+        )
+    });
+    let stale = stale.into_iter().map(|(file, name, value)| {
         let value = value.map_or("table".to_owned(), |v| v.to_string());
-        out.push(format!(
+        format!(
             "{own_path}: `{file} {name} {value}` is compared or matched nowhere; remove `compare`"
-        ));
-    }
-    out
+        )
+    });
+    new.chain(stale).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::consts::literal_consts;
     use super::*;
 
     fn whats(src: &str) -> Vec<String> {
@@ -265,6 +168,65 @@ mod tests {
         assert_eq!(
             whats(src),
             [1000, 2000, 3000, 4000].map(|n| format!("comparison with {n}"))
+        );
+    }
+
+    #[test]
+    fn a_cast_or_brackets_do_not_hide_a_comparison() {
+        let src = "const LIMIT: usize = 1000;\nfn f() { if LIMIT as usize <= n {} if 2000 as u32 > n {} \
+                   if (3000 as usize) < n {} if n > (LIMIT as usize) {} if n == (-4000) {} \
+                   g(5000 as usize) < n; g::<u8>(5000) < n; x[i](5000) < n; if (5000, 1) == n {} }";
+        let table = ConstTable::new(literal_consts("a.rs", src));
+        let mut hits: Vec<String> = compare_hits("a.rs", src, &table)
+            .into_iter()
+            .map(|h| h.what)
+            .collect();
+        hits.dedup();
+        assert_eq!(
+            hits,
+            [
+                "comparison with 1000 (const LIMIT)",
+                "comparison with 2000 as u32",
+                "comparison with 3000 as usize",
+                "comparison with 4000"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_range_that_contains_is_called_on_is_a_comparison() {
+        let src = "fn f() { (1..=1001).contains(&x); (1002..).contains(&x); (a..1003).contains(&x); \
+                   (1..f(2000)).contains(&x); (1..b + 2000).contains(&x); (1..2000).len(); }";
+        assert_eq!(
+            whats(src),
+            [1001, 1002, 1003].map(|n| format!("comparison with {n}"))
+        );
+    }
+
+    #[test]
+    fn a_comparison_with_numbers_only_is_found_by_its_value() {
+        let src = "const CAP: usize = 4 * 1024;\nconst N: usize = 600;\n\
+                   fn f() { if n > CAP {} if n > 4 * 1024 {} if 1 << 12 <= n {} if (2 * 600) < n {} if n > 3000 / 8 {} \
+                   if n > 4 * 200 {} if n > 2 * N {} if n > 2 * 600 + x {} if x + 2 * 600 > n {} \
+                   if n > 0x10 * 100 {} if n > 4 * 0x400 {} \
+                   if a && 700 * 2 < n {} if a || 800 * 2 < n {} if a & 900 * 2 < n {} }";
+        let table = ConstTable::new(literal_consts("a.rs", src));
+        let hits: Vec<String> = compare_hits("a.rs", src, &table)
+            .into_iter()
+            .map(|h| h.what)
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                "comparison with 1 << 12",
+                "comparison with 2 * 600",
+                "comparison with 3000 / 8",
+                "comparison with 4 * 0x400",
+                "comparison with 4 * 1024",
+                "comparison with 4096 (const CAP)",
+                "comparison with 700 * 2",
+                "comparison with 800 * 2"
+            ]
         );
     }
 
@@ -413,7 +375,13 @@ mod tests {
             ),
         ]
         .into();
-        let p = compare_problems(&files, &["crates/n/"], "list", &own);
+        let p = compare_problems(
+            &files,
+            &ConstTable::from_files(&files),
+            &["crates/n/"],
+            "list",
+            &own,
+        );
         assert_eq!(p.len(), 2, "{p:?}");
         assert!(p.iter().any(|m| m.contains("x.rs:2") && m.contains("1234")));
         assert!(p.iter().any(|m| m.contains("GONE 7000")));

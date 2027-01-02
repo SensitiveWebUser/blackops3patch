@@ -6,7 +6,7 @@ use super::{is_ident_byte, lex, whole_ident_at};
 const SPDX_TEXT: &str = "SPDX-License-Identifier: AGPL-3.0-or-later";
 const COPYRIGHT_TEXT: &str = "Copyright (C) 2026 The BlackOps3Patch Authors";
 
-const HEADER_EXCLUDED_DIRS: [&str; 6] = ["target", "node_modules", "out", "dist", "gen", "assets"];
+const HEADER_EXCLUDED_DIRS: [&str; 4] = ["out", "dist", "gen", "assets"];
 
 fn header_comment_style(rel: &str) -> Option<(&'static str, &'static str, bool)> {
     if rel.split('/').any(|c| HEADER_EXCLUDED_DIRS.contains(&c)) {
@@ -52,15 +52,65 @@ pub fn license_header_violation(rel: &str, contents: &str) -> Option<String> {
     })
 }
 
+/// True for every file that needs a licence header, except the protection manifests.
 pub fn comment_rule_applicable(rel: &str) -> bool {
-    if rel.split('/').any(|c| HEADER_EXCLUDED_DIRS.contains(&c)) {
-        return false;
+    license_header_applicable(rel) && !rel.starts_with("protections/")
+}
+
+/// Whether no quoted string is open at the end of `text`.
+fn quotes_closed(text: &str) -> bool {
+    let mut open = None;
+    let mut escaped = false;
+    for c in text.chars() {
+        match open {
+            _ if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(q) if c == q => open = None,
+            None if matches!(c, '"' | '\'') => open = Some(c),
+            _ => {}
+        }
     }
-    let name = rel.rsplit('/').next().unwrap_or(rel);
-    matches!(
-        name.rsplit_once('.').map(|(_, e)| e),
-        Some("rs" | "js" | "jsx" | "mjs" | "ts" | "tsx" | "mts" | "cts")
-    )
+    open.is_none()
+}
+
+/// Each line of a whole-line `#` comment, and of a trailing one: its `#` follows a space and is
+/// outside a string, or no quote comes after it.
+fn hash_comments(contents: &str) -> impl Iterator<Item = (usize, &str)> {
+    contents.lines().zip(1..).filter_map(|(text, line)| {
+        let (at, _) = text.match_indices('#').find(|(at, _)| {
+            let (before, after) = text.split_at(*at);
+            before.trim().is_empty()
+                || before.ends_with([' ', '\t'])
+                    && (!after.contains(['"', '\'', '`']) || quotes_closed(before))
+        })?;
+        Some((line, text.split_at(at).1))
+    })
+}
+
+/// Each line of the comments between `open` and `close`.
+fn block_comments(contents: &str, open: &str, close: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut line = 1usize;
+    let mut rest = contents;
+    while let Some((before, after)) = rest.split_once(open) {
+        line += before.matches('\n').count();
+        let (comment, next) = after.split_once(close).unwrap_or((after, ""));
+        out.extend((line..).zip(comment.split('\n').map(str::to_owned)));
+        line += comment.matches('\n').count();
+        rest = next;
+    }
+    out
+}
+
+fn comments(rel: &str, contents: &str) -> Vec<(usize, String)> {
+    match header_comment_style(rel) {
+        Some(("# ", ..)) => hash_comments(contents)
+            .map(|(line, text)| (line, text.to_owned()))
+            .collect(),
+        Some(("/* ", ..)) => block_comments(contents, "/*", "*/"),
+        Some(("<!-- ", ..)) => block_comments(contents, "<!--", "-->"),
+        _ => lex::lex(contents, !rel.ends_with(".rs")).comments,
+    }
 }
 
 fn in_game_image(v: u64) -> bool {
@@ -96,9 +146,9 @@ fn bare_address(comment: &str) -> bool {
     let mut i = 0usize;
     while i < b.len() {
         let before = i.checked_sub(1).and_then(|k| b.get(k)).copied();
+        let labelled = after_re_label(comment, i);
         let starts = b.get(i).is_some_and(u8::is_ascii_hexdigit)
-            && (!before.is_some_and(|x| is_ident_byte(x) || x == b'.')
-                || after_re_label(comment, i));
+            && (labelled || !before.is_some_and(|x| is_ident_byte(x) || x == b'.'));
         if !starts {
             i += 1;
             continue;
@@ -122,7 +172,7 @@ fn bare_address(comment: &str) -> bool {
         let bounded = !b.get(end).copied().is_some_and(is_ident_byte);
         let has_digit = run.bytes().any(|x| x.is_ascii_digit());
         let has_letter = run.bytes().any(|x| x.is_ascii_alphabetic());
-        let hex = run.len() >= 6 && has_digit && (has_letter || suffix_h);
+        let hex = run.len() >= 6 && (labelled || has_digit && (has_letter || suffix_h));
         let decimal = !has_letter && !suffix_h && run.len() >= 7 && !round_number(run);
         let value = if hex {
             u64::from_str_radix(run, 16).ok()
@@ -180,13 +230,12 @@ fn has_whole_word(text: &str, word: &str, ignore_case: bool) -> bool {
 fn comment_problems(comment: &str) -> Vec<&'static str> {
     let b = comment.as_bytes();
     let byte = |i: usize| b.get(i).copied();
-    let ident_byte = is_ident_byte;
     let mut out = Vec::new();
 
     let address = (0..b.len()).any(|i| {
         byte(i) == Some(b'0')
             && matches!(byte(i + 1), Some(b'x' | b'X'))
-            && !(i > 0 && byte(i - 1).is_some_and(ident_byte))
+            && !(i > 0 && byte(i - 1).is_some_and(is_ident_byte))
             && b.get(i + 2..).is_some_and(|rest| {
                 let digits: Vec<u8> = rest
                     .iter()
@@ -213,17 +262,19 @@ fn comment_problems(comment: &str) -> Vec<&'static str> {
         || comment.contains("docs/")
         || comment.match_indices(".md").any(|(i, _)| {
             i > 0
-                && byte(i - 1).is_some_and(|x| ident_byte(x) || x == b'-')
-                && !after(i, 3).is_some_and(ident_byte)
+                && byte(i - 1).is_some_and(|x| is_ident_byte(x) || x == b'-')
+                && !after(i, 3).is_some_and(is_ident_byte)
         })
         || comment.match_indices(".cpp").any(|(i, _)| {
-            i > 0 && byte(i - 1).is_some_and(ident_byte) && !after(i, 4).is_some_and(ident_byte)
+            i > 0
+                && byte(i - 1).is_some_and(is_ident_byte)
+                && !after(i, 4).is_some_and(is_ident_byte)
         })
         || OLD_TREE_MARKERS.iter().any(|m| comment.contains(m))
         || [".h", ".hpp"].iter().any(|ext| {
             comment.match_indices(ext).any(|(i, _)| {
                 i > 0
-                    && byte(i - 1).is_some_and(ident_byte)
+                    && byte(i - 1).is_some_and(is_ident_byte)
                     && after(i, ext.len()) == Some(b':')
                     && after(i, ext.len() + 1).is_some_and(|x| x.is_ascii_digit())
             })
@@ -233,7 +284,7 @@ fn comment_problems(comment: &str) -> Vec<&'static str> {
     }
 
     let old_code = comment.match_indices("C++").any(|(i, _)| {
-        !(i > 0 && byte(i - 1).is_some_and(ident_byte))
+        !(i > 0 && byte(i - 1).is_some_and(is_ident_byte))
             && (after(i, 3) == Some(b':') || comment[..i].to_ascii_lowercase().ends_with("the "))
     });
     if old_code {
@@ -260,17 +311,16 @@ pub fn manifest_prose_problems(text: &str) -> Vec<&'static str> {
     found
 }
 
+/// One line for each comment in `contents` with words that do not belong in one.
 pub fn comment_violations(rel: &str, contents: &str) -> Vec<String> {
-    let js = !rel.ends_with(".rs");
-    lex::lex(contents, js)
-        .comments
+    comments(rel, contents)
         .into_iter()
         .filter_map(|(line, text)| {
             let found = comment_problems(&text);
             (!found.is_empty()).then(|| {
                 format!(
-                    "{rel}:{line}: comment contains {}; say the reason in plain words, game \
-                     addresses and document references do not belong in comments",
+                    "{rel}:{line}: comment contains {}; game addresses and document references do \
+                     not belong in comments (AGENTS.md, Comments)",
                     found.join(", ")
                 )
             })
@@ -332,14 +382,11 @@ mod tests {
     #[test]
     fn excluded_paths_and_other_file_kinds_are_skipped() {
         for p in [
-            "target/debug/build/x/out.rs",
-            "installer/ui/node_modules/dep/index.js",
             "out/blackops3patch.dll",
             "dist/app.js",
             "installer/ui/dist/assets/index.js",
             "installer/src-tauri/gen/schemas/x.rs",
             "installer/ui/src/gen/bindings.ts",
-            "installer/ui/node_modules/@types/react/index.d.ts",
             "installer/core/assets/t7.rs",
             "crates/game-data/tests/data/baseline.json",
             "Cargo.lock",
@@ -407,31 +454,27 @@ mod tests {
         assert!(license_header_violation("run.sh", &sh).is_none());
     }
 
-    fn comment_hits(rel: &str, src: &str) -> Vec<String> {
-        comment_violations(rel, src)
-    }
-
     #[test]
     fn a_game_address_in_a_comment_fails() {
-        let hits = comment_hits("a.rs", "fn f() {}\n// the table is at 0x1D1C594\n");
+        let hits = comment_violations("a.rs", "\n/// at 0x1D1C594.\nfn f() {}\n");
         assert_eq!(hits.len(), 1, "{hits:?}");
-        assert!(hits.iter().all(|h| h.starts_with("a.rs:2:")), "{hits:?}");
-        assert_eq!(
-            comment_hits("a.rs", "/// at 0x1d1c594.\nfn f() {}\n").len(),
-            1
+        assert!(
+            hits[0].starts_with("a.rs:2: comment contains a game address;"),
+            "{hits:?}"
         );
-        assert_eq!(comment_hits("a.rs", "//! 0X1_D1C_594\n").len(), 1);
-        assert!(comment_hits("a.rs", "// mask 0x1D1C\n").is_empty());
+        assert_eq!(comment_problems("/// at 0x1d1c594.").len(), 1);
+        assert_eq!(comment_problems("//! 0X1_D1C_594\n").len(), 1);
+        assert!(comment_problems("// mask 0x1D1C\n").is_empty());
     }
 
     #[test]
     fn only_hex_numbers_inside_the_game_image_count_as_addresses() {
-        assert!(comment_hits("a.rs", "// hash 0x272868BE\n").is_empty());
-        assert!(comment_hits("a.rs", "// status 0xC000001D\n").is_empty());
-        assert_eq!(comment_hits("a.rs", "// at 0x1D1C594\n").len(), 1);
-        assert_eq!(comment_hits("a.rs", "// at 0x2F44198\n").len(), 1);
-        assert_eq!(comment_hits("a.rs", "// at 0x1D75BFFF\n").len(), 1);
-        assert!(comment_hits("a.rs", "// at 0x1D75C000\n").is_empty());
+        assert!(comment_problems("// hash 0x272868BE\n").is_empty());
+        assert!(comment_problems("// status 0xC000001D\n").is_empty());
+        assert_eq!(comment_problems("// at 0x1D1C594\n").len(), 1);
+        assert_eq!(comment_problems("// at 0x2F44198\n").len(), 1);
+        assert_eq!(comment_problems("// at 0x1D75BFFF\n").len(), 1);
+        assert!(comment_problems("// at 0x1D75C000\n").is_empty());
     }
 
     #[test]
@@ -448,10 +491,13 @@ mod tests {
             "// loc_1EEA560:\n",
             "// FUN_141eea560\n",
             "// DAT_1EEA560 holds it\n",
+            "// sub_123456\n",
+            "// sub_5000000\n",
+            "// sub_ABCDEF\n",
             "// at 1EE_A560\n",
             "// at 0x1EE'A560\n",
         ] {
-            assert_eq!(comment_hits("a.rs", hit).len(), 1, "{hit}");
+            assert_eq!(comment_problems(hit).len(), 1, "{hit}");
         }
         for pass in [
             "// one 1000000 times\n",
@@ -465,7 +511,7 @@ mod tests {
             "// my_sub_1EEA560 or sub_12\n",
             "// a_bead_cafe_face\n",
         ] {
-            assert!(comment_hits("a.rs", pass).is_empty(), "{pass}");
+            assert!(comment_problems(pass).is_empty(), "{pass}");
         }
     }
 
@@ -494,10 +540,10 @@ mod tests {
             "// WEB-2 found it",
             "// (FIT-04)",
         ] {
-            assert_eq!(comment_hits("a.rs", c).len(), 1, "{c}");
+            assert_eq!(comment_problems(c).len(), 1, "{c}");
         }
-        assert!(comment_hits("a.rs", "// include windows.h first\n").is_empty());
-        assert!(comment_hits("a.rs", "// the mdbook theme\n").is_empty());
+        assert!(comment_problems("// include windows.h first\n").is_empty());
+        assert!(comment_problems("// the mdbook theme\n").is_empty());
         for c in [
             "// the VC++ runtime is linked statically",
             "// VC++: the redistributable",
@@ -509,7 +555,7 @@ mod tests {
             "// CLIENT-4 and FITS-2 are not labels",
             "// FIT-CORE alone",
         ] {
-            assert!(comment_hits("a.rs", c).is_empty(), "{c}");
+            assert!(comment_problems(c).is_empty(), "{c}");
         }
     }
 
@@ -533,8 +579,8 @@ mod tests {
 
     #[test]
     fn a_build_history_word_in_a_comment_fails() {
-        assert_eq!(comment_hits("a.rs", "// on February builds\n").len(), 1);
-        assert_eq!(comment_hits("a.rs", "// September only\n").len(), 1);
+        assert_eq!(comment_problems("// on February builds\n").len(), 1);
+        assert_eq!(comment_problems("// September only\n").len(), 1);
     }
 
     #[test]
@@ -548,7 +594,7 @@ mod tests {
             "let c = '/'; let d = '\\''; // fine\n",
             "fn f<'a>(x: &'a str) -> u32 { 0x1D1C594 } // ok\n",
         ] {
-            assert!(comment_hits("a.rs", src).is_empty(), "{src}");
+            assert!(comment_violations("a.rs", src).is_empty(), "{src}");
         }
         for src in [
             "const A = \"// DEV-12\"\n",
@@ -556,48 +602,92 @@ mod tests {
             "const A = `/* 0x1D1C594 */`\n",
             "const A = 0x1D1C594\n",
         ] {
-            assert!(comment_hits("a.js", src).is_empty(), "{src}");
+            assert!(comment_violations("a.js", src).is_empty(), "{src}");
         }
-    }
-
-    #[test]
-    fn a_protection_id_in_a_comment_passes() {
-        assert!(comment_hits("a.rs", "// STEAM-031 and NET-040 stay named\n").is_empty());
     }
 
     #[test]
     fn block_comments_are_read_and_report_their_own_line() {
         let src = "const A = 1\n/* first\n   second DEV-12 */\nconst B = 2\n";
-        let hits = comment_hits("a.js", src);
+        let hits = comment_violations("a.js", src);
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert!(hits[0].starts_with("a.js:3:"), "{hits:?}");
         let jsx = "<div>{/* spec \u{a7}9 */}</div>\n";
-        assert_eq!(comment_hits("a.jsx", jsx).len(), 1);
-        assert_eq!(comment_hits("a.tsx", jsx).len(), 1);
+        assert_eq!(comment_violations("a.jsx", jsx).len(), 1);
+        assert_eq!(comment_violations("a.tsx", jsx).len(), 1);
         let ts = "const n: Array<number> = [] // see docs/x\n";
-        assert_eq!(comment_hits("a.ts", ts).len(), 1);
+        assert_eq!(comment_violations("a.ts", ts).len(), 1);
         let rs = "/* a /* b */ 0x1D1C594 */\nfn f() {}\n";
-        assert_eq!(comment_hits("a.rs", rs).len(), 1);
+        assert_eq!(comment_violations("a.rs", rs).len(), 1);
+    }
+
+    #[test]
+    fn hash_comments_are_read_in_every_file_kind_that_has_them() {
+        for rel in [
+            "Cargo.toml",
+            "a.yml",
+            "a.yaml",
+            "a.sh",
+            "build",
+            ".githooks/pre-commit",
+            "docker/Dockerfile",
+        ] {
+            for bad in [
+                "a\n# see docs/x\n",
+                "a\n  #see docs/x\n",
+                "a\nk = \"v # w\" # see docs/x\n",
+                "a\nk\t# see docs/x\n",
+                "a\n# don't use docs/x\n",
+                "a\nk = 1 # don't use docs/x\n",
+                "a\nk = \"v \\\" # w\" # see `docs/x`\n",
+                "a\nk = 'v\\' # don't use docs/x\n",
+                "a\nname: Don't stop # see docs/x\n",
+            ] {
+                let hits = comment_violations(rel, bad);
+                assert_eq!(hits.len(), 1, "{rel} {bad}");
+                assert!(hits[0].starts_with(&format!("{rel}:2:")), "{hits:?}");
+            }
+            for good in [
+                "k = \"a # docs/x\"\n",
+                "k = \"a \\\" # docs/x\"\n",
+                "k = 'a # docs/x'\n",
+                "echo ${x#docs/x} $#docs/x\n",
+                "k = \"docs/x\" # a note\n",
+            ] {
+                assert!(comment_violations(rel, good).is_empty(), "{rel} {good}");
+            }
+        }
+    }
+
+    #[test]
+    fn css_and_html_comments_are_read() {
+        let css = "a { b: url(docs/x); } /* one */\n/* two\n docs/x */\nc {}\n/* docs/y */\n";
+        let html =
+            "<a href=\"docs/x\"></a><!-- one -->\n<!-- two\n docs/x -->\n<p>\n<!-- docs/y -->\n";
+        for (rel, src) in [("a.css", css), ("a.html", html)] {
+            let hits = comment_violations(rel, src);
+            assert_eq!(hits.len(), 2, "{hits:?}");
+            assert!(hits[0].starts_with(&format!("{rel}:3:")), "{hits:?}");
+            assert!(hits[1].starts_with(&format!("{rel}:5:")), "{hits:?}");
+        }
     }
 
     #[test]
     fn a_line_with_several_problems_is_reported_once() {
-        let hits = comment_hits("a.rs", "// DEV-12 at 0x1D1C594 in February\n");
+        let hits = comment_violations("a.rs", "/// DEV-12 at 0x1D1C594 in February\nfn f() {}\n");
         assert_eq!(hits.len(), 1, "{hits:?}");
     }
 
     #[test]
     fn the_comment_rule_skips_the_excluded_directories() {
         for p in [
-            "target/debug/x.rs",
-            "installer/ui/node_modules/d/index.js",
             "installer/ui/dist/assets/index.js",
             "installer/src-tauri/gen/schemas/x.rs",
             "installer/ui/src/gen/bindings.ts",
             "installer/core/assets/x.rs",
             "out/x.js",
             "docs/BUILD.md",
-            "installer/ui/src/app.css",
+            "protections/net.toml",
         ] {
             assert!(!comment_rule_applicable(p), "{p}");
         }
@@ -611,6 +701,15 @@ mod tests {
             "a/b.mts",
             "a/b.cts",
             "a/b.js",
+            "installer/ui/src/app.css",
+            "installer/ui/index.html",
+            "Cargo.toml",
+            ".github/workflows/ci.yml",
+            "a/b.yaml",
+            "docker/msvc-env.sh",
+            "docker/Dockerfile",
+            "build",
+            ".githooks/pre-commit",
         ] {
             assert!(comment_rule_applicable(p), "{p}");
         }
@@ -618,7 +717,7 @@ mod tests {
 
     #[test]
     fn an_escaped_quote_char_does_not_turn_a_comment_into_a_string() {
-        let hits = comment_hits("a.rs", "let q = ['\\'','\"']; // see docs/x\n");
+        let hits = comment_violations("a.rs", "let q = ['\\'','\"']; // see docs/x\n");
         assert_eq!(hits.len(), 1, "{hits:?}");
     }
 }

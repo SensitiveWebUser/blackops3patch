@@ -6,12 +6,10 @@ website/dist-ssr/
 /tools/local/
 /game/
 installer/src-tauri/gen/
-installer/core/assets/*.dll
 /out/
 /dist/
 /CLAUDE.md
 /.claude/
-/.superpowers/
-/BlackOps3.devdump.bin
+BlackOps3.exe
 *.devdump.bin
 *.devdump.bin.partial

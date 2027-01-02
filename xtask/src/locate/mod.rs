@@ -17,7 +17,6 @@ pub const DEFAULT_DISASM_LEN: u32 = 0x80;
 pub const MAX_DISASM_LEN: u32 = 0x1_0000;
 pub const MAX_HITS: usize = 64;
 pub const MAX_INSN_LEN: u32 = 15;
-const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 pub const ENCRYPTED_ENTROPY: f64 = 7.2;
 const ENTROPY_WINDOW: usize = 4096;
 
@@ -108,24 +107,20 @@ pub fn undecodable(insn: &str) -> bool {
     insn.contains("(bad)") || insn.contains("<unknown>")
 }
 
-/// The instruction starts up to `last`, and whether any of them does not decode.
-pub fn instruction_starts(objdump: &str, last: u64) -> (Vec<u64>, bool) {
-    let mut starts = Vec::new();
-    let mut bad = false;
-    for line in objdump.lines() {
-        let Some((addr, rest)) = line.trim_start().split_once(":\t") else {
-            continue;
-        };
-        let Ok(a) = u64::from_str_radix(addr, 16) else {
-            continue;
-        };
-        if a > last {
-            break;
-        }
-        starts.push(a);
-        bad |= undecodable(rest);
-    }
-    (starts, bad)
+/// The address and text of every instruction objdump printed.
+pub fn objdump_lines(objdump: &str) -> impl Iterator<Item = (u64, &str)> {
+    objdump.lines().filter_map(|line| {
+        let (at, text) = line.trim_start().split_once(":\t")?;
+        Some((u64::from_str_radix(at, 16).ok()?, text))
+    })
+}
+
+/// Whether an instruction starts at `site` and everything up to it decodes.
+pub fn is_start(objdump: &str, site: u64) -> bool {
+    let upto: Vec<_> = objdump_lines(objdump)
+        .take_while(|(at, _)| *at <= site)
+        .collect();
+    upto.last().is_some_and(|(at, _)| *at == site) && !upto.iter().any(|(_, t)| undecodable(t))
 }
 
 pub fn objdump_args(exe: &Path, image_base: u64, rva: u32, len: u32, raw: bool) -> Vec<OsString> {

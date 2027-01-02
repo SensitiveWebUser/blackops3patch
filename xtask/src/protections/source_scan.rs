@@ -4,75 +4,84 @@
 use std::collections::BTreeSet;
 
 use super::{Entry, Located, is_entry_id};
+use crate::source_checks::lex::without_comments;
+use crate::source_checks::strip_test_items;
 
 pub(super) struct RegLine {
     pub(super) id: String,
     pub(super) stage: &'static str,
     pub(super) mode: &'static str,
     pub(super) lock: &'static str,
+    pub(super) activity: bool,
 }
 
-pub(super) fn strip_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while !rest.is_empty() {
-        if let Some(r) = rest.strip_prefix("//") {
-            rest = r.find('\n').and_then(|i| r.get(i..)).unwrap_or("");
-        } else if let Some(r) = rest.strip_prefix("/*") {
-            rest = r
-                .find("*/")
-                .and_then(|i| r.get(i.saturating_add(2)..))
-                .unwrap_or("");
-            out.push(' ');
-        } else {
-            let n = rest.chars().next().map_or(1, char::len_utf8);
-            out.push_str(rest.get(..n).unwrap_or(""));
-            rest = rest.get(n..).unwrap_or("");
-        }
-    }
-    out
+/// The problem of a table row whose static is not named after its ID.
+fn misnamed(file: &str, name: &str, id: &str) -> Option<String> {
+    (name != id.replace('-', "_")).then(|| format!("{file}: `{name}` holds {id}"))
+}
+
+/// The rows of a table macro in `file`. Also reports a table that never ends and each `ctor` call
+/// outside the macro.
+fn macro_rows<'a>(
+    text: &'a str,
+    file: &str,
+    name: &str,
+    ctor: &str,
+) -> (Vec<&'a str>, Vec<String>) {
+    let mut problems: Vec<String> = text
+        .match_indices(ctor)
+        .filter_map(|(at, m)| text.get(at.saturating_add(m.len())..))
+        .filter(|args| !args.trim_start().starts_with('$'))
+        .map(|_| format!("{file}: a `{ctor}` outside `{name}!`"))
+        .collect();
+    let Some((_, body)) = text.split_once(&format!("\n{name}! {{")) else {
+        return (Vec::new(), problems);
+    };
+    let Some((body, _)) = body.split_once('}') else {
+        problems.push(format!("{file}: `{name}!` is never closed"));
+        return (Vec::new(), problems);
+    };
+    let rows = body.split(';').map(str::trim).filter(|r| !r.is_empty());
+    (rows.collect(), problems)
 }
 
 pub(super) fn parse_registry(text: &str) -> (Vec<RegLine>, Vec<String>) {
-    let text = strip_comments(text);
-    let (mut lines, mut problems) = (Vec::new(), Vec::new());
-    for (_, args) in text
-        .match_indices("Switch::new(")
-        .filter_map(|(at, m)| text.split_at_checked(at.saturating_add(m.len())))
-    {
-        if !args.trim_start().starts_with('$') {
-            problems.push("registry.rs: a `Switch::new(` outside `switches!`".to_owned());
-        }
-    }
-    let Some((_, body)) = text.split_once("\nswitches! {") else {
-        return (lines, problems);
-    };
-    let Some((body, _)) = body.split_once('}') else {
-        problems.push("registry.rs: `switches!` is never closed".to_owned());
-        return (lines, problems);
-    };
-    for row in body.split(';').map(str::trim).filter(|r| !r.is_empty()) {
+    let text = without_comments(text);
+    let (rows, mut problems) = macro_rows(&text, "registry.rs", "switches", "Switch::new(");
+    let mut lines = Vec::new();
+    for row in rows {
         match registry_row(row) {
-            Some(l) => lines.push(l),
+            Some((name, l)) => {
+                problems.extend(misnamed("registry.rs", name, &l.id));
+                lines.push(l);
+            }
             None => problems.push(format!(
-                "registry.rs: `{row}` is not `NAME = \"ID\", Stage::_, Mode::_, Lock::_[, activity]` \
-                 with known variants"
+                "registry.rs: `{row}` is not `NAME = \"ID\", Stage::_, Mode::_, Lock::_,[ activity,] \
+                 \"what it protects against\"` with known variants"
             )),
         }
     }
     (lines, problems)
 }
 
-fn registry_row(row: &str) -> Option<RegLine> {
-    let (_, args) = row.split_once('=')?;
+/// What comes before the string literal that ends `row`. The literal may hold commas and `\"`.
+fn before_last_string(row: &str) -> Option<&str> {
+    let inside = row.strip_suffix('"')?;
+    let open = inside
+        .match_indices('"')
+        .rfind(|(at, _)| !inside.get(..*at).is_some_and(|b| b.ends_with('\\')))?;
+    inside.get(..open.0)
+}
+
+fn registry_row(row: &str) -> Option<(&str, RegLine)> {
+    let (name, args) = before_last_string(row)?.split_once('=')?;
+    let args = args.trim_end().strip_suffix(',')?;
     let mut parts: Vec<&str> = args.split(',').map(str::trim).collect();
-    if parts.last() == Some(&"activity") {
-        parts.pop();
-    }
+    let activity = parts.pop_if(|p| *p == "activity").is_some();
     let &[id, stage, mode, lock] = parts.as_slice() else {
         return None;
     };
-    Some(RegLine {
+    let line = RegLine {
         id: id.strip_prefix('"')?.strip_suffix('"')?.to_owned(),
         stage: match stage {
             "Stage::Stable" => "stable",
@@ -90,30 +99,9 @@ fn registry_row(row: &str) -> Option<RegLine> {
             "Lock::Free" => "free",
             _ => return None,
         },
-    })
-}
-
-pub(super) fn listed_statics(text: &str, marker: &str) -> BTreeSet<String> {
-    text.split_once(marker)
-        .and_then(|(_, r)| r.split_once('='))
-        .and_then(|(_, r)| r.trim_start().strip_prefix("&["))
-        .and_then(|r| r.split_once(']'))
-        .map(|(body, _)| {
-            body.split(',')
-                .map(|t| t.trim().trim_start_matches('&').trim())
-                .filter(|t| !t.is_empty())
-                .map(|t| t.rsplit("::").next().unwrap_or(t).to_owned())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-pub(super) fn static_name_before(text: &str, at: usize) -> &str {
-    text.get(..at)
-        .and_then(|b| b.rfind("static "))
-        .and_then(|i| text.get(i.saturating_add("static ".len())..at))
-        .and_then(|r| r.split_once(':'))
-        .map_or("", |(n, _)| n.trim())
+        activity,
+    };
+    Some((name.trim(), line))
 }
 
 pub(super) fn find_entry<'a>(entries: &'a [Located], id: &str) -> Option<&'a Entry> {
@@ -153,6 +141,12 @@ pub(super) fn registry_problems(entries: &[Located], registry: &str) -> Vec<Stri
                         ));
                     }
                 }
+                if l.activity != is_counted(&m.entry) {
+                    p.push(format!(
+                        "{at}: the `activity` flag belongs in a `switches!` row only when the \
+                         manifest's activity is summary or each, and then always"
+                    ));
+                }
             }
             _ => p.push(format!("{at}: more than one `switches!` row")),
         }
@@ -160,61 +154,61 @@ pub(super) fn registry_problems(entries: &[Located], registry: &str) -> Vec<Stri
     p
 }
 
+/// The static name and protection ID of each `records!` row in `activity.rs`.
+pub fn activity_ids(text: &str) -> Vec<(String, String)> {
+    let (records, _) = parse_activity(text);
+    records.into_iter().map(|r| (r.name, r.id)).collect()
+}
+
 pub(super) struct ActRecord {
     pub(super) id: String,
     pub(super) name: String,
 }
 
-pub(super) fn parse_activity(text: &str) -> (Vec<ActRecord>, BTreeSet<String>, Vec<String>) {
-    let text = strip_comments(text);
-    let code = without_test_module(&text);
-    let (mut records, mut problems) = (Vec::new(), Vec::new());
-    for (at, m) in code.match_indices("Activity::new(") {
-        let id = code
-            .get(at.saturating_add(m.len())..)
-            .and_then(|r| r.trim_start().strip_prefix('"'))
-            .and_then(|r| r.split_once('"'))
-            .map(|(id, _)| id);
-        match id {
-            Some(id) => records.push(ActRecord {
-                id: id.to_owned(),
-                name: static_name_before(code, at).to_owned(),
-            }),
-            None => problems.push(
-                "activity.rs: an `Activity::new(` call whose first argument is not the ID as a \
-                 string literal"
-                    .to_owned(),
-            ),
+pub(super) fn parse_activity(text: &str) -> (Vec<ActRecord>, Vec<String>) {
+    let code = strip_test_items(&without_comments(text));
+    let (rows, mut problems) = macro_rows(&code, "activity.rs", "records", "Activity::new(");
+    let mut records = Vec::new();
+    for row in rows {
+        match activity_row(row) {
+            Some(r) => {
+                problems.extend(misnamed("activity.rs", &r.name, &r.id));
+                records.push(r);
+            }
+            None => problems.push(format!(
+                "activity.rs: `{row}` is not `NAME = \"ID\", kind, class names[, blocks codes]`"
+            )),
         }
     }
-    (records, listed_statics(code, "static TABLE"), problems)
+    (records, problems)
 }
 
-pub(super) fn without_test_module(text: &str) -> &str {
-    text.match_indices("#[cfg(test)]")
-        .find(|(i, m)| {
-            text.get(i.saturating_add(m.len())..)
-                .is_some_and(|r| r.trim_start().starts_with("mod "))
-        })
-        .and_then(|(i, _)| text.get(..i))
-        .unwrap_or(text)
+fn activity_row(row: &str) -> Option<ActRecord> {
+    let (name, args) = row.split_once('=')?;
+    let (id, _) = args.trim_start().strip_prefix('"')?.split_once("\",")?;
+    Some(ActRecord {
+        id: id.to_owned(),
+        name: name.trim().to_owned(),
+    })
 }
 
-pub(super) fn parse_needs(text: &str) -> Vec<String> {
-    let text = strip_comments(text);
-    let code = without_test_module(&text);
-    code.match_indices('(')
-        .filter_map(|(at, _)| {
-            let rest = code.get(at.saturating_add(1)..)?.trim_start();
-            let (id, rest) = rest.strip_prefix('"')?.split_once('"')?;
-            (is_entry_id(id) && rest.starts_with(',')).then(|| id.to_owned())
-        })
-        .collect()
+/// The IDs in the rows of the `NEEDS` table, or `None` when there is no such table.
+pub(super) fn parse_needs(text: &str) -> Option<Vec<String>> {
+    let code = strip_test_items(&without_comments(text));
+    let (table, _) = code.split_once("static NEEDS:")?.1.split_once("];")?;
+    let ids = table.split('(').skip(1).filter_map(|row| {
+        let (id, rest) = row.trim_start().strip_prefix('"')?.split_once('"')?;
+        (is_entry_id(id) && rest.starts_with(',')).then(|| id.to_owned())
+    });
+    Some(ids.collect())
 }
 
 pub(super) fn needs_problems(entries: &[Located], text: &str) -> Vec<String> {
-    let rows = parse_needs(text);
     let mut p = Vec::new();
+    let rows = parse_needs(text).unwrap_or_else(|| {
+        p.push("checklist.rs: no `static NEEDS: ... = &[...];` table".to_owned());
+        Vec::new()
+    });
     let mut seen = BTreeSet::new();
     for id in &rows {
         let at = format!("checklist.rs: {id}");
@@ -234,34 +228,31 @@ pub(super) fn needs_problems(entries: &[Located], text: &str) -> Vec<String> {
     p
 }
 
+/// Whether the passes and blocks of `e` are counted in an activity record.
+fn is_counted(e: &Entry) -> bool {
+    matches!(e.activity.as_deref(), Some("summary" | "each"))
+}
+
 pub(super) fn activity_problems(entries: &[Located], text: &str) -> Vec<String> {
-    let (records, listed, mut p) = parse_activity(text);
-    let counted = |c: Option<&str>| matches!(c, Some("summary" | "each"));
+    let (records, mut p) = parse_activity(text);
     for r in &records {
         let at = format!("activity.rs: {}", r.id);
         match find_entry(entries, &r.id) {
             None => p.push(format!("{at}: record has no manifest entry")),
-            Some(e) if counted(e.activity.as_deref()) => {}
+            Some(e) if is_counted(e) => {}
             Some(e) => p.push(format!(
                 "{at}: record for an entry whose activity is {}",
                 e.activity.as_deref().unwrap_or("missing")
             )),
         }
-        if !listed.contains(&r.name) {
-            p.push(format!("{at}: not listed in TABLE"));
-        }
     }
-    for e in entries.iter().map(|l| &l.entry) {
-        let Some(class) = e.activity.as_deref().filter(|c| counted(Some(c))) else {
-            continue;
-        };
+    for e in entries.iter().map(|l| &l.entry).filter(|e| is_counted(e)) {
+        let class = e.activity.as_deref().unwrap_or_default();
         let at = format!("activity.rs: {}", e.id);
         match records.iter().filter(|r| r.id == e.id).count() {
-            0 => p.push(format!(
-                "{at}: activity {class} but no `Activity::new` record"
-            )),
+            0 => p.push(format!("{at}: activity {class} but no `records!` row")),
             1 => {}
-            _ => p.push(format!("{at}: more than one `Activity::new` record")),
+            _ => p.push(format!("{at}: more than one `records!` row")),
         }
     }
     p

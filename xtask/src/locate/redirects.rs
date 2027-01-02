@@ -13,7 +13,6 @@ use super::image::{Image, Site, build_name};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Unwind {
     pub root: RuntimeFunction,
-    pub size_of_prolog: u8,
     pub frame_prolog: u8,
     pub chunk_changes_frame: bool,
 }
@@ -24,8 +23,8 @@ impl Unwind {
     }
 }
 
-/// `(any code changes the frame, prologue end)`. Register saves do not count: a shrink-wrapped
-/// chunk's prologue can be only saves. `None` when unsure (unknown op, bad slot count, v2 op 6).
+/// `(any code changes the frame, prologue end)`; a register save does not count. `None` for an
+/// unknown code, a bad slot count or a version 2 epilogue.
 pub(super) fn frame_codes(version: u8, codes: &[[u8; 2]]) -> Option<(bool, u8)> {
     let mut any = false;
     let mut settled = 0u8;

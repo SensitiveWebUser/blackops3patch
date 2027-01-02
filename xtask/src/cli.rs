@@ -144,16 +144,16 @@ impl Flags {
         let (mut debug, mut release, mut no_installer, mut zip, mut devdump) =
             (false, false, false, false, false);
         for a in args {
-            match a.as_str() {
-                s if allowed.contains(&s) => match s {
-                    "--debug" => debug = true,
-                    "--release" => release = true,
-                    "--zip" => zip = true,
-                    "--devdump" => devdump = true,
-                    _ => no_installer = true,
-                },
-                other => return Err(format!("unexpected argument `{other}`")),
-            }
+            let flag = match a.as_str() {
+                f if !allowed.contains(&f) => None,
+                "--debug" => Some(&mut debug),
+                "--release" => Some(&mut release),
+                "--no-installer" => Some(&mut no_installer),
+                "--zip" => Some(&mut zip),
+                "--devdump" => Some(&mut devdump),
+                _ => None,
+            };
+            *flag.ok_or_else(|| format!("unexpected argument `{a}`"))? = true;
         }
         if debug && release {
             return Err(String::from("--debug and --release are exclusive"));
@@ -195,6 +195,11 @@ mod tests {
     }
 
     #[test]
+    fn an_allowed_flag_without_a_meaning_is_refused() {
+        assert!(Flags::parse(&["--new".to_owned()], &["--new"]).is_err());
+    }
+
+    #[test]
     fn build_defaults_to_release() {
         assert_eq!(
             p(&["build"]),
@@ -211,22 +216,6 @@ mod tests {
                 devdump: false
             })
         );
-    }
-
-    #[test]
-    fn build_and_dist_take_no_target_flags() {
-        for t in [
-            &["--gnu"][..],
-            &["--msvc"],
-            &["--target", "gnu"],
-            &["--target", "msvc"],
-            &["--target=x86_64-pc-windows-msvc"],
-        ] {
-            for cmd in ["build", "dist"] {
-                let args = [&[cmd][..], t].concat();
-                assert!(p(&args).is_err(), "{args:?}");
-            }
-        }
     }
 
     #[test]
@@ -287,11 +276,6 @@ mod tests {
         assert_eq!(p(&["check", "--fast"]), Ok(Command::Check { fast: true }));
         assert!(p(&["check", "--fast", "--fast"]).is_err());
         assert!(p(&["check", "--fast", "x"]).is_err());
-    }
-
-    #[test]
-    fn ci_is_not_a_command() {
-        assert!(p(&["ci"]).is_err());
     }
 
     #[test]

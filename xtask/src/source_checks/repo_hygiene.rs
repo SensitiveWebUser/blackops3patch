@@ -4,26 +4,26 @@
 use contracts::game_build::Fingerprint;
 
 pub fn workspace_version(cargo_toml: &str) -> Option<String> {
-    let mut in_table = false;
-    for line in cargo_toml.lines() {
-        let t = line.trim();
-        if t.starts_with('[') {
-            in_table = t.split('#').next().unwrap_or("").trim() == "[workspace.package]";
-        } else if in_table && let Some(v) = crate::plan::toml_string_value(t, "version") {
-            return Some(v);
-        }
-    }
-    None
+    let doc: toml::Table = cargo_toml.parse().ok()?;
+    let version = doc
+        .get("workspace")?
+        .get("package")?
+        .get("version")?
+        .as_str()?;
+    Some(version.to_owned())
+}
+
+/// The text after the first `"key":` in `json`.
+pub fn json_after<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let (_, rest) = json.split_once(&format!("\"{key}\""))?;
+    Some(rest.trim_start().strip_prefix(':')?.trim_start())
 }
 
 pub fn json_version(json: &str) -> Option<String> {
-    let after_key = json.split_once("\"version\"")?.1.trim_start();
-    let value = after_key
-        .strip_prefix(':')?
-        .trim_start()
-        .strip_prefix('"')?;
-    let end = value.find('"')?;
-    value.get(..end).map(str::to_owned)
+    let (version, _) = json_after(json, "version")?
+        .strip_prefix('"')?
+        .split_once('"')?;
+    Some(version.to_owned())
 }
 
 const README_FORBIDDEN: [&str; 6] = [
@@ -37,22 +37,20 @@ const README_FORBIDDEN: [&str; 6] = [
 
 pub fn readme_problems(readme: &str) -> Vec<String> {
     let lower = readme.to_ascii_lowercase();
-    let mut problems: Vec<String> = README_FORBIDDEN
-        .iter()
-        .filter(|w| lower.contains(**w))
-        .map(|w| format!("README.md contains `{w}` (brief: no game names, no links)"))
-        .collect();
+    let mut found = README_FORBIDDEN.to_vec();
+    found.retain(|w| lower.contains(w));
     let bytes = lower.as_bytes();
     let word = |k: usize| bytes.get(k).is_some_and(|b| b.is_ascii_alphanumeric());
     let bo3 = lower
         .match_indices("bo3")
         .any(|(k, _)| !(k > 0 && word(k.saturating_sub(1))) && !word(k.saturating_add(3)));
     if bo3 {
-        problems.push(String::from(
-            "README.md contains `bo3` (brief: no game names, no links)",
-        ));
+        found.push("bo3");
     }
-    problems
+    found
+        .iter()
+        .map(|w| format!("README.md contains `{w}`: the README names no game and has no web links"))
+        .collect()
 }
 
 pub const VERSION_DOCS: [&str; 5] = [
@@ -63,7 +61,7 @@ pub const VERSION_DOCS: [&str; 5] = [
     "website/src/links.ts",
 ];
 
-/// Every supported game version must be named in `text`, by month and by Steam build.
+/// A problem for each month and Steam build of a supported version that `text` does not name.
 pub fn version_doc_problems(name: &str, text: &str, versions: &[Fingerprint]) -> Vec<String> {
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     versions
@@ -74,25 +72,39 @@ pub fn version_doc_problems(name: &str, text: &str, versions: &[Fingerprint]) ->
         .collect()
 }
 
-pub const DEVDUMP_IGNORES: [&str; 3] = [
-    "/BlackOps3.devdump.bin",
-    "*.devdump.bin",
-    "*.devdump.bin.partial",
-];
+pub const LAUNCH_OPTION_DOCS: [&str; 2] = ["README.md", "website/src/GroupSteps.tsx"];
 
-pub fn devdump_ignore_problems(name: &str, gitignore: &str) -> Vec<String> {
-    DEVDUMP_IGNORES
+pub fn launch_option_problems(name: &str, text: &str) -> Vec<String> {
+    let option = contracts::files::LINUX_LAUNCH_OPTION;
+    if text.contains(option) {
+        return Vec::new();
+    }
+    vec![format!("{name} does not give the launch option `{option}`")]
+}
+
+pub const GAME_FILE_IGNORES: [&str; 3] =
+    ["BlackOps3.exe", "*.devdump.bin", "*.devdump.bin.partial"];
+
+pub fn game_file_ignore_problems(name: &str, gitignore: &str) -> Vec<String> {
+    GAME_FILE_IGNORES
         .iter()
         .filter(|want| !gitignore.lines().any(|l| l.trim() == **want))
-        .map(|want| format!("{name} lacks `{want}`: a devdump must never be committed"))
+        .map(|want| format!("{name} lacks `{want}`: a game file must never be committed"))
         .collect()
 }
 
-pub fn tracked_devdump_problems(ls_files: &str) -> Vec<String> {
+/// `ls_files` is what `git ls-files -z` prints.
+pub fn tracked_game_file_problems(ls_files: &str) -> Vec<String> {
+    let game_file = |path: &str| {
+        let path = path.to_ascii_lowercase();
+        path.ends_with(".devdump.bin")
+            || path.ends_with(".devdump.bin.partial")
+            || path.rsplit('/').next() == Some("blackops3.exe")
+    };
     ls_files
-        .lines()
-        .filter(|l| l.ends_with(".devdump.bin") || l.ends_with(".devdump.bin.partial"))
-        .map(|l| format!("{l} is tracked: a devdump must never be committed"))
+        .split('\0')
+        .filter(|l| game_file(l))
+        .map(|l| format!("{l} is tracked: a game file must never be committed"))
         .collect()
 }
 
@@ -113,14 +125,19 @@ pub fn workflow_problems(name: &str, workflow: &str) -> Vec<String> {
         .collect()
 }
 
+/// The workflows, and the actions of this repository that they use.
 pub fn workflow_files(workspace: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let Ok(entries) = std::fs::read_dir(workspace.join(".github/workflows")) else {
-        return Vec::new();
+    let list = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect()
     };
-    let mut out: Vec<_> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml"))
-        .collect();
+    let github = workspace.join(".github");
+    let mut out = list(&github.join("workflows"));
+    out.extend(list(&github.join("actions")).iter().flat_map(|d| list(d)));
+    out.retain(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml"));
     out.sort();
     out
 }
@@ -131,32 +148,41 @@ mod tests {
     use contracts::game_build::FINGERPRINTS;
 
     #[test]
-    fn devdump_must_be_ignored_in_the_gitignore() {
+    fn game_files_must_be_ignored_in_the_gitignore() {
         assert!(
-            devdump_ignore_problems(
+            game_file_ignore_problems(
                 "x",
-                "/target/\n/BlackOps3.devdump.bin\n*.devdump.bin\n*.devdump.bin.partial\n"
+                "/target/\nBlackOps3.exe\n*.devdump.bin\n*.devdump.bin.partial\n"
             )
             .is_empty()
         );
         let p =
-            devdump_ignore_problems(".gitignore", "/target/\n# *.devdump.bin\n!*.devdump.bin\n");
+            game_file_ignore_problems(".gitignore", "/target/\n# *.devdump.bin\n!*.devdump.bin\n");
         assert_eq!(p.len(), 3, "{p:?}");
-        assert!(p[0].contains(".gitignore") && p[0].contains("/BlackOps3.devdump.bin"));
+        assert!(p[1].contains(".gitignore") && p[1].contains("*.devdump.bin"));
     }
 
     #[test]
-    fn the_checked_in_gitignore_ignores_the_devdump() {
+    fn the_checked_in_gitignore_ignores_game_files() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let text = std::fs::read_to_string(root.join(".gitignore")).unwrap();
-        assert!(devdump_ignore_problems("g", &text).is_empty());
+        assert!(game_file_ignore_problems("g", &text).is_empty());
     }
 
     #[test]
-    fn a_tracked_devdump_is_a_problem() {
-        assert!(tracked_devdump_problems("a.rs\nBlackOps3.exe.md\n").is_empty());
+    fn a_tracked_game_file_is_a_problem() {
+        assert!(tracked_game_file_problems("a.rs\0BlackOps3.exe.md\0").is_empty());
         assert_eq!(
-            tracked_devdump_problems("BlackOps3.devdump.bin\nsub/x.devdump.bin\nok.bin\n").len(),
+            tracked_game_file_problems(
+                "BlackOps3.devdump.bin\0BlackOps3.devdump.bin.partial\0\
+                 d\u{e9}mo/X.DevDump.bin\0ok.bin\0"
+            )
+            .len(),
+            3
+        );
+        assert_eq!(
+            tracked_game_file_problems("BlackOps3.exe\0sub/blackops3.EXE\0notblackops3.exe\0")
+                .len(),
             2
         );
     }
@@ -180,19 +206,11 @@ mod tests {
         let files = workflow_files(&root);
         assert!(files.iter().any(|f| f.ends_with("release.yml")));
         assert!(files.iter().any(|f| f.ends_with("ci.yml")));
+        assert!(files.iter().any(|f| f.ends_with("cargo-deny/action.yml")));
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap();
             assert!(workflow_problems("w", &text).is_empty(), "{}", f.display());
         }
-    }
-
-    #[test]
-    fn the_partial_dump_is_ignored_and_caught_too() {
-        assert!(DEVDUMP_IGNORES.contains(&"*.devdump.bin.partial"));
-        assert_eq!(
-            tracked_devdump_problems("BlackOps3.devdump.bin.partial\n").len(),
-            1
-        );
     }
 
     #[test]
@@ -253,16 +271,19 @@ mod tests {
     }
 
     #[test]
+    fn a_document_must_give_the_installers_launch_option() {
+        let option = contracts::files::LINUX_LAUNCH_OPTION;
+        let ok = launch_option_problems("a.md", &format!("Paste `{option}`."));
+        assert_eq!(ok, Vec::<String>::new());
+        let other = option.replace("n,b", "b,n");
+        assert_eq!(launch_option_problems("a.md", &other).len(), 1);
+    }
+
+    #[test]
     fn the_checked_in_readme_passes() {
         assert_eq!(
             readme_problems(include_str!("../../../README.md")),
             Vec::<String>::new()
         );
-    }
-
-    #[test]
-    fn a_commented_table_header_still_opens_the_table() {
-        let toml = "[workspace.package] # shared\nversion = \"1.2.3\"\n";
-        assert_eq!(workspace_version(toml).as_deref(), Some("1.2.3"));
     }
 }

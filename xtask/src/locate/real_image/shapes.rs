@@ -3,25 +3,20 @@
 
 use core::fmt::LowerHex;
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
 
 use game_data::addr::Rva;
 
-use super::matcher::Insn;
-use super::{Image, Loaded, disasm, function_insns};
+use super::matcher::{Insn, full_reg};
+use super::{Image, Loaded, insns_around, none_off};
 
 pub(super) type Captures = HashMap<&'static str, String>;
 
-/// An instruction with branch and data targets written as RVAs.
 #[derive(Debug)]
 pub(super) struct Line {
     rva: u32,
     text: String,
 }
 
-/// `shape` lists instructions in order. `$x` captures a word that must be the same each time (a
-/// register at any width), `_` is any word, `?` the rest of the line, `x: ` names the address of
-/// its line, and `..` skips ahead to the first place the lines after it fit.
 pub(super) struct Pin {
     what: &'static str,
     func: Rva,
@@ -35,7 +30,9 @@ pub(super) struct Pin {
 }
 
 impl Pin {
-    /// The shape is in `func`.
+    /// Looks for `shape` in `func`, one instruction a line. `$x` captures a word that must be the
+    /// same each time (a register at any width), `_` is any word, `?` the rest of the line, `x: `
+    /// names the address of its line, and `..` skips to the first place the lines after it fit.
     pub(super) fn of(what: &'static str, func: Rva, shape: &[&'static str]) -> Self {
         Self {
             what,
@@ -132,18 +129,6 @@ fn line(i: &Insn, base: u64) -> Line {
     Line { rva: i.rva, text }
 }
 
-/// The 64-bit name of a register of any width; any other word is left alone.
-pub(super) fn full_reg(word: &str) -> String {
-    match word {
-        "al" | "bl" | "cl" | "dl" => format!("r{}x", &word[..1]),
-        "ax" | "bx" | "cx" | "dx" | "si" | "di" | "bp" | "sp" => format!("r{word}"),
-        "sil" | "dil" | "bpl" | "spl" => format!("r{}", &word[..2]),
-        _ if word.len() == 3 && word.starts_with('e') => format!("r{}", &word[1..]),
-        _ if word.starts_with('r') => word.trim_end_matches(['d', 'w', 'b']).to_owned(),
-        _ => word.to_owned(),
-    }
-}
-
 fn agrees(caps: &mut Captures, name: &'static str, value: String) -> bool {
     *caps.entry(name).or_insert_with(|| value.clone()) == value
 }
@@ -209,16 +194,7 @@ pub(super) fn all_fits(shape: &[&'static str], list: &[Line], given: &Captures) 
 }
 
 pub(super) fn listing(l: &Loaded, img: &Image, rva: u32) -> Result<Vec<Line>, String> {
-    static CHUNKS: OnceLock<HashMap<u32, Vec<pe::RuntimeFunction>>> = OnceLock::new();
-    let chunks = CHUNKS.get_or_init(|| img.chunks_by_root());
-    let insns = match img.function_of(rva).and_then(|root| chunks.get(&root)) {
-        Some(chunks) => chunks
-            .iter()
-            .flat_map(|c| disasm(l, img, c.begin, c.end - c.begin))
-            .collect(),
-        None => function_insns(l, img, rva)?,
-    };
-    Ok(lines(&insns, img))
+    Ok(lines(&insns_around(l, img, rva)?, img))
 }
 
 pub(super) fn lines(insns: &[Insn], img: &Image) -> Vec<Line> {
@@ -238,10 +214,11 @@ pub(super) fn names(img: &Image, list: &[Line], s: &str) -> bool {
 }
 
 fn holds(img: &Image, rva: &str, s: &str) -> bool {
-    rva_of(rva, 0).and_then(|r| img.bytes_at(r, s.len())) == Some(s.as_bytes())
+    rva_of(rva, 0).and_then(|r| img.raw(r, s.len())) == Some(s.as_bytes())
 }
 
-fn captured(l: &Loaded, img: &Image, pin: &Pin) -> Result<Captures, String> {
+/// The captures of the pin's first fit, or what does not hold.
+pub(super) fn captured(l: &Loaded, img: &Image, pin: &Pin) -> Result<Captures, String> {
     let what = pin.what;
     let list = listing(l, img, pin.func.0).map_err(|why| format!("{what}: {why}"))?;
     if !pin.names.is_empty() && !names(img, &list, pin.names) {
@@ -273,7 +250,7 @@ pub(super) fn proved(l: &Loaded, img: &Image, pins: &[Pin]) -> Vec<Captures> {
         .map(|pin| captured(l, img, pin))
         .partition(Result::is_ok);
     let bad: Vec<_> = bad.into_iter().filter_map(Result::err).collect();
-    assert!(bad.is_empty(), "{} off:\n{}", bad.len(), bad.join("\n"));
+    none_off(&bad, "shapes");
     found.into_iter().flatten().collect()
 }
 
@@ -315,17 +292,4 @@ fn shapes_capture_skip_and_label() {
         assert_eq!(line(&Insn { rva: 0, text }, 0).text, same);
     }
     assert_eq!(count(&["ret", "?"]), 0);
-    for (short, full) in [
-        ("al", "rax"),
-        ("cx", "rcx"),
-        ("sil", "rsi"),
-        ("ebp", "rbp"),
-        ("r8", "r8"),
-        ("r9b", "r9"),
-        ("r14d", "r14"),
-        ("rbx", "rbx"),
-        ("0x8", "0x8"),
-    ] {
-        assert_eq!(full_reg(short), full);
-    }
 }

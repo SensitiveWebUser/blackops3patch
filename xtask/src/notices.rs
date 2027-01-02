@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::source_checks::json_after;
+
 pub const NOTICE_FILE: &str = "THIRD-PARTY-NOTICES.txt";
 
 pub type Package = (String, String);
@@ -55,7 +57,8 @@ pub fn tree_packages(output: &str) -> BTreeSet<Package> {
         .collect()
 }
 
-pub fn bun_runtime(lock: &str) -> Vec<Package> {
+/// The packages the UI bundles. `Err` when the lock file does not list one it depends on.
+pub fn bun_runtime(lock: &str) -> Result<BTreeSet<Package>, String> {
     let mut roots = Vec::new();
     let mut entries: BTreeMap<String, (Package, Vec<String>)> = BTreeMap::new();
     let mut section = "";
@@ -94,27 +97,39 @@ pub fn bun_runtime(lock: &str) -> Vec<Package> {
             );
         }
     }
+    if roots.is_empty() {
+        return Err("bun.lock: no runtime dependencies found".to_owned());
+    }
     let mut out = BTreeSet::new();
-    let mut stack: Vec<String> = roots;
+    let mut stack = roots;
     let mut seen = BTreeSet::new();
     while let Some(key) = stack.pop() {
         if !seen.insert(key.clone()) {
             continue;
         }
-        let Some((pkg, deps)) = entries.get(&key) else {
-            continue;
-        };
+        let (pkg, deps) = entries
+            .get(&key)
+            .ok_or_else(|| format!("bun.lock: no package entry for `{key}`"))?;
         out.insert(pkg.clone());
         for d in deps {
-            let nested = format!("{key}/{d}");
-            stack.push(if entries.contains_key(&nested) {
-                nested
-            } else {
-                d.clone()
-            });
+            let nested = std::iter::successors(Some(key.as_str()), |k| enclosing(k))
+                .map(|k| format!("{k}/{d}"))
+                .find(|k| entries.contains_key(k));
+            stack.push(nested.unwrap_or_else(|| d.clone()));
         }
     }
-    out.into_iter().collect()
+    Ok(out)
+}
+
+/// The package that holds `key`: `a` for `a/b` and for `a/@scope/b`, none for `@scope/b`.
+fn enclosing(key: &str) -> Option<&str> {
+    let (head, _) = key.rsplit_once('/')?;
+    let scope = head.rfind('/').map_or(0, |i| i + 1);
+    if head[scope..].starts_with('@') {
+        head[..scope].strip_suffix('/')
+    } else {
+        Some(head)
+    }
 }
 
 fn quoted(s: &str) -> Option<&str> {
@@ -129,11 +144,9 @@ pub fn normalise_text(text: &str) -> String {
 
 pub fn is_licence_file(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    let code = [
-        ".RS", ".JS", ".TS", ".JSON", ".TOML", ".D.TS", ".MJS", ".CJS",
-    ]
-    .iter()
-    .any(|e| upper.ends_with(e));
+    let code = [".RS", ".JS", ".TS", ".JSON", ".TOML", ".MJS", ".CJS"]
+        .iter()
+        .any(|e| upper.ends_with(e));
     !code
         && [
             "LICENSE",
@@ -163,9 +176,8 @@ is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KI
 or implied. See the License for the specific language governing permissions and limitations under
 the License.";
 
-/// Splits an MIT or Apache-2.0 file into its package-specific lines (copyright holders) and the
-/// licence body, so one body can serve every package whose terms are word-for-word the same.
-/// `None` when the file holds anything else.
+/// Splits an MIT or Apache-2.0 file into its own lines (the copyright holders) and the licence
+/// body. `None` for any other text.
 fn split_standard(text: &str) -> Option<(Vec<String>, String)> {
     if let Some(at) = text.find("Permission is hereby granted") {
         if text[..at].contains("=====") {
@@ -211,6 +223,8 @@ fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Merges the texts that share a standard body. A package's own lines are kept in full, except the
+/// ones that another of its files already gave.
 pub fn fold_standard(
     texts: BTreeMap<String, BTreeSet<Package>>,
 ) -> BTreeMap<String, BTreeSet<Package>> {
@@ -225,7 +239,9 @@ pub fn fold_standard(
             .entry(collapse(&body))
             .or_insert_with(|| (body, BTreeMap::new()));
         for p in pkgs {
-            entry.1.entry(p).or_default().extend(own.iter().cloned());
+            let lines = entry.1.entry(p).or_default();
+            let known = lines.clone();
+            lines.extend(own.iter().filter(|l| !known.contains(l)).cloned());
         }
     }
     for (_, (body, owners)) in folded {
@@ -273,14 +289,10 @@ pub fn render(
         texts.iter().map(|(t, p)| (p, t)).collect();
     groups.sort();
     for (pkgs, text) in groups {
-        s.push_str(&format!(
-            "\n{USED_BY}{} ---\n{}\n",
-            label(pkgs),
-            escaped(text)
-        ));
+        s.push_str(&text_block(&label(pkgs), text));
     }
     for (what, text) in BUNDLED {
-        s.push_str(&format!("\n{USED_BY}{what} ---\n{}\n", escaped(text)));
+        s.push_str(&text_block(what, text));
     }
     if !missing.is_empty() {
         let names: BTreeSet<Package> = missing.keys().cloned().collect();
@@ -290,6 +302,10 @@ pub fn render(
         }
     }
     s
+}
+
+fn text_block(used_by: &str, text: &str) -> String {
+    format!("\n{USED_BY}{used_by} ---\n{}\n", escaped(text))
 }
 
 fn escaped(text: &str) -> String {
@@ -374,6 +390,13 @@ pub fn problems(text: &str, cargo: &BTreeSet<Package>, bun: &BTreeSet<Package>) 
         Err(e) => return vec![format!("{NOTICE_FILE}: {e}")],
     };
     let mut out = Vec::new();
+    for (what, licence) in BUNDLED {
+        if !text.contains(&text_block(what, licence)) {
+            out.push(format!(
+                "{NOTICE_FILE}: {what} has no current licence text; run `cargo xtask notices`"
+            ));
+        }
+    }
     for (kind, want, have) in [
         ("the shipped crates", cargo, &have_cargo),
         ("the UI's runtime packages", bun, &have_bun),
@@ -436,18 +459,10 @@ pub fn manifest_licence(manifest: &str) -> Option<String> {
 }
 
 pub fn package_json_licence(json: &str) -> Option<String> {
-    let at = json.find("\"license\"")?;
-    let rest = json[at + "\"license\"".len()..]
-        .trim_start()
-        .strip_prefix(':')?
-        .trim_start();
-    let rest = match rest.strip_prefix('{') {
-        Some(obj) => {
-            let t = obj.find("\"type\"")?;
-            obj[t + 6..].trim_start().strip_prefix(':')?.trim_start()
-        }
-        None => rest,
-    };
+    let mut rest = json_after(json, "license")?;
+    if rest.starts_with('{') {
+        rest = json_after(rest, "type")?;
+    }
     let (value, _) = rest.strip_prefix('"')?.split_once('"')?;
     (!value.is_empty()).then(|| value.to_owned())
 }
@@ -496,9 +511,52 @@ mod tests {
     #[test]
     fn bun_runtime_follows_dependencies_only() {
         assert_eq!(
-            bun_runtime(BUN).into_iter().collect::<BTreeSet<_>>(),
-            pk(&[("react-dom", "19.3.1"), ("scheduler", "0.28.0")])
+            bun_runtime(BUN),
+            Ok(pk(&[("react-dom", "19.3.1"), ("scheduler", "0.28.0")]))
         );
+    }
+
+    #[test]
+    fn bun_runtime_takes_the_nearest_copy_of_a_nested_package() {
+        let lock = r#"
+  "workspaces": {
+    "": {
+      "dependencies": {
+        "@s/a": "1",
+      },
+    },
+  },
+  "packages": {
+    "@s/a": ["@s/a@1.0.0", "", { "dependencies": { "@s/b": "1", "d": "2" } }, "sha512-a"],
+
+    "@s/b": ["@s/b@9.0.0", "", {}, "sha512-b"],
+
+    "d": ["d@1.0.0", "", {}, "sha512-c"],
+
+    "e": ["e@1.0.0", "", {}, "sha512-d"],
+
+    "@s/a/@s/b": ["@s/b@1.0.0", "", { "dependencies": { "d": "2", "e": "1" } }, "sha512-e"],
+
+    "@s/a/d": ["d@2.0.0", "", {}, "sha512-f"],
+"#;
+        assert_eq!(
+            bun_runtime(lock),
+            Ok(pk(&[
+                ("@s/a", "1.0.0"),
+                ("@s/b", "1.0.0"),
+                ("d", "2.0.0"),
+                ("e", "1.0.0")
+            ]))
+        );
+    }
+
+    #[test]
+    fn bun_runtime_refuses_a_lock_file_it_cannot_follow() {
+        let no_scheduler = BUN.replace("    \"scheduler\": [", "    \"other\": [");
+        assert!(bun_runtime(&no_scheduler).is_err_and(|e| e.contains("`scheduler`")));
+        let no_root = BUN.replace("    \"react-dom\": [", "    \"other\": [");
+        assert!(bun_runtime(&no_root).is_err_and(|e| e.contains("`react-dom`")));
+        assert!(bun_runtime("{}").is_err());
     }
 
     #[test]
@@ -529,10 +587,7 @@ mod tests {
   }
 }
 "#;
-        assert_eq!(
-            bun_runtime(lock).into_iter().collect::<BTreeSet<_>>(),
-            pk(&[("react", "19.3.1")])
-        );
+        assert_eq!(bun_runtime(lock), Ok(pk(&[("react", "19.3.1")])));
     }
 
     #[test]
@@ -577,6 +632,15 @@ mod tests {
         let want_cargo = pk(&[("zeroize", "1.9.1")]);
         let want_bun = pk(&[("react", "19.3.1")]);
         assert!(problems(&text, &want_cargo, &want_bun).is_empty());
+        let (what, _) = BUNDLED[0];
+        for stale in [
+            text.replace(what, "Another loader"),
+            text.replace("Microsoft Corporation", "Another"),
+        ] {
+            let p = problems(&stale, &want_cargo, &want_bun);
+            assert_eq!(p.len(), 1, "{p:?}");
+            assert!(p[0].contains(what), "{p:?}");
+        }
         let p = problems(&text, &pk(&[("zeroize", "1.9.2")]), &want_bun);
         assert_eq!(p.len(), 2, "{p:?}");
         assert!(
@@ -664,15 +728,18 @@ mod tests {
         let texts: BTreeMap<String, BTreeSet<Package>> = [
             (mit("A"), pk(&[("a", "1")])),
             (mit("B").replace(" free", "  free"), pk(&[("b", "2")])),
+            (mit("B").replace(" free", "   free"), pk(&[("b", "2")])),
+            (mit("C\nand\nD\nand\nE"), pk(&[("d", "4")])),
             ("Unlicense".to_owned(), pk(&[("c", "3")])),
         ]
         .into();
         let out = fold_standard(texts);
         assert_eq!(out.len(), 2);
         let (block, pkgs) = out.iter().find(|(t, _)| t.contains("Permission")).unwrap();
-        assert_eq!(pkgs, &pk(&[("a", "1"), ("b", "2")]));
+        assert_eq!(pkgs, &pk(&[("a", "1"), ("b", "2"), ("d", "4")]));
         assert!(block.contains("a 1: MIT License / Copyright (c) A"));
-        assert!(block.contains("b 2: MIT License / Copyright (c) B"));
+        assert!(block.contains("b 2: MIT License / Copyright (c) B\n"));
+        assert!(block.contains("Copyright (c) C / and / D / and / E\n"));
         assert_eq!(block.matches("Permission").count(), 1);
     }
 
@@ -710,9 +777,7 @@ mod tests {
     fn the_checked_in_notice_lists_the_ui_runtime_and_texts_for_all() {
         let text = include_str!("../../THIRD-PARTY-NOTICES.txt");
         let (cargo, bun, covered) = parse(text).unwrap();
-        let want_bun: BTreeSet<_> = bun_runtime(include_str!("../../installer/ui/bun.lock"))
-            .into_iter()
-            .collect();
+        let want_bun = bun_runtime(include_str!("../../installer/ui/bun.lock")).unwrap();
         assert_eq!(bun.keys().cloned().collect::<BTreeSet<_>>(), want_bun);
         assert!(!cargo.is_empty());
         assert!(cargo.keys().chain(bun.keys()).all(|k| covered.contains(k)));

@@ -8,9 +8,13 @@ pub struct Lexed {
     pub comments: Vec<(usize, String)>,
 }
 
-/// Rust block comments nest and `'` opens a char literal or a lifetime; JavaScript block
-/// comments do not nest, `'` and `` ` `` open strings, and `/` may open a regex.
+/// The code of `contents` with comments and literals blanked, and its comments. `js` reads it as
+/// JavaScript or TypeScript, not Rust.
 pub fn lex(contents: &str, js: bool) -> Lexed {
+    scan(contents, js, false)
+}
+
+fn scan(contents: &str, js: bool, keep_literals: bool) -> Lexed {
     let c: Vec<char> = contents.chars().collect();
     let at = |i: usize| c.get(i).copied();
     let text = |a: usize, b: usize| -> String {
@@ -23,14 +27,12 @@ pub fn lex(contents: &str, js: bool) -> Lexed {
     let mut line = 1usize;
     let mut i = 0usize;
     let mut token_end = 0usize;
-    let blank = |code: &mut String, line: &mut usize, a: usize, b: usize| {
+    let copy = |code: &mut String, line: &mut usize, a: usize, b: usize, keep: bool| {
         for &x in c.get(a..b.min(c.len())).unwrap_or(&[]) {
             if x == '\n' {
-                code.push('\n');
                 *line += 1;
-            } else {
-                code.push(' ');
             }
+            code.push(if keep || x == '\n' { x } else { ' ' });
         }
     };
     while let Some(ch) = at(i) {
@@ -74,12 +76,11 @@ pub fn lex(contents: &str, js: bool) -> Lexed {
                 }
             }
             (j + 1).min(c.len())
-        } else if !js
-            && !prev_is_ident
-            && matches!(ch, 'r' | 'b' | 'c')
-            && raw_string_end(&c, i).is_some()
+        } else if let Some(end) = (!js && !prev_is_ident && matches!(ch, 'r' | 'b' | 'c'))
+            .then(|| raw_string_end(&c, i))
+            .flatten()
         {
-            raw_string_end(&c, i).unwrap_or(i + 1)
+            end
         } else if let Some(end) = (!js && ch == '\'')
             .then(|| char_literal_end(&c, i))
             .flatten()
@@ -101,10 +102,11 @@ pub fn lex(contents: &str, js: bool) -> Lexed {
             }
             continue;
         };
-        if !(ch == '/' && matches!(next, Some('/' | '*'))) {
+        let comment = ch == '/' && matches!(next, Some('/' | '*'));
+        if !comment {
             token_end = end;
         }
-        blank(&mut code, &mut line, i, end);
+        copy(&mut code, &mut line, i, end, keep_literals && !comment);
         i = end;
     }
     Lexed { code, comments }
@@ -112,6 +114,11 @@ pub fn lex(contents: &str, js: bool) -> Lexed {
 
 pub fn rust_code(contents: &str) -> String {
     lex(contents, false).code
+}
+
+/// Rust source with its comments blanked to spaces, and its strings and newlines kept.
+pub fn without_comments(contents: &str) -> String {
+    scan(contents, false, true).code
 }
 
 fn char_literal_end(c: &[char], start: usize) -> Option<usize> {
@@ -129,8 +136,7 @@ fn char_literal_end(c: &[char], start: usize) -> Option<usize> {
     }
 }
 
-/// Whether a JS `/` after the token ending at `end` opens a regex: only where a value is due. After
-/// `)` or `}` it is read as division, which is what JSX text and expressions hold there.
+/// Whether a JS `/` after the token ending at `end` opens a regex. Never after `)` or `}`.
 fn regex_may_follow(c: &[char], end: usize) -> bool {
     let before = c.get(..end).unwrap_or(&[]);
     match before {
@@ -238,6 +244,16 @@ mod tests {
                 (2, "/* d".to_owned()),
                 (3, "e */".to_owned())
             ]
+        );
+    }
+
+    #[test]
+    fn without_comments_keeps_strings_and_lines() {
+        assert_eq!(
+            without_comments(
+                "a(\"x // y /* z\"); // c\nb('\"'); /* d /* e */\nf */ g(r#\"//\"#);\n"
+            ),
+            "a(\"x // y /* z\");     \nb('\"');             \n     g(r#\"//\"#);\n"
         );
     }
 

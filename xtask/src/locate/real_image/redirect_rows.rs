@@ -5,9 +5,8 @@ use game_data::addr::{self, Rva};
 use game_data::exceptions::{REDIRECTS, RedirectAction, Reg};
 
 use super::super::redirects::{Verdict, describe_verdict};
-use super::{
-    Image, Insn, LEAF_WINDOW, Loaded, Site, disasm, is_boundary, loaded, skip, undecodable,
-};
+use super::matcher::{Insn, direct_target, inner_operand};
+use super::{Image, LEAF_WINDOW, Loaded, Site, disasm, is_boundary, none_off, undecodable};
 
 const LEAF_ROWS: &[Rva] = &[addr::CHARACTER_INDEX_CRASH];
 
@@ -19,16 +18,7 @@ fn insn_at(l: &Loaded, img: &Image, rva: u32) -> Option<Insn> {
 }
 
 fn memory_operand(text: &str) -> Option<&str> {
-    let inner = text.split_once('[')?.1.split_once(']')?.0;
-    (!inner.contains("rip")).then_some(inner)
-}
-
-fn direct_branch_target(insn: &Insn, base: u64) -> Option<u32> {
-    if !insn.mnemonic().starts_with('j') || insn.mnemonic() == "jmp" {
-        return None;
-    }
-    let t = insn.text.split_whitespace().nth(1)?.strip_prefix("0x")?;
-    u32::try_from(u64::from_str_radix(t, 16).ok()?.checked_sub(base)?).ok()
+    inner_operand(text).filter(|inner| !inner.contains("rip"))
 }
 
 fn moves_rsp(insn: &Insn) -> bool {
@@ -67,9 +57,9 @@ fn leaf_problem(l: &Loaded, img: &Image, fault: u32, resume: u32) -> Option<Stri
         ));
     }
     let base = img.image_base();
-    (!body
-        .iter()
-        .any(|i| direct_branch_target(i, base) == Some(resume)))
+    (!body.iter().any(|i| {
+        i.mnemonic().starts_with('j') && direct_target(i, i.mnemonic(), base) == Some(resume)
+    }))
     .then(|| String::from("no branch between fault and resume reaches the resume"))
 }
 
@@ -116,12 +106,7 @@ fn empty_string_problem(l: &Loaded, img: &Image, fault: u32, reg: Reg) -> Option
 
 #[test]
 fn every_redirect_row_resumes_in_its_own_frame_on_its_own_register() {
-    let Some(l) = loaded() else {
-        skip();
-        return;
-    };
-    let img = Image::parse(&l.bytes).expect("BO3P_EXE is not a PE image");
-    img.require_supported().expect("not the supported build");
+    image_or_skip!(l, img);
     let mut bad = Vec::new();
     for (i, row) in REDIRECTS.iter().enumerate() {
         let n = i.saturating_add(1);
@@ -136,12 +121,7 @@ fn every_redirect_row_resumes_in_its_own_frame_on_its_own_register() {
             }
         }
     }
-    assert!(
-        bad.is_empty(),
-        "{} rows off:\n{}",
-        bad.len(),
-        bad.join("\n")
-    );
+    none_off(&bad, "rows");
     for &f in LEAF_ROWS {
         assert!(
             REDIRECTS

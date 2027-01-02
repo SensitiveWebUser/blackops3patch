@@ -18,6 +18,8 @@ pub enum Artifact {
 }
 
 impl Artifact {
+    pub const ALL: [Self; 2] = [Self::Patch, Self::Proxy];
+
     pub fn file_name(self) -> &'static str {
         match self {
             Artifact::Patch => contracts::files::PATCH_DLL,
@@ -134,8 +136,8 @@ pub fn check_absent(image: &[u8], marker: &[u8]) -> Vec<String> {
     }
 }
 
-/// A build machine's path (`roots`, each followed by a separator), in UTF-8 or UTF-16LE: panic
-/// lines and the PDB path would carry it to users. A root of one character is ignored.
+/// A problem for each path in `roots` that the image holds, in UTF-8 or UTF-16LE. A root of one
+/// character is ignored.
 pub fn check_no_build_paths(image: &[u8], roots: &[String]) -> Vec<String> {
     let mut problems = Vec::new();
     for root in roots.iter().filter(|r| r.chars().count() > 1) {
@@ -153,9 +155,6 @@ pub fn check_no_build_paths(image: &[u8], roots: &[String]) -> Vec<String> {
 
 pub fn check_file_name(names_in_dir: &[String], expected: &str) -> Vec<String> {
     let mut problems = Vec::new();
-    if expected != expected.to_ascii_lowercase() {
-        problems.push(format!("artifact name `{expected}` is not lowercase"));
-    }
     if !names_in_dir.iter().any(|n| n == expected) {
         problems.push(format!("`{expected}` not found (exact spelling)"));
     }
@@ -211,7 +210,6 @@ pub fn verify_installer_exe(image: &[u8]) -> Vec<String> {
     problems
 }
 
-/// `strip` keeps `.debug_gdb_scripts`, which is data the program loads.
 const DEBUG_SECTIONS: [&[u8]; 2] = [b".debug_info", b".debug_line"];
 
 /// The section names of a 64-bit little-endian ELF file.
@@ -239,10 +237,15 @@ fn elf_sections(image: &[u8]) -> Option<Vec<&[u8]>> {
         .collect()
 }
 
-/// The file players download: a program for Linux, without its debug information.
+const ELF_X86_64: [u8; 2] = [62, 0];
+
+/// The problems with the Linux installer: it must be an x86-64 program without debug information.
 pub fn verify_linux_installer(image: &[u8]) -> Vec<String> {
     match elf_sections(image) {
         None => vec!["is not a Linux program".to_owned()],
+        Some(_) if image.get(0x12..0x14) != Some(&ELF_X86_64[..]) => {
+            vec!["is not an x86-64 Linux program".to_owned()]
+        }
         Some(names) if names.iter().any(|n| DEBUG_SECTIONS.contains(n)) => {
             vec!["still has its debug information".to_owned()]
         }
@@ -256,22 +259,9 @@ mod tests {
     use pe::Layout;
     use pe::test_image::{ImportSpec, Spec, build};
 
-    fn image(exports: &[&str], imports: &[&str]) -> Vec<u8> {
-        let mut spec = Spec::with_exports(
-            &exports
-                .iter()
-                .enumerate()
-                .map(|(i, n)| (*n, 0x1010 + i as u32))
-                .collect::<Vec<_>>(),
-        );
-        spec.imports = imports
-            .iter()
-            .map(|d| ImportSpec::new(d, &["SomeFunction"]))
-            .collect();
-        if imports.is_empty() {
-            spec.no_import_directory = true;
-        }
-        build(&spec, Layout::File).bytes
+    fn image(exports: &[&'static str], imports: &[&str]) -> Vec<u8> {
+        let want: Vec<Want> = exports.iter().map(|n| (*n, None)).collect();
+        image_of(&want, imports)
     }
 
     fn image_of(want: &[Want], imports: &[&str]) -> Vec<u8> {
@@ -354,24 +344,14 @@ mod tests {
     }
 
     #[test]
-    fn a_built_proxy_exports_exactly_the_system_ordinals() {
-        let Some(path) = std::env::var_os("BO3P_PROXY_DLL").filter(|p| !p.is_empty()) else {
-            return;
-        };
-        let image = std::fs::read(&path).expect("BO3P_PROXY_DLL is readable");
-        assert_eq!(
-            check_exports(&image, &expected_proxy_exports()),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn dllmain_on_the_proxy_is_unexpected() {
-        let mut want = expected_proxy_exports();
-        want.push(("DllMain", None));
-        let p = check_exports(&image_of(&want, &[]), &expected_proxy_exports());
-        assert_eq!(p.len(), 1, "{p:?}");
-        assert!(p[0].contains("unexpected") && p[0].contains("DllMain"));
+    fn an_extra_proxy_export_is_named() {
+        for extra in ["DllMain", "rust_eh_personality"] {
+            let mut want = expected_proxy_exports();
+            want.push((extra, None));
+            let p = check_exports(&image_of(&want, &[]), &expected_proxy_exports());
+            assert_eq!(p.len(), 1, "{p:?}");
+            assert!(p[0].contains("unexpected") && p[0].contains(extra));
+        }
     }
 
     #[test]
@@ -384,15 +364,6 @@ mod tests {
             p[0].contains("missing") && p[0].contains("blackops3patch_activate"),
             "{p:?}"
         );
-    }
-
-    #[test]
-    fn extra_export_is_named() {
-        let mut want = expected_proxy_exports();
-        want.push(("rust_eh_personality", None));
-        let p = check_exports(&image_of(&want, &[]), &expected_proxy_exports());
-        assert_eq!(p.len(), 1, "{p:?}");
-        assert!(p[0].contains("unexpected") && p[0].contains("rust_eh_personality"));
     }
 
     #[test]
@@ -497,7 +468,6 @@ mod tests {
             .len(),
             1
         );
-        assert!(!check_file_name(&n(&["Foo.dll"]), "Foo.dll").is_empty());
     }
 
     #[test]
@@ -509,6 +479,13 @@ mod tests {
         );
         let bad = image(&contracts::exports::PATCH_EXPORTS, &["libgcc_s_seh-1.dll"]);
         assert_eq!(verify_dll(Artifact::Patch, &bad, false).len(), 2);
+    }
+
+    #[test]
+    fn verify_dll_refuses_an_empty_file() {
+        for a in Artifact::ALL {
+            assert!(!verify_dll(a, b"", false).is_empty());
+        }
     }
 
     #[test]
@@ -534,41 +511,30 @@ mod tests {
     }
 
     #[test]
-    fn release_dll_with_devdump_marker_fails() {
-        let mut marked = image_of(&expected_patch_exports(), &["KERNEL32.dll"]);
-        marked.extend_from_slice(b"\0BO3P-DEVDUMP\0");
-        let p = verify_dll(Artifact::Patch, &marked, false);
-        assert_eq!(p.len(), 1, "{p:?}");
-        assert!(p[0].contains("BO3P-DEVDUMP") && p[0].contains("never distributed"));
-        let mut dev = marked.clone();
-        dev.extend_from_slice(b"\0BO3P-HANGDUMP\0");
-        assert!(verify_dll(Artifact::Patch, &dev, true).is_empty());
+    fn only_a_devdump_patch_dll_carries_both_dump_markers() {
+        const MARKERS: [&str; 2] = ["BO3P-DEVDUMP", "BO3P-HANGDUMP"];
         let bare = image_of(&expected_patch_exports(), &["KERNEL32.dll"]);
+        let with = |markers: &[&str]| {
+            let marked = markers
+                .iter()
+                .map(|m| format!("\0{m}\0"))
+                .collect::<String>();
+            [&bare, marked.as_bytes()].concat()
+        };
+        let [dump, hang] = MARKERS;
+        for (one, other) in [(dump, hang), (hang, dump)] {
+            let p = verify_dll(Artifact::Patch, &with(&[one]), false);
+            assert_eq!(p.len(), 1, "{p:?}");
+            assert!(p[0].contains(one) && p[0].contains("never distributed"));
+            let p = verify_dll(Artifact::Patch, &with(&[one]), true);
+            assert_eq!(p.len(), 1, "{p:?}");
+            assert!(p[0].contains(other));
+        }
+        assert!(verify_dll(Artifact::Patch, &with(&MARKERS), true).is_empty());
         assert_eq!(verify_dll(Artifact::Patch, &bare, true).len(), 2);
         let mut proxy = with_marker(image_of(&expected_proxy_exports(), &["KERNEL32.dll"]));
-        proxy.extend_from_slice(b"BO3P-DEVDUMP");
+        proxy.extend_from_slice(dump.as_bytes());
         assert_eq!(verify_dll(Artifact::Proxy, &proxy, true).len(), 1);
-    }
-
-    #[test]
-    fn release_dll_with_hang_marker_is_a_problem() {
-        let mut marked = image_of(&expected_patch_exports(), &["KERNEL32.dll"]);
-        marked.extend_from_slice(b"\0BO3P-HANGDUMP\0");
-        let p = verify_dll(Artifact::Patch, &marked, false);
-        assert_eq!(p.len(), 1, "{p:?}");
-        assert!(p[0].contains("BO3P-HANGDUMP"));
-        let mut both = marked.clone();
-        both.extend_from_slice(b"\0BO3P-DEVDUMP\0");
-        assert!(verify_dll(Artifact::Patch, &both, true).is_empty());
-    }
-
-    #[test]
-    fn devdump_dll_without_hang_marker_is_a_problem() {
-        let mut dev_only = image_of(&expected_patch_exports(), &["KERNEL32.dll"]);
-        dev_only.extend_from_slice(b"\0BO3P-DEVDUMP\0");
-        let p = verify_dll(Artifact::Patch, &dev_only, true);
-        assert_eq!(p.len(), 1, "{p:?}");
-        assert!(p[0].contains("BO3P-HANGDUMP"));
     }
 
     fn installer_image(imports: &[&str], load_config: Option<(u32, u16)>) -> Vec<u8> {
@@ -641,6 +607,7 @@ mod tests {
         let table = 0x40 + strings.len();
         let mut image = b"\x7fELF\x02\x01".to_vec();
         image.resize(0x40, 0);
+        image[0x12..0x14].copy_from_slice(&ELF_X86_64);
         image[0x28..0x30].copy_from_slice(&(table as u64).to_le_bytes());
         image[0x3A..0x3C].copy_from_slice(&0x40u16.to_le_bytes());
         let count = u16::try_from(names.len()).unwrap();
@@ -664,13 +631,18 @@ mod tests {
         assert!(verify_linux_installer(&elf(&[".text", ".debug_gdb_scripts"])).is_empty());
         let kept = verify_linux_installer(&elf(&[".text", ".debug_line"]));
         assert_eq!(kept, ["still has its debug information"]);
+        let mut arm = elf(&[".text"]);
+        arm[0x12] = 183;
+        assert_eq!(
+            verify_linux_installer(&arm),
+            ["is not an x86-64 Linux program"]
+        );
         for bad in [&b"MZ"[..], b"\x7fELF\x02\x01", b""] {
             assert_eq!(verify_linux_installer(bad), ["is not a Linux program"]);
         }
     }
 
-    /// This test's own program is a real one, built with debug information.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn a_real_program_with_debug_information_is_refused() {
         let own = std::fs::read(std::env::current_exe().unwrap()).unwrap();

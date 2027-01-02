@@ -3,9 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use super::{lex, strip_test_items, whole_ident_at};
+use super::{runtime_code, whole_ident_at};
 
-const RISKY: [&str; 15] = [
+const RISKY: [&str; 16] = [
     "current_exe",
     "fs::copy",
     "process::abort",
@@ -19,6 +19,7 @@ const RISKY: [&str; 15] = [
     "SuspendThread",
     "NtSuspendProcess",
     "ShellExecuteExW",
+    "ShellExecuteExWFn",
     "ShellExecuteW",
     "ShellExecuteWFn",
 ];
@@ -33,12 +34,13 @@ fn names(code: &str, call: &str) -> bool {
                     has(import, module)
                         && (has(import, item)
                             || import.contains(&format!("{module}::*"))
-                            || import.contains(&format!("{module} as ")))
+                            || import.contains(&format!("{module} as "))
+                            || import.contains("self as "))
                 })
         })
 }
 
-/// Calls that a test process survives and the protected game may not. Each needs a run in the game.
+/// A problem for each risky call missing from `allow`, and for each row of `allow` without a call.
 pub fn risky_call_problems(
     files: &[(String, String)],
     allow_path: &str,
@@ -46,7 +48,7 @@ pub fn risky_call_problems(
 ) -> Vec<String> {
     let mut found = BTreeSet::new();
     for (rel, text) in files {
-        let code = strip_test_items(&lex::rust_code(text));
+        let code = runtime_code(text);
         for call in RISKY {
             if names(&code, call) {
                 found.insert(format!("{rel} {call}"));
@@ -103,6 +105,12 @@ mod tests {
         assert_eq!(found("use std::{fs::{File, copy}, process::Command};"), 2);
         assert_eq!(found("use std::fs as disk;"), 1);
         assert_eq!(found("use std::fs::*;"), 1);
+        assert_eq!(found("use std::fs::{self as disk, File};"), 1);
+        assert_eq!(
+            found("use std::process::{self as p};\nfn f() { p::exit(0) }"),
+            3
+        );
+        assert_eq!(found("use crate::arxan::{self as data};"), 0);
         assert_eq!(found("use std::fs::File;\nfn f() { v.copy() }"), 0);
     }
 }
