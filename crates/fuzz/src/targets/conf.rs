@@ -5,7 +5,7 @@ use contracts::conf::{
     Conf, Eol, NETWORKPASSWORD_KEY, PASSWORD_MAX, PLAYERNAME_MAX, TRIM_BYTES, clean_value,
     early_allow_incoming_voice, early_debuglog, key_value, last_value, lines,
 };
-use contracts::protect::{KEY_PREFIX, override_line_id, parse_overrides};
+use contracts::protect::{Id, KEY_PREFIX, override_line_id, parse_overrides};
 use installer_core::config::PatchConfig;
 use installer_core::labs::{BetaChoice, BetaId, beta_states, with_beta_choice};
 
@@ -110,7 +110,13 @@ fn installer_choice(file: &[u8], written: &[u8]) {
                 BetaChoice::Observe => "observe",
                 BetaChoice::Enforce => "enforce",
             };
-            assert_eq!((new.mode, new.from), (want, "id"));
+            assert_eq!(new.mode, want);
+            let want_id = Id::parse(id.as_str().as_bytes());
+            let own = parse_overrides(&out).by_id;
+            assert!(
+                own.iter()
+                    .any(|(i, m)| Some(*i) == want_id && m.as_str() == want)
+            );
         } else {
             assert_eq!(old, &new);
         }

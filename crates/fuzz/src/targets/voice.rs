@@ -2,14 +2,13 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use blackops3patch::net::voice::{packet_input, voice_filter};
-use blackops3patch::protections::{Decision, sites};
+use blackops3patch::protections::{CountWhileLogging, Decision, sites};
 use game_data::layout::LOBBY_CLIENT_SLOTS;
 use game_data::layout::voice_packet::{
     NUM_PACKETS, SIZE, SIZE_OF_VOICE_DATA, TALKER, VOICE_DATA, VOICE_DATA_CAP,
 };
 
 use crate::run::Target;
-use crate::targets::lobby::Quiet;
 
 pub const VOICE: Target = Target {
     name: "voice",
@@ -53,13 +52,13 @@ fn voice(b: &[u8]) {
         at += usize::from(p[at]);
     }
     let in_slots = usize::from(p[TALKER]) < LOBBY_CLIENT_SLOTS;
-    let gate = sites::voice_packet(&packet_input(&p), &Quiet);
+    let gate = sites::voice_packet(&packet_input(&p), &CountWhileLogging);
     assert_eq!(gate == Decision::Continue, inside && in_slots);
     for n in lengths {
         let mut decoded = false;
         let _ = voice_filter(
             u32::from(n),
-            |i| sites::voice_subpacket(i, &Quiet),
+            |i| sites::voice_subpacket(i, &CountWhileLogging),
             || decoded = true,
         );
         assert_eq!(decoded, n != 0, "the decoder is given length - 1");
