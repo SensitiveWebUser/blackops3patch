@@ -3,26 +3,33 @@
 
 use core::cell::Cell;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Sender {
+    Local,
+    Peer(u64),
+    #[default]
+    Unknown,
+}
+
 std::thread_local! {
-    static SENDER: Cell<u64> = const { Cell::new(0) };
+    static SENDER: Cell<Sender> = const { Cell::new(Sender::Unknown) };
 }
 
-/// The authenticated player whose lobby message this thread is handling; 0 for none.
-pub fn current() -> u64 {
-    SENDER.try_with(Cell::get).unwrap_or(0)
+/// Who sent the assembled message this thread is handling.
+pub fn current() -> Sender {
+    SENDER.try_with(Cell::get).unwrap_or_default()
 }
 
-pub fn set(xuid: u64) {
-    let _ = SENDER.try_with(|s| s.set(xuid));
+pub fn set(sender: Sender) {
+    let _ = SENDER.try_with(|s| s.set(sender));
 }
 
-/// Ends with the sender it replaced.
-pub struct SenderScope(u64);
+pub struct SenderScope(Sender);
 
 impl SenderScope {
-    pub fn new(xuid: u64) -> Self {
+    pub fn new(sender: Sender) -> Self {
         let outer = current();
-        set(xuid);
+        set(sender);
         Self(outer)
     }
 }
@@ -38,17 +45,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_thread_starts_without_a_known_sender() {
+        set(Sender::Peer(5));
+        let other = std::thread::spawn(current).join().unwrap();
+        assert_eq!(other, Sender::Unknown);
+        assert_eq!(current(), Sender::Peer(5));
+    }
+
+    #[test]
     fn a_scope_restores_the_sender_it_replaced() {
-        set(0);
+        set(Sender::Local);
         {
-            let _a = SenderScope::new(5);
-            assert_eq!(current(), 5);
+            let _a = SenderScope::new(Sender::Peer(5));
+            assert_eq!(current(), Sender::Peer(5));
             {
-                let _b = SenderScope::new(0);
-                assert_eq!(current(), 0);
+                let _b = SenderScope::new(Sender::Unknown);
+                assert_eq!(current(), Sender::Unknown);
             }
-            assert_eq!(current(), 5);
+            assert_eq!(current(), Sender::Peer(5));
         }
-        assert_eq!(current(), 0);
+        assert_eq!(current(), Sender::Local);
     }
 }

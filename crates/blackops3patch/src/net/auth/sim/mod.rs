@@ -5,21 +5,23 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use netauth::addrbook::AdrKey;
-use netauth_engine::adr::adr_key;
+use netauth_engine::adr::{NETADR_LEN, adr_key};
 use netauth_engine::class::PeerAuthClass;
 use netauth_engine::driver::FailKind;
 use netauth_engine::engine::{Arrival, Engine, Env, HS_IM_TYPE};
 use netauth_engine::prs::PrsState;
-use netauth_engine::queue::NETADR_LEN;
-use netauth_engine::testkit::drain_jobs;
 use netauth_engine::testkit::fixture::{self, Packet, Side, TestEnv};
+use netauth_engine::testkit::{drain_jobs, splitmix};
 
+use super::AuthMode;
 use super::datagram::{self, Ctx, Verdict};
 use super::dedicated::Dedicated;
+use super::fragment;
 use super::im::{self, IM_MARKER, ImOpen, LocalSet};
-use super::resolve::{DgGame, JoinHint, TableSnapshot};
-use super::testkit::DLL_GLUE;
-pub(super) use netauth_engine::testkit::e0;
+use super::resolve::{JoinHint, TableSnapshot};
+use super::sender::{self, Sender};
+use super::testkit::{DLL_GLUE, loopback};
+pub(super) use netauth_engine::testkit::{T0, e0};
 
 mod attack;
 mod dedicated;
@@ -27,7 +29,6 @@ mod join;
 mod stress;
 
 pub(super) const FRAME_MS: u64 = 16;
-pub(super) const T0: u64 = 1_000_000;
 pub(super) const LOBBY_IM: u8 = game_data::layout::instant_message::LOBBY_MESSAGE;
 pub(super) const GAME_DG: u8 = 0x10;
 
@@ -50,16 +51,72 @@ pub(super) fn fresh_engine() -> (&'static Engine, &'static PrsState) {
     (e, prs)
 }
 
-pub(super) fn dw_adr(x: u64) -> [u8; NETADR_LEN] {
-    let mut a = fixture::adr(x);
-    a[8..12].copy_from_slice(&game_data::layout::netadr::TYPE_DEMONWARE.to_le_bytes());
-    a
+pub(super) const SERVER_CHANNEL: i32 = 1;
+
+/// A fragment that carries a whole message.
+pub(super) fn record(dest: u64, src: u64, text: &[u8]) -> Vec<u8> {
+    let rest = netauth::limits::FRAG_HDR - netauth::limits::BUNDLE_PREFIX;
+    e0(dest, src, &[&vec![0u8; rest][..], text].concat())
 }
 
-fn loopback() -> [u8; NETADR_LEN] {
-    let mut a = [0u8; NETADR_LEN];
-    a[8..12].copy_from_slice(&game_data::layout::netadr::TYPE_LOOPBACK.to_le_bytes());
-    a
+pub(super) struct Assembled {
+    pub bytes: Vec<u8>,
+    pub sender: Sender,
+}
+
+/// Takes delivered [`record`]s through the assembler hook, as the game's loops do, and hands each
+/// message to `read` with the sender its thread then has. Returns how many were refused too.
+pub(super) fn assemble<R>(
+    got: &[Got],
+    channel: i32,
+    mut read: impl FnMut(Assembled) -> R,
+) -> (Vec<R>, usize) {
+    const CAP: usize = 0x1000;
+    let waiting = core::cell::Cell::new(got);
+    let last = core::cell::Cell::new(None::<&Got>);
+    let refused = core::cell::Cell::new(0);
+    let mut out = Vec::new();
+    loop {
+        let mut buf = vec![0u8; CAP];
+        let mut m = game_data::layout::MsgT {
+            data: buf.as_mut_ptr() as usize,
+            maxsize: CAP as u32,
+            ..Default::default()
+        };
+        let found = fragment::assemble_hook(
+            AuthMode::Ready,
+            channel,
+            Some(&mut m),
+            |m| {
+                let Some((g, rest)) = waiting.get().split_first() else {
+                    return 0;
+                };
+                waiting.set(rest);
+                last.set(Some(g));
+                let text = &g.bytes[netauth::limits::FRAG_HDR..];
+                // SAFETY: the detour hands the original a live message over its larger scratch.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(text.as_ptr(), (*m).data as *mut u8, text.len());
+                    (*m).cursize = text.len() as u32;
+                }
+                1
+            },
+            // SAFETY: every message here describes `buf`, which outlives the call.
+            |m| Some(unsafe { core::slice::from_raw_parts_mut(m.data as *mut u8, CAP) }),
+            || last.get().map(|g| fixture::adr(g.from)),
+            || Some(netauth::geometry::e0_keys(&last.get()?.bytes)?.src_id),
+            || refused.set(refused.get() + 1),
+        );
+        if found == 0 {
+            assert_eq!(sender::current(), Sender::Unknown);
+            return (out, refused.get());
+        }
+        buf.truncate(m.cursize as usize);
+        out.push(read(Assembled {
+            bytes: buf,
+            sender: sender::current(),
+        }));
+    }
 }
 
 pub(super) fn game_dg(n: usize, seed: u8) -> Vec<u8> {
@@ -117,12 +174,8 @@ pub(super) struct Peer {
 
 impl Peer {
     pub(super) fn new(local: u64) -> Self {
-        Self::with_engine(fresh_engine(), local)
-    }
-
-    fn with_engine(e: (&'static Engine, &'static PrsState), local: u64) -> Self {
         Peer {
-            s: Side::with_glue(e, local, DLL_GLUE),
+            s: Side::with_glue(fresh_engine(), local, DLL_GLUE),
             local,
             adr: fixture::adr(local),
             hint: JoinHint::new(),
@@ -215,13 +268,7 @@ impl Peer {
         }
     }
 
-    pub(super) fn recv_dg(
-        &self,
-        from: u64,
-        src: &[u8; NETADR_LEN],
-        mut data: Vec<u8>,
-        now: u64,
-    ) -> Verdict {
+    pub(super) fn recv_dg(&self, from: u64, src: &[u8; NETADR_LEN], mut data: Vec<u8>, now: u64) {
         let v = if self.patched {
             self.with_ctx(now, |cx| {
                 datagram::judge_received(
@@ -242,10 +289,9 @@ impl Peer {
                 at: now,
             });
         }
-        v
     }
 
-    pub(super) fn recv_im(&self, sender: u64, im_type: u8, data: &[u8], now: u64) -> ImOpen {
+    pub(super) fn recv_im(&self, sender: u64, im_type: u8, data: &[u8], now: u64) {
         let mut m = vec![IM_MARKER, im_type];
         m.extend_from_slice(data);
         let r = if self.patched {
@@ -271,7 +317,6 @@ impl Peer {
                 at: now,
             });
         }
-        r
     }
 
     pub(super) fn replay(&self, now: u64, from_of: impl Fn(&[u8; NETADR_LEN]) -> u64) {
@@ -299,18 +344,11 @@ impl Peer {
     }
 
     pub(super) fn fired(&self, c: PeerAuthClass) -> usize {
-        self.fires().iter().filter(|x| **x == c).count()
+        fixture::fired(&self.s, c)
     }
 
     pub(super) fn refused(&self, r: netauth_engine::refusal::Refusal) -> usize {
-        self.s
-            .env
-            .refusals
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|x| **x == r)
-            .count()
+        fixture::refused(&self.s, r)
     }
 
     pub(super) fn live(&self, peer: u64) -> bool {
@@ -370,8 +408,6 @@ pub(super) struct Net {
     rng: u64,
     pub tap: TapFn,
     pub log: Vec<(u64, Wire)>,
-    pub im_results: Vec<(usize, ImOpen)>,
-    pub dg_results: Vec<(usize, Verdict)>,
 }
 
 impl Net {
@@ -385,8 +421,6 @@ impl Net {
             rng: 0x5EED_0000_0000_0001,
             tap: Box::new(|_, _| Tap::Pass),
             log: Vec::new(),
-            im_results: Vec::new(),
-            dg_results: Vec::new(),
         }
     }
 
@@ -396,6 +430,21 @@ impl Net {
             p.s.password(pw);
         }
         self.push(p)
+    }
+
+    /// Two peers with the same password.
+    pub(super) fn two(pw: Option<&[u8]>) -> (Self, usize, usize) {
+        let mut net = Self::new();
+        let (a, b) = (net.add(xuid(1), pw), net.add(xuid(2), pw));
+        (net, a, b)
+    }
+
+    /// As [`Net::two`], with the second connected to the first and both in one lobby.
+    pub(super) fn lobby_of_two(pw: Option<&[u8]>) -> (Self, usize, usize) {
+        let (mut net, a, b) = Self::two(pw);
+        net.connect(b, a);
+        net.lobby(&[a, b]);
+        (net, a, b)
     }
 
     fn push(&mut self, p: Peer) -> usize {
@@ -442,11 +491,7 @@ impl Net {
     }
 
     fn rand(&mut self) -> u64 {
-        self.rng = self.rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.rng;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        splitmix(&mut self.rng)
     }
 
     pub(super) fn collect(&mut self) {
@@ -472,12 +517,12 @@ impl Net {
                         data,
                     },
                 };
-                self.put(i, w);
+                self.inject(i, w);
             }
         }
     }
 
-    fn put(&mut self, from_peer: usize, w: Wire) {
+    pub(super) fn inject(&mut self, from_peer: usize, w: Wire) {
         self.log.push((self.now, w.clone()));
         let delay = match &w {
             Wire::Im { .. } => self.link.p2p_ms,
@@ -499,10 +544,6 @@ impl Net {
             from_peer,
             w,
         });
-    }
-
-    pub(super) fn inject(&mut self, from_peer: usize, w: Wire) {
-        self.put(from_peer, w);
     }
 
     fn route(&self, w: &Wire) -> Option<usize> {
@@ -538,18 +579,12 @@ impl Net {
                     data,
                     ..
                 } => {
-                    let r = p.recv_im(from, im_type, &data, now);
-                    self.im_results.push((to, r));
+                    p.recv_im(from, im_type, &data, now);
                 }
                 Wire::Dg { src, data, .. } => {
-                    let from = self
-                        .peers
-                        .iter()
-                        .find(|q| q.adr == src)
-                        .map_or(0, |q| q.local);
+                    let from = self.local_at(&src);
                     p.replay(now, |a| self.local_at(a));
-                    let r = p.recv_dg(from, &src, data, now);
-                    self.dg_results.push((to, r));
+                    p.recv_dg(from, &src, data, now);
                 }
             }
             assert_eq!(p.s.env.sends.load(Ordering::Relaxed), sends);
@@ -566,7 +601,7 @@ impl Net {
             .map_or(0, |q| q.local)
     }
 
-    pub(super) fn frame_with(&mut self, game: &mut dyn FnMut(&Net)) {
+    pub(super) fn frame(&mut self) {
         self.now += FRAME_MS;
         self.deliver_due();
         for p in &self.peers {
@@ -574,17 +609,12 @@ impl Net {
                 drain_jobs(p.s.e);
             }
         }
-        game(self);
         for p in &self.peers {
             if p.online.load(Ordering::Relaxed) {
                 p.tick(self.now);
             }
         }
         self.collect();
-    }
-
-    pub(super) fn frame(&mut self) {
-        self.frame_with(&mut |_| {});
     }
 
     pub(super) fn frames(&mut self, n: usize) {

@@ -2,57 +2,28 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use super::*;
-use core::fmt;
-use std::cell::{Cell, RefCell};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use proptest::prelude::*;
 
-struct Capture {
-    lines: RefCell<Vec<String>>,
-    on: Cell<bool>,
-    now: Cell<u64>,
+use crate::protections::recording::Recording;
+
+fn capture() -> Recording {
+    let t = Recording::new();
+    t.now.set(netauth_engine::testkit::T0);
+    t
 }
 
-impl Capture {
-    fn new() -> Self {
-        Self {
-            lines: RefCell::new(Vec::new()),
-            on: Cell::new(true),
-            now: Cell::new(netauth_engine::testkit::T0),
-        }
-    }
-
-    fn take(&self) -> Vec<String> {
-        core::mem::take(&mut *self.lines.borrow_mut())
-    }
-
-    fn advance(&self, ms: u64) {
-        self.now.set(self.now.get() + ms);
-    }
-}
-
-impl Telemetry for Capture {
-    fn now_ms(&self) -> u64 {
-        self.now.get()
-    }
-    fn log(&self, _level: Level, args: fmt::Arguments<'_>) {
-        self.lines.borrow_mut().push(args.to_string());
-    }
-    fn may_log(&self) -> bool {
-        self.on.get()
-    }
-}
-
-fn started(t: &Capture) -> Story {
+fn started(t: &Recording) -> Story {
     let s = Story::new();
     s.emit(t);
     assert!(t.take().is_empty());
     s
 }
 
-use netauth_engine::testkit::{A as XA, B as XB};
+use netauth_engine::testkit::fixture::hold;
+use netauth_engine::testkit::{A as XA, B as XB, lock_all};
 
 #[test]
 fn nicknames_are_monotonic_and_never_reused() {
@@ -79,7 +50,7 @@ fn nicknames_are_monotonic_and_never_reused() {
 
 #[test]
 fn rejected_strangers_never_renumber_a_live_peer() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     let live = s.nick_for_session(XA);
     for i in 0..200u64 {
@@ -140,7 +111,7 @@ fn the_shared_map_waits_for_a_busy_lock_in_tests() {
 
 #[test]
 fn event_queue_overflow_is_counted_and_reported() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     let n = u32::try_from(EVENTS_MAX).unwrap() + 5;
     for i in 1..=n {
@@ -171,7 +142,7 @@ fn event_queue_overflow_is_counted_and_reported() {
     );
     let held = s.ring.lock().unwrap();
     std::thread::scope(|sc| {
-        sc.spawn(|| s.record(Nick::from_label(2), Event::Expired, &Capture::new()))
+        sc.spawn(|| s.record(Nick::from_label(2), Event::Expired, &capture()))
             .join()
             .unwrap();
     });
@@ -193,7 +164,7 @@ fn stands_for(line: &str) -> u64 {
         .map_or(1, |(_, n)| n.trim_end_matches(')').parse().unwrap())
 }
 
-fn windows(s: &Story, t: &Capture, n: usize, feed: impl Fn(usize)) -> Vec<Vec<String>> {
+fn windows(s: &Story, t: &Recording, n: usize, feed: impl Fn(usize)) -> Vec<Vec<String>> {
     let mut out = vec![Vec::new()];
     for i in 0..n {
         feed(i);
@@ -217,7 +188,7 @@ fn event_lines(w: &[String]) -> usize {
 
 #[test]
 fn an_event_flood_is_held_to_the_window_budget() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     let out = windows(&s, &t, 20, |i| {
         if i < 5 {
@@ -243,7 +214,7 @@ fn an_event_flood_is_held_to_the_window_budget() {
 
 #[test]
 fn a_persistently_locked_out_peer_costs_one_line_per_window() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     let out = windows(&s, &t, 40, |i| {
         if i < 30 {
@@ -265,7 +236,7 @@ fn a_persistently_locked_out_peer_costs_one_line_per_window() {
 
 #[test]
 fn repeated_events_share_one_line() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     for _ in 0..600 {
         s.record(Nick::from_label(2), Event::LocalLockout, &t);
@@ -283,7 +254,7 @@ fn repeated_events_share_one_line() {
 
 #[test]
 fn events_render_in_plain_words() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     let n = Nick::from_label(3);
     for e in [
@@ -295,6 +266,7 @@ fn events_render_in_plain_words() {
         Event::Rejected(RejectWhy::LockedOut),
         Event::Rejected(RejectWhy::Malformed),
         Event::Rejected(RejectWhy::TableFull),
+        Event::Rejected(RejectWhy::PeerBusy),
         Event::Rejected(RejectWhy::Other),
         Event::Rejected(RejectWhy::LocalLimit),
         Event::TimedOut,
@@ -328,10 +300,11 @@ fn events_render_in_plain_words() {
             "auth: peer 3 key exchange started (they started it)",
             "PEER peer 3 connected: has the patch, identity checked",
             "PEER peer 3 failed the identity check: wrong password",
-            "PEER peer 3 failed the identity check: locked out",
+            "PEER peer 3 not let in: too many failed attempts",
             "PEER peer 3 failed the identity check: malformed",
-            "PEER peer 3 failed the identity check: session table full",
-            "PEER peer 3 failed the identity check: other",
+            "PEER peer 3 not let in: no session could be opened here",
+            "PEER peer 3 refused us: too many attempts, or no room there",
+            "PEER peer 3 not connected: other",
             "auth: peer 3 not started: local limit",
             "PEER peer 3 did not answer: no patch, an old version, or no connection",
             "auth: peer 3 rekeyed",
@@ -349,18 +322,18 @@ fn events_render_in_plain_words() {
 
 #[test]
 fn nothing_is_kept_while_logging_is_off() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     s.record(Nick::from_label(1), Event::Established, &t);
     s.count(Nick::from_label(1), PacketCount::Sealed, &t);
     s.lost(2, &t);
-    t.on.set(false);
+    t.may_log.set(false);
     s.record(Nick::from_label(1), Event::Established, &t);
     s.count(Nick::from_label(1), PacketCount::Sealed, &t);
     s.lost(3, &t);
     t.advance(10_000);
     s.emit(&t);
-    t.on.set(true);
+    t.may_log.set(true);
     s.emit(&t);
     assert!(t.take().is_empty());
     s.count(Nick::from_label(1), PacketCount::Opened, &t);
@@ -375,7 +348,7 @@ fn nothing_is_kept_while_logging_is_off() {
 
 #[test]
 fn a_drop_writes_peer_lines_on_the_next_tick_with_the_real_window() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     for _ in 0..3 {
         s.count(Nick::from_label(3), PacketCount::Sealed, &t);
@@ -406,17 +379,17 @@ fn a_drop_writes_peer_lines_on_the_next_tick_with_the_real_window() {
     assert!(t.take().is_empty());
     assert!(s.peers.iter().all(|p| p.nick.load(Relaxed) == 0));
     s.count(Nick::from_label(4), PacketCount::Opened, &t);
-    t.advance(300);
-    s.flush(&t);
+    t.advance(SUMMARY_PERIOD_MS);
+    s.emit(&t);
     assert_eq!(
         t.take(),
-        ["auth: peer 4 last 1s: sealed 0, opened 1, dropped 0"]
+        ["auth: peer 4 last 60s: sealed 0, opened 1, dropped 0"]
     );
 }
 
 #[test]
 fn clean_peer_lines_wait_for_the_minute_and_keep_their_counts() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     for _ in 0..11 {
         s.count(Nick::from_label(2), PacketCount::Sealed, &t);
@@ -450,7 +423,7 @@ fn clean_peer_lines_wait_for_the_minute_and_keep_their_counts() {
 
 #[test]
 fn per_peer_lines_capped_at_8_plus_other() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     for n in 1..=12u32 {
         for _ in 0..n {
@@ -474,7 +447,7 @@ fn per_peer_lines_capped_at_8_plus_other() {
 
 #[test]
 fn peers_past_the_slots_count_with_the_others() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     let n = u32::try_from(PEERS_MAX).unwrap() + 3;
     for i in 1..=n {
@@ -495,7 +468,7 @@ fn peers_past_the_slots_count_with_the_others() {
 
 #[test]
 fn packet_counts_saturate() {
-    let t = Capture::new();
+    let t = capture();
     let s = started(&t);
     s.count(Nick::from_label(1), PacketCount::Sealed, &t);
     s.slot(Nick::from_label(1)).sealed.store(u32::MAX, Relaxed);
@@ -515,41 +488,27 @@ fn packet_counts_saturate() {
 fn emit_never_runs_under_an_auth_lock() {
     use crate::net::auth::ENGINE;
     let _serial = crate::net::auth::testkit::global_engine();
-    let (held_tx, held_rx) = mpsc::channel();
-    let (done_tx, done_rx) = mpsc::channel::<()>();
-    let holder = std::thread::spawn(move || {
-        let _d = ENGINE.driver.lock_for_test();
-        let _s = ENGINE.sessions.lock_for_test();
-        let _a = ENGINE.addr.lock_for_test();
-        let _q = ENGINE.dgq.lock_for_test();
-        let _i = ENGINE.imq.lock_for_test();
-        let _c = ENGINE.ctl.lock_for_test();
-        let _h = ENGINE.hold.lock_for_test();
-        held_tx.send(()).unwrap();
-        let _ = done_rx.recv_timeout(Duration::from_secs(10));
-    });
-    held_rx.recv().unwrap();
+    let _held = hold(|| lock_all(&ENGINE));
     let (out_tx, out_rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let t = Capture::new();
+        let t = capture();
         let s = started(&t);
         s.record(Nick::from_label(2), Event::Established, &t);
         s.count(Nick::from_label(2), PacketCount::Opened, &t);
         t.advance(5_000);
         s.emit(&t);
-        s.flush(&t);
+        t.advance(SUMMARY_PERIOD_MS);
+        s.emit(&t);
         out_tx.send(t.take()).unwrap();
     });
     let lines = out_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("the story writer waited on an auth lock");
-    done_tx.send(()).unwrap();
-    holder.join().unwrap();
     assert_eq!(
         lines,
         [
             "PEER peer 2 connected: has the patch, identity checked",
-            "auth: peer 2 last 5s: sealed 0, opened 1, dropped 0",
+            "auth: peer 2 last 65s: sealed 0, opened 1, dropped 0",
         ]
     );
 }
@@ -558,7 +517,7 @@ fn emit_never_runs_under_an_auth_lock() {
 #[should_panic(expected = "auth lock held")]
 fn emit_with_an_auth_lock_held_is_caught() {
     let _p = netauth_engine::locks::leaf(netauth_engine::locks::LockId::Prs);
-    let t = Capture::new();
+    let t = capture();
     Story::new().emit(&t);
 }
 
@@ -567,7 +526,7 @@ proptest! {
     fn lines_carry_no_identity(
         xuids in proptest::collection::vec(1u64..u64::MAX, 1..20),
     ) {
-        let t = Capture::new();
+        let t = capture();
         let s = started(&t);
         for (i, x) in xuids.iter().enumerate() {
             let n = s.nick_for(*x);
@@ -585,7 +544,8 @@ proptest! {
         }
         t.advance(5_000);
         s.emit(&t);
-        s.flush(&t);
+        t.advance(LOG_PERIOD_MS);
+        s.emit(&t);
         let text = t.take().join("\n");
         prop_assert!(!text.is_empty());
         for x in &xuids {

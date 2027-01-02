@@ -14,20 +14,17 @@ use netauth::limits::{
     BUNDLE_PREFIX, DG_RECV_MAX, DG_SEND_BUF, HOLD_SLOTS, RECV_FAILED_SOURCES,
     RECV_MAC_REJECT_GLOBAL_MAX, RECV_MAC_REJECT_MAX, RECV_RETRY_MAX,
 };
-use netauth_engine::adr::{adr_key, answer_netsrc};
+use netauth_engine::adr::{NETADR_LEN, adr_key, answer_netsrc, is_loopback, transport_of};
 use netauth_engine::class::PeerAuthClass;
-use netauth_engine::engine::{
-    Arrival, Engine, Env, Inbound, LEAD_MAX, OpenFail, Reply, Sent, Tally,
-};
+use netauth_engine::engine::{Arrival, Engine, Env, Inbound, LEAD_MAX, OpenFail, Reply, Tally};
 use netauth_engine::event::{DropWhy, Nick, PacketCount};
 use netauth_engine::locks::tolerate;
-use netauth_engine::queue::NETADR_LEN;
 use netauth_engine::refusal::Refusal;
-use netauth_engine::seal;
 
 use super::im::LocalSet;
 use super::resolve::{DgGame, JoinHint, resolve_dest};
 use crate::hooks::Hook;
+use crate::net::steam_id::is_individual_xuid;
 
 pub type NetSendPacketFn = unsafe extern "system" fn(i32, i32, *const u8, *const c_void) -> u32;
 pub type NetGetPacketFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> u32;
@@ -42,10 +39,10 @@ pub static NET_GET_PACKET: Hook<NetGetPacketFn> =
 pub static NET_BUNDLE_SEND: Hook<BundleSendFn> =
     Hook::new("hkNET_BundleSend", game_data::addr::NET_BUNDLE_SEND).protective();
 
-/// Both network branches consume exactly the datagram they returned and stop when none is pending,
-/// so a retry after restoring the message's data pointer is safe.
+/// Whether to read another datagram after refusing this one.
+/// Restore the message's data pointer first.
 fn retry_for(adr: &[u8; NETADR_LEN]) -> bool {
-    seal::transport_of(adr).is_some()
+    transport_of(adr).is_some()
 }
 
 pub struct Ctx<'a, E: Env, G: DgGame> {
@@ -78,7 +75,7 @@ pub fn send_packet<E: Env, G: DgGame>(
     if let Some(l) = cx.locals.identity() {
         cx.e.flush(l, cx.now_ms, cx.env);
     }
-    let Some(t) = seal::transport_of(adr) else {
+    let Some(t) = transport_of(adr) else {
         return original();
     };
     let Some(key) = adr_key(adr) else {
@@ -98,14 +95,9 @@ pub fn send_packet<E: Env, G: DgGame>(
         return cx.refuse(Refusal::DatagramUnresolved);
     };
     let owner = cx.g.table_owner(&key);
-    match cx
-        .e
-        .send_datagram(local, peer, netsrc, adr, owner, payload, cx.now_ms, cx.env)
-    {
-        Sent::Sent(ok) => u32::from(ok),
-        Sent::Queued => 1,
-        Sent::Refused(_) => 0,
-    }
+    let sent =
+        cx.e.send_datagram(local, peer, netsrc, adr, owner, payload, cx.now_ms, cx.env);
+    u32::from(sent.accepted())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -145,8 +137,63 @@ impl RecvCall {
     }
 }
 
-const OOB_MARKER: [u8; 4] = [0xFF; 4];
+pub(super) const OOB_MARKER: [u8; 4] = [0xFF; 4];
 const STEAM_AUTH: &[u8] = b"steamauth";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Word<'a> {
+    None,
+    Plain(&'a [u8]),
+    Odd(&'a [u8]),
+}
+
+impl Word<'_> {
+    fn is(self, command: &[u8]) -> bool {
+        matches!(self, Word::Plain(w) if w.eq_ignore_ascii_case(command))
+    }
+
+    fn may_be(self, command: &[u8]) -> bool {
+        matches!(self, Word::Odd(line)
+            if line.windows(command.len()).any(|w| w.eq_ignore_ascii_case(command)))
+    }
+}
+
+struct Command<'a> {
+    word: Word<'a>,
+    cut: bool,
+    after: &'a [u8],
+}
+
+impl Command<'_> {
+    /// The first `u64` after the line.
+    fn id(&self) -> Option<u64> {
+        let b = self.after.first_chunk::<8>().filter(|_| !self.cut)?;
+        Some(u64::from_le_bytes(*b))
+    }
+}
+
+/// A connectionless command, its line split exactly as the server reads it. `Odd` holds the whole
+/// line of a first word with other signs; `cut` says the line is longer than the server keeps.
+fn command(payload: &[u8]) -> Option<Command<'_>> {
+    let rest = payload.strip_prefix(&OOB_MARKER)?;
+    let end = rest.iter().position(|&b| b == 0 || b == b'\n');
+    let line_len = end.unwrap_or(rest.len());
+    let stored = rest.get(..line_len.min(OOB_LINE_CAP)).unwrap_or(&[]);
+    let token = stored.split(|&b| b <= b' ').find(|t| !t.is_empty());
+    let word = match token {
+        None => Word::None,
+        Some(t) if t.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') => Word::Plain(t),
+        Some(_) => Word::Odd(stored),
+    };
+    let after = end
+        .and_then(|e| e.checked_add(1))
+        .and_then(|i| rest.get(i..));
+    Some(Command {
+        word,
+        cut: line_len >= OOB_LINE_CAP,
+        after: after.unwrap_or(&[]),
+    })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Claim {
@@ -155,47 +202,18 @@ enum Claim {
     Unreadable,
 }
 
-/// The identity a `steamauth` claims (its first `u64` after the command line), parsed exactly as
-/// the server reads the line. Anything this parser might read differently fails closed.
+/// The identity a `steamauth` claims. Anything this parser might read differently from the server
+/// fails closed.
 fn steam_auth_claim(payload: &[u8]) -> Claim {
-    let Some(rest) = payload.strip_prefix(&OOB_MARKER) else {
-        return Claim::None;
-    };
-    let end = rest.iter().position(|&b| b == 0 || b == b'\n');
-    let line_len = end.unwrap_or(rest.len());
-    let stored = rest.get(..line_len.min(OOB_LINE_CAP)).unwrap_or(&[]);
-    let token = stored
-        .split(|&b| b <= b' ')
-        .find(|t| !t.is_empty())
-        .unwrap_or(&[]);
-    let plain = !token.is_empty()
-        && token
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
-    if plain && !token.eq_ignore_ascii_case(STEAM_AUTH) {
-        return Claim::None;
+    match command(payload) {
+        Some(c) if c.word.is(STEAM_AUTH) => c.id().map_or(Claim::Unreadable, Claim::Xuid),
+        Some(c) if c.word.may_be(STEAM_AUTH) => Claim::Unreadable,
+        _ => Claim::None,
     }
-    if !plain {
-        let mentions = stored
-            .windows(STEAM_AUTH.len())
-            .any(|w| w.eq_ignore_ascii_case(STEAM_AUTH));
-        return if mentions {
-            Claim::Unreadable
-        } else {
-            Claim::None
-        };
-    }
-    if line_len >= OOB_LINE_CAP {
-        return Claim::Unreadable;
-    }
-    end.and_then(|e| e.checked_add(1))
-        .and_then(|i| rest.get(i..))
-        .and_then(|after| after.first_chunk::<8>())
-        .map_or(Claim::Unreadable, |b| Claim::Xuid(u64::from_le_bytes(*b)))
 }
 
-/// A fragment's sender id must be the peer and its destination key a local player (the game drops
-/// every other key, join messages included); a `steamauth` must claim the peer.
+/// A fragment must carry the peer's sender id and a local player's destination key, and a
+/// `steamauth` must claim the peer.
 pub fn check_ids(payload: &[u8], peer: u64, locals: &LocalSet) -> bool {
     if payload.first() == Some(&E0_MARKER) {
         return e0_keys(payload).is_some_and(|k| k.src_id == peer && locals.contains(k.dest_key));
@@ -205,6 +223,11 @@ pub fn check_ids(payload: &[u8], peer: u64, locals: &LocalSet) -> bool {
         Claim::Xuid(x) => x == peer,
         Claim::Unreadable => false,
     }
+}
+
+/// Whether the payload is a lobby fragment sent under a player's ID.
+fn names_a_player(payload: &[u8]) -> bool {
+    e0_keys(payload).is_some_and(|k| is_individual_xuid(k.src_id))
 }
 
 pub fn judge_received<E: Env, G: DgGame>(
@@ -224,9 +247,8 @@ pub fn judge_received<E: Env, G: DgGame>(
     }
 }
 
-/// Verifies one datagram in place, firing the class on rejection; an exempt source passes stock.
-/// A `replay` is a held datagram handed back: judged as on arrival, but a refusal is only counted,
-/// never fired (it was authenticated when it arrived).
+/// Verifies one datagram in place, firing the class on rejection. An exempt source passes stock,
+/// unless it speaks as a player. A refused `replay` is only counted, never fired.
 fn open_received_at<E: Env, G: DgGame>(
     cx: &Ctx<'_, E, G>,
     arrival: &Arrival,
@@ -234,7 +256,6 @@ fn open_received_at<E: Env, G: DgGame>(
     call: &mut RecvCall,
     replay: bool,
 ) -> Verdict {
-    super::sender::set(0);
     let from = &arrival.from;
     let retry = retry_for(from);
     let reject = |c: PeerAuthClass| {
@@ -252,6 +273,9 @@ fn open_received_at<E: Env, G: DgGame>(
         return reject(PeerAuthClass::DatagramNoSession);
     };
     if (cx.exempt)(&key) {
+        if names_a_player(wire) {
+            return reject(PeerAuthClass::DatagramIdentity);
+        }
         return Verdict::Accept(wire.len());
     }
     let Some(local) = cx.locals.identity() else {
@@ -292,8 +316,6 @@ fn open_received_at<E: Env, G: DgGame>(
     match r {
         Ok(n) => {
             cx.env.opened(tally.who.get(), cx.now_ms);
-            let fragment = wire.get(..n).and_then(e0_keys);
-            super::sender::set(fragment.map_or(0, |k| k.src_id));
             Verdict::Accept(n)
         }
         Err(OpenFail::Fire(c)) => {
@@ -314,10 +336,8 @@ fn open_received_at<E: Env, G: DgGame>(
     }
 }
 
-/// The oldest held datagram whose source is now its peer's, written into `buf` (the game's
-/// receive buffer) as the original would have and judged again like a live one: same tag, same
-/// replay window. It leaves the hold only once judged: a busy lock leaves it, and those behind it,
-/// for the next call. Returns how it arrived and the length the game should see.
+/// Judges the oldest held datagram whose source is now its peer's, written into `buf`, like a live
+/// one. Returns how it arrived and its length. A busy lock leaves it held for the next call.
 pub fn replay_held<E: Env, G: DgGame>(
     cx: &Ctx<'_, E, G>,
     buf: &mut [u8],
@@ -348,20 +368,21 @@ pub struct Replayer {
 }
 
 impl Replayer {
-    pub fn next<E: Env, G: DgGame>(
+    pub fn next<'a, E: Env + 'a, G: DgGame + 'a>(
         &mut self,
-        cx: &Ctx<'_, E, G>,
+        e: &Engine,
+        cx: impl FnOnce() -> Ctx<'a, E, G>,
         buf: &mut [u8],
     ) -> Option<(Arrival, usize)> {
-        if !cx.e.holding() {
+        if !e.holding() {
             return None;
         }
-        let p = cx.e.proofs();
+        let p = e.proofs();
         if self.seen == Some(p) {
             return None;
         }
         self.seen = Some(p);
-        replay_held(cx, buf)
+        replay_held(&cx(), buf)
     }
 }
 
@@ -377,15 +398,15 @@ pub trait RecvGame {
     fn bytes(&mut self, addr: usize, len: usize) -> &mut [u8];
 }
 
-/// Drops a rejected datagram (restoring the message) and reads the next where the branch allows.
-/// Before each read, `replay` may hand back a held datagram instead, written into the message's
-/// buffer; it then returns as the original would have, with `from` and the fields it sets.
+/// Drops a rejected datagram, restores the message and reads the next where the branch allows.
+/// Before each read, `replay` may write a held datagram into the message's buffer instead.
 pub fn get_packet_loop(
     g: &mut impl RecvGame,
     mut judge: impl FnMut(Option<&mut [u8]>, &Arrival) -> Verdict,
     mut replay: impl FnMut(&mut [u8]) -> Option<(Arrival, usize)>,
 ) -> u32 {
-    super::sender::set(0);
+    super::dedicated::end_read_scope();
+    crate::protections::once::LOBBY_MESSAGE.end();
     let saved = g.msg();
     for _ in 0..RECV_RETRY_MAX {
         if saved.data != 0
@@ -445,11 +466,26 @@ pub fn get_packet_loop(
     0
 }
 
+/// Receives one datagram for the game. `cx` is asked for only with a datagram to judge.
+pub fn receive<'a, E: Env + 'a, G: DgGame + 'a>(
+    g: &mut impl RecvGame,
+    e: &Engine,
+    cx: impl Fn() -> Ctx<'a, E, G>,
+) -> u32 {
+    let mut call = RecvCall::default();
+    let mut held = Replayer::default();
+    get_packet_loop(
+        g,
+        |wire, arr| judge_received(&cx(), arr, wire, &mut call),
+        |buf| held.next(e, &cx, buf),
+    )
+}
+
 pub fn get_packet_local_only(g: &mut impl RecvGame) -> u32 {
     get_packet_loop(
         g,
         |_, arr| {
-            if seal::is_loopback(&arr.from) {
+            if is_loopback(&arr.from) {
                 Verdict::Accept(arr.msg.cursize as usize)
             } else {
                 Verdict::Reject {
@@ -461,7 +497,7 @@ pub fn get_packet_local_only(g: &mut impl RecvGame) -> u32 {
     )
 }
 
-pub fn send_bundle(
+fn send_bundle(
     bundle: &[u8],
     t: Transport,
     mut send: impl FnMut(&[u8]) -> bool,
@@ -500,19 +536,15 @@ pub trait BundleGame {
 }
 
 pub fn bundle(adr: &[u8; NETADR_LEN], m: MsgT, g: &impl BundleGame) -> u32 {
-    let Some(t) = seal::transport_of(adr) else {
+    let Some(t) = transport_of(adr) else {
         return g.pass();
     };
     let n = m.cursize as usize;
-    if adr_key(adr).is_some_and(|k| g.exempt(&k))
-        || m.data == 0
-        || n > DG_SEND_BUF
-        || m.cursize > m.maxsize
-    {
+    if m.data == 0 || n > DG_SEND_BUF || m.cursize > m.maxsize {
         return g.pass();
     }
     let bytes = g.bytes(m.data, n);
-    if send_frame(bytes, t) != SendFrame::Refuse {
+    if send_frame(bytes, t) != SendFrame::Refuse || adr_key(adr).is_some_and(|k| g.exempt(&k)) {
         return g.pass();
     }
     let r = send_bundle(bytes, t, |piece| {
@@ -583,24 +615,6 @@ impl<T: Copy> Default for TtlCache<T> {
     }
 }
 
-pub struct ImageMemory<D: game_data::Memory> {
-    pub direct: D,
-    pub range: Option<(usize, usize)>,
-}
-
-impl<D: game_data::Memory> game_data::Memory for ImageMemory<D> {
-    fn read(&self, addr: usize, out: &mut [u8]) -> Result<(), game_data::Unreadable> {
-        let inside = self.range.is_some_and(|(lo, hi)| {
-            addr >= lo && addr.checked_add(out.len()).is_some_and(|e| e <= hi)
-        });
-        if inside {
-            self.direct.read(addr, out)
-        } else {
-            Err(game_data::Unreadable { addr })
-        }
-    }
-}
-
 // NET-045: Forged traffic, password guessing and players posing as others.
 pub unsafe extern "system" fn hk_net_send_packet(
     netsrc: i32,
@@ -613,7 +627,7 @@ pub unsafe extern "system" fn hk_net_send_packet(
     };
     #[cfg(windows)]
     if super::mode() == super::AuthMode::Ready && !to.is_null() {
-        // SAFETY: the game's own arguments, forwarded.
+        // SAFETY: the game's own arguments; `to` was checked non-null.
         return unsafe { live::send(f, netsrc, len, data, to) };
     }
     // SAFETY: the trampoline for this hook, called with the arguments the game passed.
@@ -646,9 +660,9 @@ pub unsafe extern "system" fn hk_net_get_packet(from: *mut c_void, msg: *mut c_v
     };
     #[cfg(windows)]
     match recv_route(super::mode(), !from.is_null() && !msg.is_null()) {
-        // SAFETY: the game's own arguments, forwarded.
+        // SAFETY: the game's own arguments, both checked non-null.
         RecvRoute::Auth => return unsafe { live::get(f, from, msg) },
-        // SAFETY: the game's own arguments, forwarded.
+        // SAFETY: the game's own arguments, both checked non-null.
         RecvRoute::LocalOnly => return unsafe { live::get_local_only(f, from, msg) },
         RecvRoute::PassThrough => {}
     }
@@ -667,7 +681,7 @@ pub unsafe extern "system" fn hk_net_bundle_send(
     };
     #[cfg(windows)]
     if super::mode() == super::AuthMode::Ready && !to.is_null() && !msg.is_null() {
-        // SAFETY: the game's own arguments, forwarded.
+        // SAFETY: the game's own arguments; `msg` and `to` were checked non-null.
         return unsafe { live::bundle(f, controller, msg, to) };
     }
     // SAFETY: the trampoline for this hook, called with the arguments the game passed.
@@ -677,26 +691,22 @@ pub unsafe extern "system" fn hk_net_bundle_send(
 #[cfg(windows)]
 pub mod live {
     use super::*;
-    use crate::hooks::game_fn;
-    use crate::mem::{DirectMemory, ProbedMemory};
+    use crate::mem::{Bounded, DirectMemory};
     use crate::net::auth::ENGINE;
     use crate::net::auth::dedicated;
     use crate::net::auth::live::LiveEnv;
+    use crate::net::auth::published;
     use crate::net::auth::resolve::{GameTables, JOIN_HINT, TableSnapshot};
-    use crate::net::carried_member::SessionFn;
+    use crate::net::carried_member::joined_session;
 
     use crate::net::live::now_ms;
 
     static IMAGE: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
     static POOL: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
-    /// Probes and resolves at install, so no hook ever does, least of all under an auth lock.
+    /// Finds the image and the client pool. Call before auth is `Ready`: hooks only read them.
     pub fn warm() {
-        let _ = IMAGE.get_or_init(|| {
-            let base = crate::state::GAME.get()?.base;
-            let ids = game_data::build_detect::report_ids(&ProbedMemory, base)?;
-            Some((base, base.checked_add(ids.size_of_image as usize)?))
-        });
+        let _ = IMAGE.get_or_init(crate::mem::image_range);
         if let Some(p) = crate::hooks::game_ptr(game_data::addr::ACTIVE_CLIENT_POOL) {
             POOL.store(p.as_ptr() as usize, core::sync::atomic::Ordering::Release);
         }
@@ -706,29 +716,19 @@ pub mod live {
         IMAGE.get().copied().flatten()
     }
 
-    fn table_memory() -> ImageMemory<DirectMemory> {
-        ImageMemory {
+    fn table_memory() -> Bounded<DirectMemory> {
+        Bounded {
             // SAFETY: reads stay inside the mapped image, which stays mapped for the process.
-            direct: unsafe { DirectMemory::trusting() },
+            inner: unsafe { DirectMemory::trusting() },
             range: image(),
         }
     }
 
-    fn tables<'m>(mem: &'m ImageMemory<DirectMemory>) -> GameTables<'m, ImageMemory<DirectMemory>> {
-        let mut sessions = [0usize; 2];
-        // SAFETY: LOBBY_SESSION_GET_SESSION is `LobbySession*(i32)`.
-        let get = unsafe { game_fn::<SessionFn>(game_data::addr::LOBBY_SESSION_GET_SESSION) };
-        if let Some(get) = get {
-            for (lt, s) in (0i32..).zip(sessions.iter_mut()) {
-                // SAFETY: a pure lookup; any type is accepted.
-                *s = unsafe { get(lt) } as usize;
-            }
-        }
-        let pool = POOL.load(core::sync::atomic::Ordering::Acquire);
+    fn tables<'m>(mem: &'m Bounded<DirectMemory>) -> GameTables<'m, Bounded<DirectMemory>> {
         GameTables {
             mem,
-            sessions,
-            pool,
+            sessions: [0, 1].map(joined_session),
+            pool: POOL.load(core::sync::atomic::Ordering::Acquire),
         }
     }
 
@@ -736,43 +736,9 @@ pub mod live {
         tables(&table_memory()).snapshot()
     }
 
-    std::thread_local! {
-        static CURRENT: core::cell::RefCell<Option<TableSnapshot>> =
-            const { core::cell::RefCell::new(None) };
-    }
-
-    struct Published(Option<TableSnapshot>);
-
-    fn publish(snap: &TableSnapshot) -> Published {
-        Published(
-            CURRENT
-                .try_with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.replace(*snap)))
-                .ok()
-                .flatten(),
-        )
-    }
-
-    impl Drop for Published {
-        fn drop(&mut self) {
-            let prev = self.0.take();
-            let _ = CURRENT.try_with(|c| {
-                if let Ok(mut c) = c.try_borrow_mut() {
-                    *c = prev;
-                }
-            });
-        }
-    }
-
     pub fn is_member_or_host(xuid: u64) -> bool {
-        let snap = CURRENT
-            .try_with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|s| s.map(|s| s.is_member_or_host(xuid)))
-            })
-            .ok()
-            .flatten();
-        snap.unwrap_or_else(|| tables(&table_memory()).has_identity(xuid))
+        published::is_member_or_host(xuid)
+            .unwrap_or_else(|| tables(&table_memory()).has_identity(xuid))
     }
 
     /// The host of each lobby, us included; 0 for none.
@@ -801,7 +767,7 @@ pub mod live {
 
     static LOCALS: TtlCache<LocalSet> = TtlCache::new();
 
-    fn locals(now: u64) -> LocalSet {
+    pub(in crate::net::auth) fn locals(now: u64) -> LocalSet {
         LOCALS.get(now, || LocalSet::new(crate::net::live::local_xuids()))
     }
 
@@ -814,8 +780,10 @@ pub mod live {
         dedicated::active() && dedicated::exempt_unless_owned(k, g.player_at(k))
     }
 
-    fn read_adr(p: *const c_void) -> [u8; NETADR_LEN] {
-        // SAFETY: the caller's netadr, the 16 bytes every transport copies whole.
+    /// # Safety
+    /// `p` points at a netadr: `NETADR_LEN` readable bytes.
+    unsafe fn read_adr(p: *const c_void) -> [u8; NETADR_LEN] {
+        // SAFETY: readable for the whole netadr by this function's contract.
         unsafe { p.cast::<[u8; NETADR_LEN]>().read_unaligned() }
     }
 
@@ -828,7 +796,8 @@ pub mod live {
         data: *const u8,
         to: *const c_void,
     ) -> u32 {
-        let adr = read_adr(to);
+        // SAFETY: `to` is non-null by this function's contract and points at the game's netadr.
+        let adr = unsafe { read_adr(to) };
         let n = usize::try_from(len).unwrap_or(0);
         let payload = (!data.is_null() && n > 0 && n <= DG_SEND_BUF).then(|| {
             // SAFETY: the game hands the send `len` bytes at `data`.
@@ -836,7 +805,7 @@ pub mod live {
         });
         let now = now_ms();
         let g = snapshot();
-        let _p = publish(&g);
+        published::set(Some(g));
         let cx = Ctx {
             e: &ENGINE,
             env: &LiveEnv,
@@ -847,39 +816,48 @@ pub mod live {
             now_ms: now,
             exempt: &|k| exempt(&g, k),
         };
-        // SAFETY: the trampoline, with the game's own arguments.
-        send_packet(&cx, netsrc, &adr, payload, || unsafe {
-            f(netsrc, len, data, to)
-        })
+        let r = send_packet(&cx, netsrc, &adr, payload, || {
+            // SAFETY: the trampoline, with the game's own arguments.
+            published::without(|| unsafe { f(netsrc, len, data, to) })
+        });
+        published::set(None);
+        r
     }
 
     /// # Safety
     /// The game's `NET_GetPacket` arguments, both non-null.
     pub unsafe fn get(f: NetGetPacketFn, from: *mut c_void, msg: *mut c_void) -> u32 {
         let now = now_ms();
-        let g = snapshot();
-        let _p = publish(&g);
-        let cx = Ctx {
+        let taken = core::cell::OnceCell::new();
+        let g = || {
+            taken.get_or_init(|| {
+                debug_assert_eq!(
+                    netauth_engine::locks::held_count(),
+                    0,
+                    "lobby tables read with an auth lock held"
+                );
+                let g = snapshot();
+                published::set(Some(g));
+                g
+            })
+        };
+        let exempt = |k: &AdrKey| exempt(g(), k);
+        let r = receive(&mut LiveRecv { f, from, msg }, &ENGINE, || Ctx {
             e: &ENGINE,
             env: &LiveEnv,
-            g: &g,
+            g: g(),
             hint: &JOIN_HINT,
             locals: locals(now),
             refresh_locals: &refresh_locals,
             now_ms: now,
-            exempt: &|k| exempt(&g, k),
-        };
-        let mut call = RecvCall::default();
-        let mut held = Replayer::default();
-        get_packet_loop(
-            &mut LiveRecv { f, from, msg },
-            |wire, arr| judge_received(&cx, arr, wire, &mut call),
-            |buf| held.next(&cx, buf),
-        )
+            exempt: &exempt,
+        });
+        published::set(None);
+        r
     }
 
     /// # Safety
-    /// As [`get`].
+    /// The game's `NET_GetPacket` arguments, both non-null.
     pub unsafe fn get_local_only(f: NetGetPacketFn, from: *mut c_void, msg: *mut c_void) -> u32 {
         get_packet_local_only(&mut LiveRecv { f, from, msg })
     }
@@ -892,8 +870,9 @@ pub mod live {
         msg: *mut c_void,
         to: *const c_void,
     ) -> u32 {
-        let adr = read_adr(to);
-        // SAFETY: the game's msg_t.
+        // SAFETY: `to` is non-null by this function's contract and points at the game's netadr.
+        let adr = unsafe { read_adr(to) };
+        // SAFETY: `msg` is non-null by this function's contract and points at the game's msg_t.
         let m = unsafe { msg.cast::<MsgT>().read_unaligned() };
         super::bundle(
             &adr,
@@ -925,19 +904,19 @@ pub mod live {
             unsafe { self.msg_ptr().read_unaligned() }
         }
         fn set_data(&mut self, data: usize) {
-            // SAFETY: as above; one field the original sets.
+            // SAFETY: the game's msg_t, valid for the hook call; one field the original sets.
             unsafe { core::ptr::addr_of_mut!((*self.msg_ptr()).data).write_unaligned(data) }
         }
         fn set_cursize(&mut self, n: u32) {
-            // SAFETY: as above.
+            // SAFETY: the game's msg_t, valid for the hook call; one field the original sets.
             unsafe { core::ptr::addr_of_mut!((*self.msg_ptr()).cursize).write_unaligned(n) }
         }
         fn set_readcount(&mut self, n: u32) {
-            // SAFETY: as above.
+            // SAFETY: the game's msg_t, valid for the hook call; one field the original sets.
             unsafe { core::ptr::addr_of_mut!((*self.msg_ptr()).readcount).write_unaligned(n) }
         }
         fn set_target_local_net_id(&mut self, id: i32) {
-            // SAFETY: as above.
+            // SAFETY: the game's msg_t, valid for the hook call; one field the original sets.
             unsafe {
                 core::ptr::addr_of_mut!((*self.msg_ptr()).target_local_net_id).write_unaligned(id)
             }
@@ -947,15 +926,15 @@ pub mod live {
             unsafe { self.from.cast::<[u8; NETADR_LEN]>().read_unaligned() }
         }
         fn set_source(&mut self, adr: &[u8; NETADR_LEN]) {
-            // SAFETY: as above.
+            // SAFETY: the game's netadr, valid and writable for the hook call.
             unsafe { self.from.cast::<[u8; NETADR_LEN]>().write_unaligned(*adr) }
         }
         fn original(&mut self) -> u32 {
             // SAFETY: the trampoline, with the game's own arguments.
-            unsafe { (self.f)(self.from, self.msg) }
+            published::without(|| unsafe { (self.f)(self.from, self.msg) })
         }
         fn bytes(&mut self, addr: usize, len: usize) -> &mut [u8] {
-            // SAFETY: the core names only bytes of this message, which nothing else refers to.
+            // SAFETY: the message's buffer as handed in, its bytes before data, or the cursize bytes the original received at data; nothing else refers to it.
             unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) }
         }
     }
@@ -969,7 +948,7 @@ pub mod live {
 
     impl BundleGame for LiveBundle {
         fn exempt(&self, k: &AdrKey) -> bool {
-            exempt(&snapshot(), k)
+            dedicated::has_record() && exempt(&snapshot(), k)
         }
         fn bytes(&self, addr: usize, len: usize) -> &[u8] {
             // SAFETY: the bundle's `cursize` bytes at `data`, checked by the core first.

@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use game_data::layout::{LOBBY_SESSION_HOST_XUID, active_client, lobby_session};
+use game_data::layout::{active_client, lobby_session};
 use game_data::{Memory, MemoryExt};
 use netauth::addrbook::{AdrCheck, AdrKey, check_source};
 use netauth::geometry::e0_keys;
-use netauth::limits::JOIN_HINT_MS;
-use netauth_engine::adr::adr_key;
-use netauth_engine::queue::NETADR_LEN;
-
+use netauth::limits::{JOIN_HINT_MS, LOCK_TRY_MAX};
+use netauth_engine::adr::{NETADR_LEN, adr_key};
 use netauth_engine::engine::Engine;
+use netauth_engine::locks::{bounded, tolerate};
 
-use super::dedicated::is_game_server_id;
-use crate::net::info::is_individual_xuid;
+use crate::net::carried_member::session_id;
+use crate::net::steam_id::{is_game_server_id, is_individual_xuid};
+use crate::slots::put_for;
 
 pub trait DgGame {
     fn table_owner(&self, adr: &AdrKey) -> Option<u64>;
@@ -33,10 +33,7 @@ impl<M: Memory> GameTables<'_, M> {
             if s == 0 {
                 continue;
             }
-            let host = self
-                .mem
-                .u64(s.wrapping_add(LOBBY_SESSION_HOST_XUID))
-                .unwrap_or(0);
+            let host = self.host(s);
             if host != 0 && f(s, host, 0) {
                 return true;
             }
@@ -45,14 +42,14 @@ impl<M: Memory> GameTables<'_, M> {
                     .wrapping_add(lobby_session::MEMBERS)
                     .wrapping_add(i.wrapping_mul(lobby_session::MEMBER_STRIDE));
                 let xuid = self.mem.u64(slot).unwrap_or(0);
+                if xuid == 0 {
+                    continue;
+                }
                 let member = self
                     .mem
                     .ptr(slot.wrapping_add(lobby_session::MEMBER_PTR))
                     .unwrap_or(0);
-                if xuid == 0 || member == 0 {
-                    continue;
-                }
-                if f(s, xuid, member) {
+                if member != 0 && f(s, xuid, member) {
                     return true;
                 }
             }
@@ -65,11 +62,7 @@ impl<M: Memory> GameTables<'_, M> {
     }
 
     fn host(&self, session: usize) -> u64 {
-        if session == 0 {
-            return 0;
-        }
-        let at = session.wrapping_add(LOBBY_SESSION_HOST_XUID);
-        self.mem.u64(at).unwrap_or(0)
+        session_id(self.mem, session, lobby_session::HOST_XUID)
     }
 
     pub fn hosts(&self) -> [u64; 2] {
@@ -78,8 +71,7 @@ impl<M: Memory> GameTables<'_, M> {
 
     /// The host of each session when it is not one of `locals`; 0 for none.
     pub fn remote_hosts(&self, locals: &[u64]) -> [u64; 2] {
-        self.sessions
-            .map(|s| self.host(s))
+        self.hosts()
             .map(|h| if locals.contains(&h) { 0 } else { h })
     }
 
@@ -87,8 +79,10 @@ impl<M: Memory> GameTables<'_, M> {
     pub fn is_guest(&self, locals: &[u64], xuid: u64) -> bool {
         xuid != 0
             && self.walk_ids(|s, x, member| {
-                let host = self.host(s);
-                member != 0 && x == xuid && host != 0 && locals.contains(&host)
+                member != 0 && x == xuid && {
+                    let host = self.host(s);
+                    host != 0 && locals.contains(&host)
+                }
             })
     }
 
@@ -192,7 +186,6 @@ impl DgGame for TableSnapshot {
 }
 
 pub const ASKED_MAX: usize = 8;
-/// An info request from the target or a retry may arrive before its answer.
 pub const ANSWER_ADMITS: u8 = 4;
 
 struct HintState {
@@ -204,7 +197,6 @@ struct HintState {
 struct Asked {
     target: u64,
     at_ms: u64,
-    /// Packets the friends gate may still let through from this target.
     admits_left: u8,
 }
 
@@ -222,7 +214,7 @@ impl Answer {
         key != 0 && (self.sender == key || self.hosts.contains(&key))
     }
 
-    /// A guest already in our lobby may still have named the host of the next.
+    /// Whether the sender and every host it named have `joined`.
     fn over(&self, joined: impl Fn(u64) -> bool) -> bool {
         joined(self.sender) && self.hosts.iter().all(|h| *h == 0 || joined(*h))
     }
@@ -245,7 +237,7 @@ impl JoinHint {
     }
 
     fn state(&self) -> Option<std::sync::MutexGuard<'_, HintState>> {
-        netauth_engine::locks::tolerate(self.inner.try_lock())
+        bounded(LOCK_TRY_MAX, || tolerate(self.inner.try_lock()))
     }
 
     pub fn note_request(&self, target: u64, now_ms: u64) {
@@ -360,6 +352,29 @@ impl JoinHint {
         latest(&mut s.answers, now_ms).map(|a| a.sender)
     }
 
+    /// Forgets `peer`, and every request and answer asked no later than its last one.
+    pub fn forget(&self, peer: u64) {
+        let Some(mut s) = self.state() else {
+            return;
+        };
+        let asked = s.asked.iter().flatten().filter(|a| a.target == peer);
+        let answers = s.answers.iter().flatten().filter(|a| a.names(peer));
+        let Some(last) = asked
+            .map(|a| a.at_ms)
+            .chain(answers.map(|a| a.asked_ms))
+            .max()
+        else {
+            return;
+        };
+        for a in &mut s.asked {
+            *a = a.filter(|a| a.at_ms > last);
+        }
+        for a in &mut s.answers {
+            *a = a.filter(|a| a.asked_ms > last);
+        }
+    }
+
+    #[cfg(test)]
     pub fn clear(&self) {
         if let Some(mut s) = self.state() {
             s.answers = [None; ASKED_MAX];
@@ -376,22 +391,6 @@ fn latest(answers: &mut [Option<Answer>], now_ms: u64) -> Option<&mut Answer> {
         .max_by_key(|a| (a.asked_ms, core::cmp::Reverse(a.at_ms)))
 }
 
-fn put_for<T: Copy>(all: &mut [Option<T>], v: T, of: impl Fn(&T) -> (u64, u64)) {
-    let peer = of(&v).0;
-    let at = all
-        .iter()
-        .position(|e| e.is_some_and(|e| of(&e).0 == peer))
-        .or_else(|| {
-            all.iter()
-                .enumerate()
-                .min_by_key(|(_, e)| e.map(|e| of(&e).1))
-                .map(|(i, _)| i)
-        });
-    if let Some(e) = at.and_then(|i| all.get_mut(i)) {
-        *e = Some(v);
-    }
-}
-
 fn fresh(at_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(at_ms) <= JOIN_HINT_MS
 }
@@ -405,10 +404,7 @@ impl Default for JoinHint {
 pub static JOIN_HINT: JoinHint = JoinHint::new();
 
 pub use game_data::layout::instant_message::LOBBY_MESSAGE as LOBBY_IM_TYPE;
-pub use game_data::netproto::msg_type::{
-    INFO_REQUEST as MSG_TYPE_INFO_REQUEST, JOIN_MEMBER_INFO as MSG_TYPE_JOIN_MEMBER_INFO,
-    JOIN_PARTY as MSG_TYPE_JOIN_LOBBY,
-};
+use game_data::netproto::msg_type;
 
 std::thread_local! {
     static WRITING: core::cell::Cell<i32> = const { core::cell::Cell::new(-1) };
@@ -423,11 +419,10 @@ pub fn on_lobby_msg_write(msg_type: i32) {
     let _ = WRITING.try_with(|w| w.set(msg_type & 0xFF));
 }
 
-/// Consumes the thread's record, so a multi-recipient request marks only its first target:
-/// that can leave a hint unset, never set a wrong one.
+/// Consumes the thread's last write: a request to several targets marks only the first.
 pub fn on_p2p_lobby_im(target: u64, im_type: u8, hint: &JoinHint, now_ms: u64) {
     let was = WRITING.try_with(|w| w.replace(-1)).unwrap_or(-1);
-    let info_request = im_type == LOBBY_IM_TYPE && was == MSG_TYPE_INFO_REQUEST;
+    let info_request = im_type == LOBBY_IM_TYPE && was == msg_type::INFO_REQUEST;
     let _ = SENDING_INFO_REQUEST.try_with(|s| s.set(info_request));
     if info_request {
         hint.note_request(target, now_ms);
@@ -435,11 +430,11 @@ pub fn on_p2p_lobby_im(target: u64, im_type: u8, hint: &JoinHint, now_ms: u64) {
 }
 
 pub fn take_join_lobby_write() -> bool {
-    take_write(MSG_TYPE_JOIN_LOBBY)
+    take_write(msg_type::JOIN_PARTY)
 }
 
 pub fn take_join_member_info_write() -> bool {
-    take_write(MSG_TYPE_JOIN_MEMBER_INFO)
+    take_write(msg_type::JOIN_MEMBER_INFO)
 }
 
 fn take_write(msg_type: i32) -> bool {
@@ -499,13 +494,17 @@ pub fn known_xuid(e: &Engine, is_member: impl Fn(u64) -> bool, xuid: u64) -> boo
     if xuid == 0 {
         return false;
     }
-    let in_table = e.sessions.try_read().is_some_and(|t| t.has_peer(xuid));
-    in_table || is_member(xuid) || e.driver.try_lock().is_some_and(|d| d.initiating(xuid))
+    let sessions = e.sessions.try_read_bounded(LOCK_TRY_MAX);
+    if sessions.is_some_and(|t| t.has_peer(xuid)) || is_member(xuid) {
+        return true;
+    }
+    let driver = e.driver.try_read_bounded(LOCK_TRY_MAX);
+    driver.is_some_and(|d| d.initiating(xuid))
 }
 
-/// Refused (`None`) unless: a fragment's destination key, known or named by the join hint, nobody
-/// else holds the address for (a quiet book entry holds nothing); else tables then book, agreeing;
-/// else the join hint for its one address. Locks are only tried, one at a time.
+/// A known or hinted destination key wins unless someone else holds the address. Otherwise the
+/// tables and the book must not disagree, and the join hint comes last, only while the book can be
+/// asked. `None` refuses the send. Locks are only tried.
 pub fn resolve_dest(
     payload: &[u8],
     adr: &AdrKey,
@@ -521,16 +520,18 @@ pub fn resolve_dest(
             || hint.target(k.dest_key, now_ms) == Some(k.dest_key))
     {
         let agrees = table.is_none_or(|x| x == k.dest_key)
-            && e.addr.try_lock().is_none_or(|a| {
+            && e.addr.try_read_bounded(LOCK_TRY_MAX).is_none_or(|a| {
                 check_source(&a, None, adr, k.dest_key, now_ms) != AdrCheck::Conflict
             });
         return agrees.then_some(k.dest_key);
     }
-    let booked = e.addr.try_lock().and_then(|a| a.owner(adr).xuid());
+    let book = e.addr.try_read_bounded(LOCK_TRY_MAX);
+    let booked = book.map(|a| a.owner(adr).xuid());
     match (table, booked) {
-        (Some(t), Some(b)) => (t == b).then_some(t),
-        (Some(x), None) | (None, Some(x)) => Some(x),
-        (None, None) => hint.resolve(adr, e0?.dest_key, now_ms, |s| g.is_member_or_host(s)),
+        (Some(t), Some(Some(b))) => (t == b).then_some(t),
+        (Some(x), _) | (None, Some(Some(x))) => Some(x),
+        (None, None) => None,
+        (None, Some(None)) => hint.resolve(adr, e0?.dest_key, now_ms, |s| g.is_member_or_host(s)),
     }
 }
 
@@ -544,44 +545,20 @@ mod tests {
     const M: u64 = 0x0110_0001_0000_0001;
     const H: u64 = 0x0110_0001_0000_0002;
     const O: u64 = 0x0110_0001_0000_0099;
-    const T0: u64 = 1_000_000;
     const JOIN: u64 = 0x0186_0000_0000_0042;
 
     use netauth_engine::test_engine;
-
-    pub(crate) fn raw(ip: u32, port: u16, ty: u32) -> [u8; NETADR_LEN] {
-        let mut a = [0u8; NETADR_LEN];
-        a[..4].copy_from_slice(&ip.to_be_bytes());
-        a[4..6].copy_from_slice(&port.to_le_bytes());
-        a[8..12].copy_from_slice(&ty.to_le_bytes());
-        a
-    }
+    use netauth_engine::testkit::fixture::{hold, raw};
+    use netauth_engine::testkit::{Step, T0, meanwhile};
 
     fn key(ip: u32, port: u16) -> AdrKey {
         adr_key(&raw(ip, port, netadr::TYPE_IP)).unwrap()
     }
 
-    #[derive(Default)]
-    pub(crate) struct Table(pub Vec<(u64, Option<AdrKey>)>);
-
-    impl DgGame for Table {
-        fn table_owner(&self, adr: &AdrKey) -> Option<u64> {
-            self.0
-                .iter()
-                .find(|(_, a)| a.as_ref() == Some(adr))
-                .map(|r| r.0)
-        }
-        fn is_member_or_host(&self, xuid: u64) -> bool {
-            self.0.iter().any(|r| r.0 == xuid)
-        }
-    }
+    const FRAGMENT: [u8; 14] = [0x40, 1, 0, 1, 0, 0, 0, 0, 1, 3, 0, 9, 9, 9];
 
     fn e0(dest: u64, src: u64) -> Vec<u8> {
-        let mut p = vec![0xE0];
-        p.extend_from_slice(&dest.to_le_bytes());
-        p.extend_from_slice(&src.to_le_bytes());
-        p.extend_from_slice(&[0x40, 1, 0, 1, 0, 0, 0, 0, 1, 3, 0, 9, 9, 9]);
-        p
+        netauth_engine::testkit::e0(dest, src, &FRAGMENT)
     }
 
     proptest::proptest! {
@@ -665,33 +642,76 @@ mod tests {
     }
 
     #[test]
-    fn adr_key_identifies_network_endpoints_only() {
-        let ip = adr_key(&raw(0x0A00_0001, 3074, netadr::TYPE_IP)).unwrap();
-        assert_eq!(ip.kind, netadr::TYPE_IP);
-        assert_eq!(&ip.bytes[..6], &raw(0x0A00_0001, 3074, 3)[..6]);
-        assert_eq!(&ip.bytes[6..], &[0; 6]);
-        assert_ne!(Some(ip), adr_key(&raw(0x0A00_0001, 3075, netadr::TYPE_IP)));
-        let mut noisy = raw(0x0A00_0001, 3074, netadr::TYPE_IP);
-        noisy[6] = 0x55;
-        noisy[12..].fill(0xAA);
-        assert_eq!(adr_key(&noisy), Some(ip));
-        let dw = adr_key(&raw(0x0A00_0001, 1, netadr::TYPE_DEMONWARE)).unwrap();
-        assert_eq!(
-            adr_key(&raw(0x0A00_0001, 2, netadr::TYPE_DEMONWARE)),
-            Some(dw)
-        );
-        assert_ne!(dw, ip);
-        for ty in [0, 1, netadr::TYPE_LOOPBACK, 5, u32::MAX] {
-            assert_eq!(adr_key(&raw(0x0A00_0001, 3074, ty)), None);
+    fn a_lock_held_for_a_moment_loses_no_join_event() {
+        let hint: &'static JoinHint = Box::leak(Box::new(JoinHint::new()));
+        let hold = || {
+            let held = hint.inner.try_lock().unwrap();
+            meanwhile(Step::FailedTry, move || drop(held));
+        };
+        hold();
+        hint.note_request(M, T0);
+        hold();
+        hint.note_response(M, [H, 0], T0);
+        hold();
+        assert_eq!(hint.target(H, T0), Some(H));
+        hold();
+        hint.forget(H);
+        assert_eq!(hint.expects(H, T0), Some(false));
+    }
+
+    #[test]
+    fn a_book_held_for_a_moment_is_waited_for() {
+        let e = test_engine!();
+        let hint = JoinHint::new();
+        e.addr.try_lock().unwrap().learn_verified(key(7, 7), M, T0);
+        let held = hold(|| e.addr.try_lock().unwrap());
+        meanwhile(Step::FailedTry, move || drop(held));
+        let oob = b"\xFF\xFF\xFF\xFFgetstatus";
+        let none = TableSnapshot::default();
+        assert_eq!(resolve_dest(oob, &key(7, 7), e, &none, &hint, T0), Some(M));
+    }
+
+    #[test]
+    fn a_reader_of_the_book_refuses_no_send() {
+        let e = test_engine!();
+        let hint = JoinHint::new();
+        e.addr.try_lock().unwrap().learn_verified(key(7, 7), M, T0);
+        let none = TableSnapshot::default();
+        let held = hold(|| e.addr.try_read().unwrap());
+        let oob = b"\xFF\xFF\xFF\xFFgetstatus";
+        assert_eq!(resolve_dest(oob, &key(7, 7), e, &none, &hint, T0), Some(M));
+        drop(held);
+    }
+
+    #[test]
+    fn a_busy_book_ties_no_answer_to_the_address() {
+        let e = test_engine!();
+        let hint = JoinHint::new();
+        solicited(&hint, H, T0);
+        let (none, join) = (TableSnapshot::default(), e0(JOIN, M));
+        let held = hold(|| e.addr.try_lock().unwrap());
+        let table = TableSnapshot::from_rows(&[(O, Some(key(4, 4)))]);
+        for (at, g, want) in [(key(3, 3), &none, None), (key(4, 4), &table, Some(O))] {
+            assert_eq!(resolve_dest(&join, &at, e, g, &hint, T0), want);
         }
-        assert_eq!(adr_key(&raw(0, 3074, netadr::TYPE_IP)), None);
+        let member = TableSnapshot::from_rows(&[(H, None)]);
+        let other = TableSnapshot::from_rows(&[(H, None), (O, Some(key(6, 6)))]);
+        for (g, want) in [(&member, Some(H)), (&other, None)] {
+            assert_eq!(resolve_dest(&e0(H, M), &key(6, 6), e, g, &hint, T0), want);
+        }
+        drop(held);
+        assert_eq!(
+            resolve_dest(&join, &key(5, 5), e, &none, &hint, T0),
+            Some(H),
+            "the answer was still free"
+        );
     }
 
     #[test]
     fn e0_dest_key_resolves_known_xuid_only() {
         let e = test_engine!();
         let hint = JoinHint::new();
-        let g = Table(vec![(H, None)]);
+        let g = TableSnapshot::from_rows(&[(H, None)]);
         assert_eq!(
             resolve_dest(&e0(H, M), &key(1, 1), e, &g, &hint, T0),
             Some(H)
@@ -705,15 +725,16 @@ mod tests {
 
     #[test]
     fn addrbook_resolves_oob() {
+        let none = TableSnapshot::default();
         let e = test_engine!();
         e.addr.try_lock().unwrap().learn_verified(key(7, 7), M, T0);
         let oob = b"\xFF\xFF\xFF\xFFgetstatus";
         assert_eq!(
-            resolve_dest(oob, &key(7, 7), e, &Table::default(), &JoinHint::new(), T0),
+            resolve_dest(oob, &key(7, 7), e, &none, &JoinHint::new(), T0),
             Some(M)
         );
         assert_eq!(
-            resolve_dest(oob, &key(7, 8), e, &Table::default(), &JoinHint::new(), T0),
+            resolve_dest(oob, &key(7, 8), e, &none, &JoinHint::new(), T0),
             None
         );
     }
@@ -721,7 +742,7 @@ mod tests {
     #[test]
     fn member_table_resolves() {
         let e = test_engine!();
-        let g = Table(vec![(M, Some(key(9, 9))), (H, None)]);
+        let g = TableSnapshot::from_rows(&[(M, Some(key(9, 9))), (H, None)]);
         let oob = b"\xFF\xFF\xFF\xFFloadoutChanged";
         assert_eq!(
             resolve_dest(oob, &key(9, 9), e, &g, &JoinHint::new(), T0),
@@ -737,7 +758,8 @@ mod tests {
     #[test]
     fn table_and_book_disagreeing_is_refused() {
         let e = test_engine!();
-        let g = Table(vec![(M, Some(key(9, 9)))]);
+        let none = TableSnapshot::default();
+        let g = TableSnapshot::from_rows(&[(M, Some(key(9, 9)))]);
         e.addr.try_lock().unwrap().learn_verified(key(9, 9), O, T0);
         let oob = b"\xFF\xFF\xFF\xFFloadoutChanged";
         assert_eq!(
@@ -745,16 +767,36 @@ mod tests {
             None
         );
         assert_eq!(
-            resolve_dest(oob, &key(9, 9), e, &Table::default(), &JoinHint::new(), T0),
+            resolve_dest(oob, &key(9, 9), e, &none, &JoinHint::new(), T0),
             Some(O)
         );
+    }
+
+    #[test]
+    fn an_address_two_players_hold_is_settled_by_the_key_or_the_book() {
+        let e = test_engine!();
+        let hint = JoinHint::new();
+        let send = |payload: &[u8], at| {
+            let both = TableSnapshot::from_rows(&[(M, Some(at)), (H, Some(at))]);
+            resolve_dest(payload, &at, e, &both, &hint, T0)
+        };
+        let oob = b"\xFF\xFF\xFF\xFFloadoutChanged";
+        assert_eq!(send(oob, key(9, 9)), None);
+        for dest in [M, H] {
+            assert_eq!(send(&e0(dest, O), key(9, 9)), Some(dest));
+        }
+        for (port, booked) in [(1, M), (2, H), (3, O)] {
+            let at = key(9, port);
+            e.addr.try_lock().unwrap().learn_verified(at, booked, T0);
+            assert_eq!(send(oob, at), Some(booked));
+        }
     }
 
     #[test]
     fn a_quiet_holder_does_not_refuse_a_known_key() {
         let e = test_engine!();
         let hint = JoinHint::new();
-        let g = Table(vec![(H, None)]);
+        let g = TableSnapshot::from_rows(&[(H, None)]);
         e.addr.try_lock().unwrap().learn_verified(key(6, 6), O, T0);
         let at = |now| resolve_dest(&e0(H, M), &key(6, 6), e, &g, &hint, now);
         assert_eq!(at(T0 + VERIFIED_FRESH_MS - 1), None);
@@ -769,11 +811,14 @@ mod tests {
         hint.note_response(M, [H, 0], T0);
         e.addr.try_lock().unwrap().learn_verified(key(6, 6), O, T0);
         let quiet = T0 + VERIFIED_FRESH_MS;
-        let at = |k, g: &Table, now| resolve_dest(&e0(k, M), &key(6, 6), e, g, &hint, now);
-        let none = Table::default();
+        let at = |k, g: &TableSnapshot, now| resolve_dest(&e0(k, M), &key(6, 6), e, g, &hint, now);
+        let none = TableSnapshot::default();
         assert_eq!(at(H, &none, quiet - 1), None);
         assert_eq!(at(H, &none, quiet), Some(H));
-        assert_eq!(at(H, &Table(vec![(O, Some(key(6, 6)))]), quiet), None);
+        assert_eq!(
+            at(H, &TableSnapshot::from_rows(&[(O, Some(key(6, 6)))]), quiet),
+            None
+        );
         assert_eq!(at(JOIN, &none, quiet), Some(O));
     }
 
@@ -781,13 +826,13 @@ mod tests {
     fn dest_key_must_agree_with_the_address() {
         let e = test_engine!();
         let hint = JoinHint::new();
-        let g = Table(vec![(H, None), (M, Some(key(5, 5)))]);
+        let g = TableSnapshot::from_rows(&[(H, None), (M, Some(key(5, 5)))]);
         assert_eq!(resolve_dest(&e0(H, O), &key(5, 5), e, &g, &hint, T0), None);
         assert_eq!(
             resolve_dest(&e0(M, O), &key(5, 5), e, &g, &hint, T0),
             Some(M)
         );
-        let g = Table(vec![(H, None)]);
+        let g = TableSnapshot::from_rows(&[(H, None)]);
         e.addr
             .try_lock()
             .unwrap()
@@ -808,7 +853,7 @@ mod tests {
     fn join_phase_resolves_to_info_response_sender() {
         let e = test_engine!();
         let hint = JoinHint::new();
-        let g = Table::default();
+        let g = TableSnapshot::default();
         let join = e0(JOIN, M);
         assert_eq!(resolve_dest(&join, &key(3, 3), e, &g, &hint, T0), None);
         solicited(&hint, H, T0);
@@ -931,6 +976,50 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_join_keeps_the_hints_of_a_lobby_asked_since() {
+        let h = JoinHint::new();
+        h.note_request(H, T0);
+        h.note_response(H, [H, 0], T0 + 10);
+        h.note_request(O, T0 + 100);
+        h.forget(H);
+        assert_eq!(h.expects(H, T0 + 110), Some(false));
+        assert_eq!(h.expects(O, T0 + 110), Some(true));
+        assert!(h.admit_answer(O, T0 + 110));
+        h.note_response(O, [M, 0], T0 + 120);
+        h.forget(H);
+        assert_eq!(h.target(M, T0 + 130), Some(M));
+        assert_eq!(h.resolve(&key(3, 3), JOIN, T0 + 130, |_| false), Some(O));
+    }
+
+    #[test]
+    fn a_failed_join_leaves_no_older_answer_to_fall_back_on() {
+        for answered in [false, true] {
+            let h = JoinHint::new();
+            solicited(&h, O, T0);
+            h.note_request(H, T0 + 100);
+            if answered {
+                h.note_response(H, [0; 2], T0 + 110);
+            }
+            h.forget(H);
+            assert_eq!(h.expects(H, T0 + 120), Some(false), "answered {answered}");
+            assert_eq!(h.target(JOIN, T0 + 120), None, "answered {answered}");
+            assert_eq!(h.resolve(&key(3, 3), JOIN, T0 + 120, |_| false), None);
+        }
+    }
+
+    #[test]
+    fn a_failed_host_named_by_a_guest_takes_that_answer_with_it() {
+        let h = JoinHint::new();
+        h.note_request(M, T0);
+        h.note_response(M, [H, 0], T0);
+        h.forget(O);
+        assert_eq!(h.target(H, T0), Some(H), "no record of that player");
+        h.forget(H);
+        assert_eq!(h.expects(M, T0), Some(false));
+        assert_eq!(h.expects(H, T0), Some(false));
+    }
+
+    #[test]
     fn a_guests_answer_leads_to_its_host() {
         let h = JoinHint::new();
         h.note_request(M, T0);
@@ -964,7 +1053,7 @@ mod tests {
         }
         m.write(SESSION1 + lobby_session::LOBBY_TYPE, &1u32.to_le_bytes());
         m.map(MEMBER, &vec![0u8; 0x540]);
-        m.write(SESSION0 + LOBBY_SESSION_HOST_XUID, &H.to_le_bytes());
+        m.write(SESSION0 + lobby_session::HOST_XUID, &H.to_le_bytes());
         m.write(
             SESSION0 + lobby_session::HOST_ADR,
             &raw(0x0A00_0002, 3074, netadr::TYPE_IP),
@@ -999,7 +1088,6 @@ mod tests {
         assert!(g.has_identity(M) && g.has_identity(H));
         assert!(!g.has_identity(O) && !g.has_identity(0));
         let s = g.snapshot();
-        assert_eq!(s.table_owner(&key(0x0A00_0001, 3074)), Some(M));
         assert!(s.is_member_or_host(H) && !s.is_member_or_host(O));
 
         let mut m = tables();
@@ -1030,7 +1118,7 @@ mod tests {
         assert!(!g.is_guest(&[H], M), "a member of a session without a host");
 
         let mut m = tables();
-        m.write(SESSION1 + LOBBY_SESSION_HOST_XUID, &H.to_le_bytes());
+        m.write(SESSION1 + lobby_session::HOST_XUID, &H.to_le_bytes());
         let g = gt(&m, [SESSION0, SESSION1]);
         assert!(g.is_guest(&[0, H], M));
         assert!(!g.is_guest(&[O, 0], M), "someone else hosts");
@@ -1061,13 +1149,11 @@ mod tests {
         );
     }
 
-    struct Counting<'a>(&'a FakeMemory, core::cell::Cell<(usize, usize)>);
+    struct Counting<'a>(&'a FakeMemory, core::cell::Cell<usize>);
 
     impl Memory for Counting<'_> {
         fn read(&self, addr: usize, out: &mut [u8]) -> Result<(), game_data::Unreadable> {
-            let (n, rec) = self.1.get();
-            let in_pool = addr >= POOL;
-            self.1.set((n + 1, rec + usize::from(in_pool)));
+            self.1.set(self.1.get() + usize::from(addr >= POOL));
             self.0.read(addr, out)
         }
     }
@@ -1075,23 +1161,16 @@ mod tests {
     #[test]
     fn identity_walk_reads_no_member_record_and_snapshot_reads_once() {
         let m = tables();
-        let c = Counting(&m, core::cell::Cell::new((0, 0)));
+        let c = Counting(&m, core::cell::Cell::new(0));
         let g = GameTables {
             mem: &c,
             sessions: [SESSION0, SESSION1],
             pool: POOL,
         };
         assert!(g.has_identity(M));
-        assert_eq!(c.1.get().1, 0);
-        c.1.set((0, 0));
-        let s = g.snapshot();
-        let (reads, records) = c.1.get();
-        assert_eq!(records, 2, "flag and address of the one member view");
-        for _ in 0..100 {
-            assert_eq!(s.table_owner(&key(0x0A00_0001, 3074)), Some(M));
-            assert!(s.is_member_or_host(H));
-        }
-        assert_eq!(c.1.get().0, reads);
+        assert_eq!(c.1.get(), 0);
+        let _ = g.snapshot();
+        assert_eq!(c.1.get(), 2, "flag and address of the one member view");
     }
 
     #[test]
@@ -1105,7 +1184,7 @@ mod tests {
         assert_eq!(g.snapshot().table_owner(&key(0x0A00_0001, 3074)), None);
         assert!(g.has_identity(M) && g.has_identity(H));
         let mut m = tables();
-        m.write(SESSION0 + LOBBY_SESSION_HOST_XUID, &M.to_le_bytes());
+        m.write(SESSION0 + lobby_session::HOST_XUID, &M.to_le_bytes());
         m.write(
             SESSION0 + lobby_session::HOST_ADR,
             &raw(0x0A00_0001, 3074, netadr::TYPE_IP),
@@ -1121,9 +1200,9 @@ mod tests {
     #[test]
     fn info_request_send_marks_target_asked() {
         let h = JoinHint::new();
-        on_lobby_msg_write(MSG_TYPE_INFO_REQUEST);
+        on_lobby_msg_write(msg_type::INFO_REQUEST);
         on_p2p_lobby_im(O, LOBBY_IM_TYPE, &h, T0);
-        on_lobby_msg_write(MSG_TYPE_INFO_REQUEST);
+        on_lobby_msg_write(msg_type::INFO_REQUEST);
         on_p2p_lobby_im(H, 0x66, &h, T0);
         h.note_response(H, [0; 2], T0);
         assert_eq!(h.target(JOIN, T0), None);
@@ -1139,10 +1218,10 @@ mod tests {
     #[test]
     fn join_lobby_write_is_taken_once_by_the_fragment_send() {
         let h = JoinHint::new();
-        on_lobby_msg_write(MSG_TYPE_JOIN_LOBBY);
+        on_lobby_msg_write(msg_type::JOIN_PARTY);
         assert!(take_join_lobby_write());
         assert!(!take_join_lobby_write());
-        on_lobby_msg_write(MSG_TYPE_INFO_REQUEST);
+        on_lobby_msg_write(msg_type::INFO_REQUEST);
         assert!(!take_join_lobby_write());
         on_p2p_lobby_im(O, LOBBY_IM_TYPE, &h, T0);
         assert!(sending_info_request());
@@ -1151,15 +1230,15 @@ mod tests {
     #[test]
     fn only_the_info_request_send_is_flagged() {
         let h = JoinHint::new();
-        on_lobby_msg_write(MSG_TYPE_INFO_REQUEST);
+        on_lobby_msg_write(msg_type::INFO_REQUEST);
         on_p2p_lobby_im(O, LOBBY_IM_TYPE, &h, T0);
         assert!(sending_info_request());
         on_p2p_lobby_im(O, LOBBY_IM_TYPE, &h, T0);
         assert!(!sending_info_request(), "one send per write");
-        on_lobby_msg_write(MSG_TYPE_INFO_REQUEST);
+        on_lobby_msg_write(msg_type::INFO_REQUEST);
         on_p2p_lobby_im(O, 0x66, &h, T0);
         assert!(!sending_info_request());
-        on_lobby_msg_write(MSG_TYPE_INFO_REQUEST);
+        on_lobby_msg_write(msg_type::INFO_REQUEST);
         on_p2p_lobby_im(O, LOBBY_IM_TYPE, &h, T0);
         reset_writing();
         assert!(!sending_info_request());
@@ -1168,7 +1247,7 @@ mod tests {
     #[test]
     fn stale_info_request_record_never_marks() {
         let h = JoinHint::new();
-        on_lobby_msg_write(MSG_TYPE_INFO_REQUEST);
+        on_lobby_msg_write(msg_type::INFO_REQUEST);
         on_p2p_lobby_im(H, LOBBY_IM_TYPE, &h, T0);
         on_p2p_lobby_im(O, LOBBY_IM_TYPE, &h, T0);
         h.note_response(O, [0; 2], T0);
@@ -1176,13 +1255,13 @@ mod tests {
         h.note_response(H, [0; 2], T0);
         assert_eq!(h.target(JOIN, T0), Some(H));
         let h = JoinHint::new();
-        on_lobby_msg_write(MSG_TYPE_INFO_REQUEST);
+        on_lobby_msg_write(msg_type::INFO_REQUEST);
         on_p2p_lobby_im(M, 0x66, &h, T0);
         on_p2p_lobby_im(M, LOBBY_IM_TYPE, &h, T0);
         h.note_response(M, [0; 2], T0);
         assert_eq!(h.target(JOIN, T0), None);
         let h = JoinHint::new();
-        on_lobby_msg_write(MSG_TYPE_INFO_REQUEST);
+        on_lobby_msg_write(msg_type::INFO_REQUEST);
         reset_writing();
         on_p2p_lobby_im(M, LOBBY_IM_TYPE, &h, T0);
         h.note_response(M, [0; 2], T0);

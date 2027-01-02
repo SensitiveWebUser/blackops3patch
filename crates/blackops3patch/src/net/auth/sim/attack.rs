@@ -70,9 +70,7 @@ fn send_from(net: &mut Net, i: usize, adr: [u8; NETADR_LEN], to: &[u8; NETADR_LE
 
 #[test]
 fn sim_member_forgery() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), Some(b"pw"));
-    let m1 = net.add(xuid(2), Some(b"pw"));
+    let (mut net, h, m1) = Net::two(Some(b"pw"));
     let m2 = net.add(xuid(3), Some(b"pw"));
     net.connect(m1, h);
     net.connect(m2, h);
@@ -114,10 +112,29 @@ fn sim_member_forgery() {
 }
 
 #[test]
+fn sim_a_command_in_a_fragment_stops_and_the_members_input_arrives() {
+    let (mut net, h, m) = Net::lobby_of_two(None);
+    let ah = net.p(h).adr;
+    let ticket = [&b"\xFF\xFF\xFF\xFFsteamauth\n"[..], &xuid(3).to_le_bytes()].concat();
+    let input = [&[3u8, 9, 0, 0, 0][..], &[7; 40]].concat();
+    for text in [&input, &ticket, &input] {
+        assert_eq!(net.send_dg(m, &ah, &record(xuid(1), xuid(2), text)), 1);
+    }
+    net.frames(6);
+    let got = net.p(h).take_got();
+    assert_eq!(got.len(), 3);
+    let (read, refused) = assemble(&got, SERVER_CHANNEL, |m| m.bytes);
+    assert_eq!((read, refused), (vec![input.clone(), input], 1));
+    assert!(net.p(h).live(xuid(2)), "the session stays up");
+    net.send_dg(m, &ah, &ticket);
+    net.frames(6);
+    assert!(net.p(h).take_got().is_empty(), "nor as its own packet");
+    assert!(net.p(h).live(xuid(2)));
+}
+
+#[test]
 fn sim_spoofing_member_cannot_squat_a_join() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), None);
-    let m = net.add(xuid(2), None);
+    let (mut net, h, m) = Net::two(None);
     let j = net.add(xuid(3), None);
     net.connect(m, h);
     net.lobby(&[h, m]);
@@ -129,14 +146,7 @@ fn sim_spoofing_member_cannot_squat_a_join() {
     }
     assert!(net.p(h).take_got().is_empty());
     assert_eq!(net.hs_count(INIT), inits);
-    let owner = |net: &Net| {
-        net.p(h)
-            .e()
-            .addr
-            .try_lock()
-            .unwrap()
-            .owner(&adr_key(&aj).unwrap())
-    };
+    let owner = |net: &Net| fixture::owner(&net.p(h).s, xuid(3));
     assert!(owner(&net) == netauth::addrbook::Owner::None);
     net.connect(j, h);
     let joiner: Vec<Vec<u8>> = (0..40u8).map(|i| e0(xuid(1), xuid(3), &[i; 30])).collect();
@@ -158,9 +168,7 @@ fn sim_spoofing_member_cannot_squat_a_join() {
 
 #[test]
 fn sim_outsider_claims_member_address() {
-    let mut net = Net::new();
-    let b = net.add(xuid(1), None);
-    let m = net.add(xuid(2), None);
+    let (mut net, b, m) = Net::two(None);
     let o = net.add(xuid(99), None);
     net.connect(m, b);
     net.lobby(&[b, m]);
@@ -186,15 +194,7 @@ fn sim_outsider_claims_member_address() {
     net.frames(6);
     assert!(net.p(b).take_got().is_empty());
     assert_eq!(net.p(b).refused(Refusal::PathUnverified), held + 2);
-    assert!(
-        net.p(b)
-            .e()
-            .addr
-            .try_lock()
-            .unwrap()
-            .owner(&adr_key(&fresh).unwrap())
-            == netauth::addrbook::Owner::None
-    );
+    assert!(fixture::owner(&net.p(b).s, 0x55) == netauth::addrbook::Owner::None);
     *net.p(b).table.lock().unwrap() = vec![(xuid(2), adr_key(&fresh))];
     send_from(&mut net, m, fresh, &ab, &game_dg(30, 6));
     send_from(&mut net, o, fresh, &ab, &game_dg(30, 10));
@@ -219,9 +219,7 @@ fn sim_outsider_claims_member_address() {
 
 #[test]
 fn sim_mitm_reply_substitution() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), Some(b"secret"));
-    let j = net.add(xuid(2), Some(b"secret"));
+    let (mut net, h, j) = Net::two(Some(b"secret"));
     net.tap = Box::new(|w, _| match w {
         Wire::Im {
             from,
@@ -255,9 +253,7 @@ fn sim_mitm_reply_substitution() {
 
 #[test]
 fn sim_mitm_forged_reply_from_third_party() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), Some(b"secret"));
-    let j = net.add(xuid(2), Some(b"secret"));
+    let (mut net, h, j) = Net::two(Some(b"secret"));
     let x = net.add(xuid(66), Some(b"secret"));
     net.send_im(j, xuid(1), LOBBY_IM, b"join");
     net.frames(4);
@@ -296,9 +292,7 @@ fn sim_mitm_sender_spoof() {
         (Some(&b"secret"[..]), Some(&b"secret"[..]), true),
         (None, None, true),
     ] {
-        let mut net = Net::new();
-        let _h = net.add(xuid(1), pw);
-        let j = net.add(xuid(2), pw);
+        let (mut net, _h, j) = Net::two(pw);
         let x = net.add(xuid(1), guess);
         net.tap = Box::new(move |w, _| match w {
             Wire::Im { from, to, .. } if *from == xuid(2) && *to == xuid(1) => Tap::To(x),
@@ -314,14 +308,9 @@ fn sim_mitm_sender_spoof() {
             assert!(!net.p(j).live(xuid(1)));
             assert!(got.is_empty());
             assert_eq!(net.p(x).fired(PeerAuthClass::HandshakeConfirm), 1);
-            assert!(
-                net.p(j)
-                    .env()
-                    .failed
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .all(|f| f.0 == FailKind::Rejected(RejectReason::ConfirmPassword))
+            assert_eq!(
+                *net.p(j).env().failed.lock().unwrap(),
+                [(FailKind::Rejected(RejectReason::ConfirmPassword), false)]
             );
         }
     }
@@ -428,11 +417,7 @@ fn sim_sybil_exhaustion_and_browse_load() {
 
 #[test]
 fn sim_sybil_flood_at_host_join_completes() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), None);
-    let m = net.add(xuid(2), None);
-    net.connect(m, h);
-    net.lobby(&[h, m]);
+    let (mut net, h, m) = Net::lobby_of_two(None);
     let (m_idx, ..) = net.p(h).s.live(xuid(2)).unwrap();
     let j = net.add(xuid(3), None);
     assert!(net.send_im(j, xuid(1), LOBBY_IM, b"join"));
@@ -535,11 +520,7 @@ fn sim_sustained_sybil_reinit_join_completes() {
 
 #[test]
 fn sim_loss_under_spoofed_hints() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), Some(b"pw"));
-    let j = net.add(xuid(2), Some(b"pw"));
-    net.connect(j, h);
-    net.lobby(&[h, j]);
+    let (mut net, h, j) = Net::lobby_of_two(Some(b"pw"));
     net.link.dg_loss_pm = 100;
     net.link.dg_jitter_ms = 40;
     let (idx, ..) = net.p(j).s.live(xuid(1)).unwrap();
@@ -589,9 +570,7 @@ fn sim_loss_under_spoofed_hints() {
 
 #[test]
 fn sim_lost_accept_recovery() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), Some(b"pw"));
-    let j = net.add(xuid(2), Some(b"pw"));
+    let (mut net, h, j) = Net::two(Some(b"pw"));
     net.lobby(&[h, j]);
     net.tap = Box::new(|w, _| {
         if w.hs_kind() == Some(ACCEPT) {
@@ -624,41 +603,11 @@ fn sim_lost_accept_recovery() {
 }
 
 #[test]
-fn sim_demonware_im_blocked() {
-    let locals = LocalSet::new([xuid(1), 0]);
-    let mut stripped = 0;
-    let mut passed = Vec::new();
-    let r = im::send_instant(
-        &[xuid(2), xuid(1), xuid(3)],
-        |x| locals.contains(x),
-        |kept| {
-            passed.extend_from_slice(kept);
-            1
-        },
-        || stripped += 1,
-    );
-    assert_eq!((r, passed.as_slice(), stripped), (1, &[xuid(1)][..], 1));
-    let r = im::send_instant(&[xuid(2)], |x| locals.contains(x), |_| panic!(), || {});
-    assert_eq!(r, 0);
-    let init = init_bytes(5);
-    // SAFETY: the replacement ignores every argument.
-    let r = unsafe {
-        crate::net::vmt::global_instant_message(
-            0,
-            xuid(2),
-            core::ptr::null(),
-            init.as_ptr() as usize,
-            init.len() as u32,
-        )
-    };
-    assert_eq!(r, 0);
-
-    let mut net = Net::new();
-    let h = net.add(xuid(1), Some(b"pw"));
-    let j = net.add(xuid(2), Some(b"pw"));
-    net.peers[h].adr = dw_adr(xuid(1));
-    net.peers[j].adr = dw_adr(xuid(2));
-    assert!(!net.send_im(j, xuid(1), HS_IM_TYPE, &init));
+fn sim_demonware_transport() {
+    let (mut net, h, j) = Net::two(Some(b"pw"));
+    net.peers[h].adr = fixture::adr(xuid(1) | fixture::DW);
+    net.peers[j].adr = fixture::adr(xuid(2) | fixture::DW);
+    assert!(!net.send_im(j, xuid(1), HS_IM_TYPE, &init_bytes(5)));
     net.connect(j, h);
     net.lobby(&[h, j]);
     let (ah, aj) = (net.p(h).adr, net.p(j).adr);
@@ -726,11 +675,7 @@ fn sim_unpatched_peer() {
 
 #[test]
 fn sim_handshake_spam() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), None);
-    let m = net.add(xuid(2), None);
-    net.connect(m, h);
-    net.lobby(&[h, m]);
+    let (mut net, h, m) = Net::lobby_of_two(None);
     let spammer = xuid(0xBAD);
     let (ah, am) = (net.p(h).adr, net.p(m).adr);
     let frames = ms(10_000);

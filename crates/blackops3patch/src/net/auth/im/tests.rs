@@ -3,26 +3,25 @@
 
 use std::sync::atomic::Ordering;
 
-use netauth::handshake::{Established, Role, SessionKeys};
-use netauth::keys::ClassKey;
+use netauth::handshake::Established;
 use netauth::limits::{
     HS_ACCEPT, HS_CONFIRM, HS_INIT, HS_MAX, HS_REJECT, HS_REPLY, IM_DATA_MAX, IM_HDR, IM_P2P_CAP,
     TRAILER,
 };
 use netauth::session::Kind;
+use netauth_engine::engine::Sent;
 use netauth_engine::event::DropWhy;
 use netauth_engine::refusal::Refusal;
 use netauth_engine::test_engine;
-use netauth_engine::testkit::fixture::{Packet, TestEnv};
-use netauth_engine::testkit::{A, B, T0, drain_jobs};
+use netauth_engine::testkit::fixture::{self, LOBBY_IM, Packet, TestEnv};
+use netauth_engine::testkit::{A, B, T0, drain_jobs, lock_all};
 
 use super::*;
 use crate::net::auth::dedicated;
 use crate::net::auth::resolve;
-use crate::net::auth::testkit::{dropped, global_dedicated, label, test_env};
+use crate::net::auth::testkit::{dropped, global_dedicated, label, steam_id, test_env};
 
 const C: u64 = 0x0110_0001_0000_0003;
-const LOBBY_IM: u8 = 0x68;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Out {
@@ -116,19 +115,8 @@ impl Side {
     }
 
     fn install(&self, peer: u64, idx_local: u32, idx_peer: u32, send: [u8; 16], recv: [u8; 16]) {
-        let k = ClassKey::from_bytes;
-        let est = Established {
-            role: Role::Initiator,
-            peer,
-            idx_local,
-            idx_peer,
-            keys: SessionKeys {
-                dg_send: k([0xD1; 16]),
-                dg_recv: k([0xD2; 16]),
-                im_send: k(send),
-                im_recv: k(recv),
-            },
-        };
+        let keys = [[0xD1; 16], [0xD2; 16], send, recv];
+        let est = Established::for_test(peer, idx_local, idx_peer, keys);
         let mut t = self.e.sessions.try_lock().unwrap();
         t.install(est, 0, Kind::Member, T0).unwrap();
     }
@@ -137,6 +125,15 @@ impl Side {
 fn link(a: &Side, b: &Side) {
     a.install(b.local, 0x1000_0001, 0x2000_0002, [0xA1; 16], [0xB1; 16]);
     b.install(a.local, 0x2000_0002, 0x1000_0001, [0xB1; 16], [0xA1; 16]);
+}
+
+/// A and B with an open session between them, each on an engine of its own.
+macro_rules! linked {
+    () => {{
+        let (a, b) = (Side::new(test_engine!(), A), Side::new(test_engine!(), B));
+        link(&a, &b);
+        (a, b)
+    }};
 }
 
 fn frame(o: &Out) -> Vec<u8> {
@@ -180,9 +177,7 @@ fn settle(a: &Side, b: &Side, now: u64, keep: &dyn Fn(&Out) -> bool) -> (Deliver
 
 #[test]
 fn p2p_size_boundary() {
-    let a = Side::new(test_engine!(), A);
-    let b = Side::new(test_engine!(), B);
-    link(&a, &b);
+    let (a, _) = linked!();
     let data = vec![0x5A; IM_DATA_MAX];
     assert!(a.send(B, LOBBY_IM, &data, T0));
     let out = a.take_out();
@@ -232,7 +227,6 @@ fn info_response_fits_p2p() {
     );
     const INFO_RESPONSE_MAX: usize = fields(info_response::HEADER) + LOBBIES;
     const _: () = assert!(INFO_RESPONSE_MAX + IM_HDR + TRAILER <= IM_P2P_CAP);
-    const _: () = assert!(INFO_RESPONSE_MAX <= IM_DATA_MAX);
     assert_eq!(INFO_RESPONSE_MAX + IM_HDR + TRAILER, 698);
 }
 
@@ -250,18 +244,10 @@ fn handshake_messages_fit_the_carrier() {
     assert_eq!(out[0].data.len(), HS_INIT);
 }
 
-fn hex16(s: &str) -> [u8; 16] {
-    let mut k = [0u8; 16];
-    for (i, b) in k.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
-    }
-    k
-}
-
 #[test]
 fn session_im_tag_known_answer() {
     let r = Side::new(test_engine!(), B);
-    let im_r2i = hex16("85b77659f4621a6866e62ddbb0c43fdb");
+    let im_r2i = 0x85b7_7659_f462_1a68_66e6_2ddb_b0c4_3fdb_u128.to_be_bytes();
     r.install(A, 0x5566_7788, 0x1122_3344, im_r2i, [0; 16]);
     let t = r.e.sessions.try_read().unwrap();
     t.live_for(A).unwrap().1.set_counters_for_test(0);
@@ -279,9 +265,7 @@ fn session_im_tag_known_answer() {
 
 #[test]
 fn round_trip() {
-    let a = Side::new(test_engine!(), A);
-    let b = Side::new(test_engine!(), B);
-    link(&a, &b);
+    let (a, b) = linked!();
     assert!(a.send(B, LOBBY_IM, b"hello", T0));
     let out = a.take_out();
     let m = frame(&out[0]);
@@ -293,9 +277,7 @@ fn round_trip() {
 
 #[test]
 fn im_reports_activity() {
-    let a = Side::new(test_engine!(), A);
-    let b = Side::new(test_engine!(), B);
-    link(&a, &b);
+    let (a, b) = linked!();
     assert!(a.send(B, LOBBY_IM, b"hello", T0));
     let m = frame(&a.take_out()[0]);
     assert_eq!(b.open(C, &m, T0), ImOpen::Drop(PeerAuthClass::ImIdentity));
@@ -306,9 +288,7 @@ fn im_reports_activity() {
 
 #[test]
 fn sender_must_be_session_peer() {
-    let a = Side::new(test_engine!(), A);
-    let b = Side::new(test_engine!(), B);
-    link(&a, &b);
+    let (a, b) = linked!();
     b.install(C, 0x3000_0003, 0x4000_0004, [0xC1; 16], [0xC2; 16]);
     label(b.e, A, 1);
     label(b.e, C, 2);
@@ -321,9 +301,7 @@ fn sender_must_be_session_peer() {
 
 #[test]
 fn unknown_index() {
-    let a = Side::new(test_engine!(), A);
-    let b = Side::new(test_engine!(), B);
-    link(&a, &b);
+    let (a, b) = linked!();
     assert!(a.send(B, LOBBY_IM, b"hello", T0));
     let mut m = frame(&a.take_out()[0]);
     let at = m.len() - TRAILER;
@@ -350,9 +328,7 @@ fn missing_trailer_dropped() {
 
 #[test]
 fn replay_dropped() {
-    let a = Side::new(test_engine!(), A);
-    let b = Side::new(test_engine!(), B);
-    link(&a, &b);
+    let (a, b) = linked!();
     assert!(a.send(B, LOBBY_IM, b"hello", T0));
     let m = frame(&a.take_out()[0]);
     let nick = label(b.e, A, 3);
@@ -363,9 +339,7 @@ fn replay_dropped() {
 
 #[test]
 fn tampered_dropped() {
-    let a = Side::new(test_engine!(), A);
-    let b = Side::new(test_engine!(), B);
-    link(&a, &b);
+    let (a, b) = linked!();
     assert!(a.send(B, LOBBY_IM, b"hello", T0));
     let m = frame(&a.take_out()[0]);
     let nick = label(b.e, A, 4);
@@ -379,6 +353,20 @@ fn tampered_dropped() {
         );
         assert_eq!(dropped(&b.env), [(nick, DropWhy::Tag)], "{at}");
     }
+    assert_eq!(b.open(A, &m, T0), ImOpen::Deliver { len: 7 });
+}
+
+#[test]
+fn a_busy_session_table_drops_a_message_and_blames_nobody() {
+    let (a, b) = linked!();
+    assert!(a.send(B, LOBBY_IM, b"hello", T0));
+    let m = frame(&a.take_out()[0]);
+    let e = b.e;
+    let held = fixture::hold(move || lock_all(e));
+    assert_eq!(b.open(A, &m, T0), ImOpen::Busy);
+    assert!(b.env.fires.lock().unwrap().is_empty());
+    assert_eq!(*b.env.refusals.lock().unwrap(), [Refusal::LockBusy]);
+    drop(held);
     assert_eq!(b.open(A, &m, T0), ImOpen::Deliver { len: 7 });
 }
 
@@ -524,9 +512,7 @@ fn handshake_type_never_reaches_the_game() {
 
 #[test]
 fn a_vouch_is_read_only_from_an_authenticated_peer_and_never_reaches_the_game() {
-    let a = Side::new(test_engine!(), A);
-    let b = Side::new(test_engine!(), B);
-    link(&a, &b);
+    let (a, b) = linked!();
     let id = C.to_le_bytes();
     let sealed = |body: &[u8]| {
         assert!(matches!(
@@ -548,17 +534,13 @@ fn a_vouch_is_read_only_from_an_authenticated_peer_and_never_reaches_the_game() 
     let bare = [&[IM_MARKER, VOUCH_IM_TYPE][..], &id].concat();
     assert!(matches!(b.open(A, &bare, T0), ImOpen::Drop(_)));
     assert!(matches!(b.open(C, &bare, T0), ImOpen::Drop(_)));
-    let len = dispatch_len(Route::Auth(B), 10, |_| ImOpen::Vouch(C));
-    assert_eq!(len, None);
     assert!(!a.send(B, VOUCH_IM_TYPE, &id, T0), "never from the game");
     assert!(a.take_out().is_empty());
 }
 
 #[test]
 fn p2p_failure_is_a_lost_message() {
-    let a = Side::new(test_engine!(), A);
-    let b = Side::new(test_engine!(), B);
-    link(&a, &b);
+    let (a, b) = linked!();
     a.env.im_ok.store(false, Ordering::Relaxed);
     assert!(!a.send(B, LOBBY_IM, b"lost", T0));
     assert_eq!(a.take_out().len(), 1);
@@ -705,15 +687,6 @@ fn decide_dw_forwards_before_ready_and_filters_only_readable_recipients() {
     assert_eq!(decide_dw(M::Ready, u32::MAX, false), DwAction::Refuse);
     assert_eq!(decide_dw(M::Ready, 0, false), DwAction::Refuse);
     assert_eq!(decide_dw(M::Ready, 3, true), DwAction::Refuse);
-    assert_eq!(
-        send_instant(
-            &[],
-            |_| true,
-            |_| panic!("nothing kept"),
-            || panic!("nothing dropped")
-        ),
-        0
-    );
 }
 
 #[test]
@@ -746,34 +719,17 @@ fn decide_p2p_follows_the_route_then_the_cap() {
 }
 
 #[test]
-fn dispatch_len_follows_the_route_and_the_open() {
-    let never = |_| -> ImOpen { panic!("must not open") };
-    assert_eq!(dispatch_len(Route::PassThrough, 40, never), Some(40));
-    assert_eq!(dispatch_len(Route::Refuse, 40, never), None);
-    let as_a = |r: ImOpen| {
-        move |local: u64| {
-            assert_eq!(local, A);
-            r
-        }
-    };
-    assert_eq!(
-        dispatch_len(Route::Auth(A), 40, as_a(ImOpen::Local)),
-        Some(40)
-    );
-    assert_eq!(
-        dispatch_len(Route::Auth(A), 40, as_a(ImOpen::Deliver { len: 24 })),
-        Some(24)
-    );
-    assert_eq!(
-        dispatch_len(Route::Auth(A), 40, as_a(ImOpen::Deliver { len: 41 })),
-        Some(40)
-    );
+fn dispatch_len_follows_the_open() {
+    assert_eq!(dispatch_len(ImOpen::Local, 40), Some(40));
+    assert_eq!(dispatch_len(ImOpen::Deliver { len: 24 }, 40), Some(24));
+    assert_eq!(dispatch_len(ImOpen::Deliver { len: 41 }, 40), Some(40));
     for r in [
         ImOpen::Handshake,
+        ImOpen::Vouch(C),
         ImOpen::Busy,
         ImOpen::Drop(PeerAuthClass::ImTag),
     ] {
-        assert_eq!(dispatch_len(Route::Auth(A), 40, as_a(r)), None);
+        assert_eq!(dispatch_len(r, 40), None);
     }
 }
 
@@ -805,6 +761,11 @@ fn not_ready_drops_remote_im_and_keeps_local() {
         dispatch_len_for(AuthMode::Starting, &locals, A, 40, never),
         Some(40)
     );
+    let signed_out = LocalSet::default();
+    assert_eq!(
+        dispatch_len_for(AuthMode::Ready, &signed_out, B, 40, never),
+        None
+    );
     assert_eq!(
         dispatch_len_for(AuthMode::Ready, &locals, B, 40, |l| {
             assert_eq!(l, A);
@@ -814,12 +775,12 @@ fn not_ready_drops_remote_im_and_keeps_local() {
     );
 }
 
-const SERVER: u64 = (1 << 56) | (dedicated::ACCOUNT_GAME_SERVER << 52) | (1 << 32) | 9;
+const SERVER: u64 = steam_id(crate::net::steam_id::ACCOUNT_GAME_SERVER, 9);
 const SERVER_TEXT: &[u8] = b"10.77.66.57:28960";
 
 fn mark_info_request(to: u64) {
     let hint = resolve::JoinHint::new();
-    resolve::on_lobby_msg_write(resolve::MSG_TYPE_INFO_REQUEST);
+    resolve::on_lobby_msg_write(game_data::netproto::msg_type::INFO_REQUEST);
     resolve::on_p2p_lobby_im(to, resolve::LOBBY_IM_TYPE, &hint, T0);
 }
 

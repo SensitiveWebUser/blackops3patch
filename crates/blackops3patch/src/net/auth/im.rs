@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use netauth::limits::{IM_DATA_MAX, IM_HDR, IM_P2P_CAP, LOBBY_MEMBERS_MAX, TRAILER};
+use netauth::limits::{IM_HDR, IM_P2P_CAP, LOBBY_MEMBERS_MAX};
 
 use crate::hooks::Hook;
 use crate::net::vouch::{self, VOUCH_IM_TYPE};
@@ -10,13 +10,10 @@ pub use netauth_engine::engine::HS_IM_TYPE;
 
 pub use game_data::layout::instant_message::MARKER as IM_MARKER;
 use netauth_engine::class::PeerAuthClass;
-use netauth_engine::engine::{Engine, Env, OpenFail, Sent};
+use netauth_engine::engine::{Engine, Env, OpenFail};
 use netauth_engine::event::{DropWhy, Nick, PacketCount};
 
 pub const LOCAL_RECIPIENTS_MAX: usize = LOBBY_MEMBERS_MAX;
-
-const _: () = assert!(crate::net::instant::P2P_PAYLOAD_CAPACITY as usize == IM_P2P_CAP);
-const _: () = assert!(IM_HDR + IM_DATA_MAX + TRAILER == IM_P2P_CAP);
 
 pub type P2pSendInstantFn = unsafe extern "system" fn(u64, u8, *const u8, u32) -> u32;
 pub type InstantSendFn =
@@ -75,7 +72,8 @@ pub fn dispatch_len_for(
     if mode.refuses_remote() {
         return locals.contains(sender).then_some(len);
     }
-    dispatch_len(route(mode, locals), len, open)
+    let local = locals.identity()?;
+    dispatch_len(open(local), len)
 }
 
 pub fn p2p_len(size: u32, data_null: bool) -> Option<usize> {
@@ -94,15 +92,11 @@ pub fn dw_count(count: u32, recipients_null: bool) -> Option<usize> {
     Some(if recipients_null { 0 } else { n })
 }
 
-pub fn dispatch_len(route: Route, len: usize, open: impl FnOnce(u64) -> ImOpen) -> Option<usize> {
-    match route {
-        Route::PassThrough => Some(len),
-        Route::Refuse => None,
-        Route::Auth(local) => match open(local) {
-            ImOpen::Local => Some(len),
-            ImOpen::Deliver { len: n } => Some(n.min(len)),
-            ImOpen::Handshake | ImOpen::Vouch(_) | ImOpen::Drop(_) | ImOpen::Busy => None,
-        },
+pub fn dispatch_len(opened: ImOpen, len: usize) -> Option<usize> {
+    match opened {
+        ImOpen::Local => Some(len),
+        ImOpen::Deliver { len: n } => Some(n.min(len)),
+        ImOpen::Handshake | ImOpen::Vouch(_) | ImOpen::Drop(_) | ImOpen::Busy => None,
     }
 }
 
@@ -128,11 +122,8 @@ pub fn send_p2p_instant(
     if super::dedicated::im_send_exempt(target, |x| e.knows_peer_patient(x)) {
         return env.send_im(target, im_type, data);
     }
-    match e.send_im(local, target, im_type, data, now_ms, env) {
-        Sent::Sent(ok) => ok,
-        Sent::Queued => true,
-        Sent::Refused(_) => false,
-    }
+    e.send_im(local, target, im_type, data, now_ms, env)
+        .accepted()
 }
 
 /// Only `is_local` recipients reach `original`; with none left the result is 0 ("nothing queued").
@@ -167,11 +158,8 @@ pub fn send_instant(
 pub enum ImOpen {
     Handshake,
     Local,
-    /// The sender's authenticated word for one player.
     Vouch(u64),
-    Deliver {
-        len: usize,
-    },
+    Deliver { len: usize },
     Drop(PeerAuthClass),
     Busy,
 }
@@ -369,7 +357,7 @@ mod live {
         if n == 0 {
             return &[];
         }
-        // SAFETY: the caller's guarantee.
+        // SAFETY: `n > 0`, so by contract `p` is non-null and readable for `n` entries.
         unsafe { core::slice::from_raw_parts(p, n) }
     }
 
@@ -385,7 +373,7 @@ mod live {
         size: u32,
     ) -> usize {
         let locals = locals();
-        // SAFETY: the caller's guarantee.
+        // SAFETY: by contract `recipients` is non-null and readable for `n` entries.
         let list = unsafe { slice(recipients, n) };
         send_instant(
             list,
@@ -409,7 +397,7 @@ mod live {
         data: *const u8,
         len: usize,
     ) -> bool {
-        // SAFETY: the caller's guarantee, for `len <= IM_P2P_CAP` bytes.
+        // SAFETY: by this function's contract `data` is readable for `len` bytes when `len > 0`.
         let msg = unsafe { slice(data, len) };
         send_p2p_instant(
             &super::super::ENGINE,
