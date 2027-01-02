@@ -6,10 +6,10 @@ targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 all-features = false
 
 [advisories]
-version = 2
 yanked = "deny"
 unmaintained = "all"
 unsound = "all"
+unused-ignored-advisory = "deny"
 ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant 5: unmaintained, merged into zbus 6; via zbus 5 (opener, single-instance plugins)" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names 4: unmaintained, merged into zbus 6; via zbus 5 (opener, single-instance plugins)" },
@@ -18,13 +18,13 @@ ignore = [
 ]
 
 [licenses]
-version = 2
 confidence-threshold = 0.9
 allow = [
   "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-3-Clause", "BSL-1.0",
   "MPL-2.0", "Unicode-3.0", "Zlib",
 ]
-unused-allowed-license = "warn"
+unused-allowed-license = "deny"
+unused-license-exception = "deny"
 exceptions = [
   { crate = "Inflector", allow = ["BSD-2-Clause"] },
 ]
