@@ -13,6 +13,9 @@ publish.workspace = true
 [lib]
 name = "contracts"
 
+[features]
+test-support = []
+
 [dependencies]
 zeroize = { workspace = true }
 

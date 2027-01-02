@@ -20,6 +20,7 @@ serde = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+contracts = { workspace = true, features = ["test-support"] }
 pe = { workspace = true, features = ["test-support"] }
 netauth = { workspace = true }
 

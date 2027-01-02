@@ -19,4 +19,6 @@ pub mod password;
 pub mod protect;
 pub mod sha256;
 pub mod start;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_dir;
 pub mod version;

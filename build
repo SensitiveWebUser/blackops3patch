@@ -36,8 +36,8 @@ Options combine; checks and tests run first.
   --zip         also pack the release DLLs and licence files into a zip in out/
   --devdump     DLLs that dump the game image, into out/devdump/; never distribute them
   --native      use the host toolchain instead of a container (Linux only)
-  --shell       open a shell in the build container
-  --clean       remove build output and container caches; takes no other option
+  --shell       open a shell in the build container; takes only --installer, for the installer's image
+  --clean       remove build output, container caches and build images; takes no other option
   --print-plan  print what the other options would do, then exit
   -h, --help    print this help
 
@@ -74,6 +74,19 @@ drop_volumes() {
     done
 }
 
+# Removes this checkout's build images, except those of the toolchain hash $2.
+drop_images() {
+    local i
+    "$1" image ls --filter "label=blackops3patch.checkout=$checkout_id" \
+        --format '{{.Repository}}:{{.Tag}}' blackops3patch-build 2>/dev/null | while IFS= read -r i; do
+        case "$i" in
+            *-"$2") ;;
+            *) if "$1" image rm "$i" >/dev/null 2>&1; then note "removed the build image $i"
+               else note "could not remove the build image $i"; fi ;;
+        esac
+    done || true
+}
+
 args=("$@")
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -103,6 +116,7 @@ if [ "$want_clean" = 1 ]; then
     rm -f "$root/installer/core/assets/"*.dll
     if engine="$(find_engine)"; then
         drop_volumes "$engine" ""
+        drop_images "$engine" ""
     fi
     echo "cleaned (run 'cargo clean' to remove the host build cache in target/ as well)"
     exit 0
@@ -124,11 +138,12 @@ if [ "$want_shell" = 0 ] && [ $((want_dll + want_installer + want_check + want_t
     want_dll=1; want_installer=1; installer_from=bare
 fi
 [ "$want_shell" = 0 ] || [ "$native" = 0 ] || die "--shell needs a container; drop --native"
+[ "$want_shell" = 0 ] || [ $((want_dll + want_check + want_test + debug)) -eq 0 ] \
+    || die "--shell runs no build, check or test; only --installer combines with it, for the installer's image"
 
-: "${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER:=x86_64-w64-mingw32-gcc-posix}"
 : "${CC_x86_64_pc_windows_gnu:=x86_64-w64-mingw32-gcc-posix}"
 : "${AR_x86_64_pc_windows_gnu:=x86_64-w64-mingw32-ar}"
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER CC_x86_64_pc_windows_gnu AR_x86_64_pc_windows_gnu
+export CC_x86_64_pc_windows_gnu AR_x86_64_pc_windows_gnu
 
 profile=release
 [ "$debug" = 1 ] && profile=ingame-debug
@@ -154,12 +169,10 @@ if [ "$zip" = 1 ]; then
     else cmd_zip=(cargo xtask dist --no-installer --zip); want_dll=1
     fi
 fi
-# dist builds the release DLLs itself: building them first would link them twice, with other PDB IDs.
 if [ "$want_dll" = 1 ] && [ "$debug" = 0 ] && [ "$devdump" = 0 ] \
    && [ $((want_installer + zip)) -gt 0 ]; then
     dll_from_dist=1
 fi
-# On a shared folder, Docker Desktop cuts file times to whole seconds and cargo rebuilds what is fresh.
 target_store=volume
 [ -z "${CI:-}" ] || target_store=folder
 
@@ -182,17 +195,16 @@ need_tools=() need_why=()
 needs() { need_tools+=("$1"); need_why+=("$2"); }
 needs cargo "Rust via rustup; rust-toolchain.toml pins the version"
 if [ "$want_check" = 1 ]; then
-    needs "$CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER" "the mingw-w64 linker, for the windows-gnu lints"
     needs "$CC_x86_64_pc_windows_gnu" "the mingw-w64 C compiler, for the windows-gnu lints"
 fi
 if [ "$want_dll" = 1 ] || [ "$want_installer" = 1 ]; then
     needs cargo-xwin "fetches Microsoft's CRT and SDK and writes the MSVC cross environment"
     needs clang-cl "the MSVC-compatible C compiler that builds MinHook"
     needs lld-link "the MSVC-compatible linker"
-    needs llvm-lib "the MSVC-compatible archiver"
+    needs llvm-ar "the archiver"
 fi
 if [ "$want_check" = 1 ] || [ "$want_test" = 1 ] || [ "$want_installer" = 1 ]; then
-    needs bun "the installer UI's typecheck, tests and build"
+    needs bun "the installer UI's and website's checks and tests, and the UI build"
 fi
 if [ "$want_installer" = 1 ]; then
     needs llvm-rc "the win-x64 installer's resources"
@@ -258,13 +270,7 @@ if [ "$native" = 0 ] && [ -z "${BLACKOPS3PATCH_IN_CONTAINER:-}" ]; then
             --label "blackops3patch.checkout=$checkout_id" -t "$image" -f "$ctx/Dockerfile" "$ctx" || rc=$?
         rm -rf "$ctx"
         [ "$rc" = 0 ] || die "image build failed"
-        "$engine" image ls --filter "label=blackops3patch.checkout=$checkout_id" \
-            --format '{{.Repository}}:{{.Tag}}' blackops3patch-build | while IFS= read -r old; do
-            case "$old" in
-                *-"$hash") ;;
-                *) if "$engine" image rm "$old" >/dev/null 2>&1; then note "removed the outdated image $old"; fi ;;
-            esac
-        done || true
+        drop_images "$engine" "$hash"
     fi
 
     mkdir -p "$out" "$root/$cache_rel/cargo-home" "$root/$cache_rel/bun-cache" "$root/$cache_rel/home"
@@ -311,6 +317,13 @@ if [ "$native" = 0 ] && [ -z "${BLACKOPS3PATCH_IN_CONTAINER:-}" ]; then
 fi
 
 [ "$(uname -s)" = Linux ] || die "--native supports Linux only. On Windows run cargo xtask directly."
+if [ "$want_installer" = 1 ]; then
+    case "$(uname -m)" in
+        x86_64|amd64) ;;
+        *) die "the Linux installer is for x86-64, and --native would build it for $(uname -m).
+       Run ./build without --native, or pick only --dll, --check or --test." ;;
+    esac
+fi
 
 cd "$root"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
@@ -352,12 +365,12 @@ fi
 if [ "$want_dll" = 1 ] || [ "$want_installer" = 1 ]; then
     if [ -n "${BLACKOPS3PATCH_IN_CONTAINER:-}" ]; then
         msvc_env=/opt/msvc/env.sh
-        [ -f "$msvc_env" ] || die "$msvc_env is missing from the build image; docker/Dockerfile writes it"
     else
         msvc_env="$root/target/msvc/env.sh"
         if [ ! -f "$msvc_env" ] || [ "$docker_dir/msvc.env" -nt "$msvc_env" ] \
            || [ "$docker_dir/msvc-env.sh" -nt "$msvc_env" ]; then
             step "MSVC cross environment (first run downloads Microsoft's CRT and Windows SDK)"
+            rm -rf "$root/target/msvc"
             mkdir -p "$root/target/msvc"
             "$docker_dir/msvc-env.sh" "$root/target/msvc/xwin" "$msvc_env.tmp"
             mv "$msvc_env.tmp" "$msvc_env"
@@ -383,6 +396,13 @@ started="$(mktemp)"
 trap 'rm -f "$started"' EXIT
 [ "$zip" = 0 ] || rm -f "$root"/dist/BlackOps3Patch-*-dlls.zip "$out"/BlackOps3Patch-*-dlls.zip
 
+remove_dlls() {
+    local f
+    for f in blackops3patch dsound; do
+        rm -f "$dll_out/$f.dll" "$dll_out/symbols/$f.pdb"
+    done
+}
+
 copy_dlls() {
     mkdir -p "$dll_out/symbols"
     for f in blackops3patch dsound; do
@@ -392,19 +412,19 @@ copy_dlls() {
     note "symbols/ holds the PDBs of the DLLs beside it"
 }
 
-# Another build in this checkout may have replaced the DLLs since dist embedded them.
+# Removes the DLLs and fails when they are not the ones inside the installer.
 check_dlls() {
     local f
     for f in blackops3patch dsound; do
         cmp -s "$dll_out/$f.dll" "$root/installer/core/assets/$f.dll" && continue
-        rm -rf "$dll_out/blackops3patch.dll" "$dll_out/dsound.dll" "$dll_out/symbols"
+        remove_dlls
         die "another build changed $f.dll while this one ran; run it again on its own"
     done
 }
 
 if [ "$want_dll" = 1 ]; then
     mkdir -p "$dll_out"
-    rm -rf "$dll_out/blackops3patch.dll" "$dll_out/dsound.dll" "$dll_out/symbols"
+    remove_dlls
 fi
 
 if [ "$want_dll" = 1 ] && [ "$dll_from_dist" = 0 ]; then
@@ -447,13 +467,11 @@ if [ "$dll_from_dist" = 1 ]; then
 fi
 
 step "Done (commit $BLACKOPS3PATCH_BUILD_ID)"
-if [ -d "$out" ]; then
-    (cd "$out" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
-        age=""; [ "$f" -nt "$started" ] || age="  (from an earlier build)"
-        printf '    %-28s %10s bytes  %s%s\n' "${f#./}" "$(wc -c < "$f" | tr -d ' ')" \
-            "$(sha256_stdin < "$f" | cut -c1-16)" "$age"
-    done)
-fi
+(cd "$out" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+    age=""; [ "$f" -nt "$started" ] || age="  (from an earlier build)"
+    printf '    %-28s %10s bytes  %s%s\n' "${f#./}" "$(wc -c < "$f" | tr -d ' ')" \
+        "$(sha256_stdin < "$f" | cut -c1-16)" "$age"
+done)
 if [ "$want_dll" = 1 ] || [ "$want_installer" = 1 ]; then
     echo
     if [ -n "${BLACKOPS3PATCH_IN_CONTAINER:-}" ]; then
