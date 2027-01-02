@@ -14,6 +14,10 @@ A gap in the numbers is an unused ID.
 - Bad input is dropped, or cut to a safe size, before the game reads it.
 - If a part that filters other players' traffic fails to start, **online play is blocked** for that
   session and a message says so. Campaign, offline and split-screen still work.
+- That does not cover EXC-033, EXC-038, NET-019, NET-027, STEAM-024 or a beta that has a hook of its own.
+  If one of these fails to start, a message names it and online play goes on.
+- If the settings file is there but cannot be read when the game starts, or is only half written, **online play
+  waits for it**. After 5 seconds a message says that online play is off until the file can be read. The game itself never waits.
 - Supported game version: September 2026 (exe from Steam build 24784313). On any other the patch changes nothing and says so.
 
 ### Modes
@@ -33,7 +37,7 @@ protection.NET-047=enforce     # one ID; wins over protection.beta
 
 The file is read again every second. Deleting a line restores the default, and a value the patch does
 not know is ignored. Betas marked *restart* need a game restart to turn on if they were `off` when the
-game started.
+game started. CFG-017 is set once at the start: any change to it needs a restart.
 
 ### Log
 
@@ -46,19 +50,23 @@ shows what happens while you play. Lines for players to read start with one of t
 | `START` | Whether the game is protected, and why not |
 | `NOTE` | Something you may need to act on |
 | `LOBBY`, `MATCH` | Players joining and leaving, a new host, leaving the menus and coming back |
-| `PEER` | Whether a player has the patch and passed the identity check |
-| `REFUSED` | Who could not connect to you, and why |
-| `BLOCKED`, `FIXED`, `SEEN` | Bad input that was dropped, repaired or only recorded |
+| `PEER` | Whether a player has the patch and passed the identity check, or why they are not connected |
+| `REFUSED` | A player or a message that was turned away, and why |
+| `BLOCKED`, `FIXED`, `SEEN` | Bad input that was dropped, repaired or only recorded, for NET-034, STEAM-018, CFG-017 and higher numbers. What others log is in the detail lines |
 | `WOULD BLOCK`, `WOULD FIX` | The same for a beta that only observes |
 
 The other lines are details:
 
 - at the start, one line per protection: `protect: <ID> <mode> active`, `off`, `NOT ACTIVE: <part>` or, for
-  CFG-017 only, `skipped: game or patch folder is not local`;
+  CFG-017 only, `skipped: game or patch folder is not local`. With **Debug log** off, the `active` lines
+  are left out;
 - while you play, counts: `protect: <ID> last Ns: checked N, passed N, blocked N`. A protection that is not
-  a beta and only passed is counted when you return to the menus, or after 10 minutes.
+  a beta and only passed is counted when you return to the menus, or after 10 minutes;
+- for rare checks, a line per call: `protect: <ID> checked <what>: ` and the result, such as `passed` or
+  `blocked`. At most one a second per protection, and 16 in 5 seconds for all together.
 
-A block is written at most once every 5 seconds per protection, and a refused player at most once a second. At 16 MB the file becomes
+A `BLOCKED`, `FIXED`, `SEEN` or `WOULD` line is written at most once every 5 seconds per protection, and
+each kind of refusal, also one that a beta only observes, at most once a second. At 16 MB the file becomes
 `blackops3patch.old.log` and a new one starts.
 
 ## Network and lobby
@@ -98,7 +106,7 @@ it.
 | NET-037 | Lobby-state messages with oversized or inconsistent lists |  |
 | NET-038 | Lobby-game-state messages with oversized or inconsistent lists | At most 12 map votes per player |
 | NET-039 | Host heartbeats with more than 18 nominees |  |
-| NET-040 | Lobby message types the game has no handler for | Includes the types some mods add |
+| NET-040 | Lobby message types outside the game's range | Includes the types some mods add |
 | NET-041 | A forged "the host left" message | Only the host can send it |
 | NET-042 | Rare lobby message types: stats upload, server-list info, voice | [Beta](#betas) |
 | NET-043 | Lobby types that belong to no session |  |
@@ -160,8 +168,8 @@ it.
 
 ## Crashes and install
 
-Known crashes that others can trigger are recovered, and the game goes on. Any other crash leaves one
-short entry in `crash.log`, which does not exist until then.
+Known crashes that others can trigger are recovered, and the game goes on. Any other crash, except a stack
+overflow, leaves one short entry in `crash.log`, which does not exist until then.
 
 | ID | Protects against | Notes |
 | --- | --- | --- |
@@ -209,11 +217,11 @@ short entry in `crash.log`, which does not exist until then.
 | CFG-003 | Friends-only and mod-install settings used before they are read | Groundwork |
 | CFG-004 | Over-long or empty player names |  |
 | CFG-005 | Over-long, missing or empty passwords | Never logged |
-| CFG-007 | Settings changes that are missed or read half-written | Groundwork |
+| CFG-007 | Settings changes that are missed or read half-written | Groundwork. Online play waits for a file that cannot be read at start or is only half written |
 | CFG-008 | Settings reaching the game before its build is known |  |
 | CFG-011 | Mod and map names with path, control or odd characters |  |
 | CFG-015 | Campaign scripts that claim more data than they hold |  |
-| CFG-016 | A predictable value in game memory | Set to a random one at each start |
+| CFG-016 | A predictable value in game memory | Set from the start time |
 | CFG-017 | DLLs loaded from a network share or drive | [Beta](#betas) |
 
 ## Betas
@@ -233,7 +241,7 @@ breaks something, set it to observe and send a report.
 | NET-055 (*restart*) | Migration replies for other players | Ignores a player answering a host-migration test for someone else |
 | NET-056 (*restart*) | Migrations to someone not in the lobby | Ignores a host migration towards a player who is not in the lobby |
 | NET-057 | Connections from strangers | Refuses a Steam connection from anyone but your friends, players in your lobby, a host you are joining, and players they bring: a friend's party, or a friend of someone in the game who joins alone |
-| STEAM-027 | Ask before native libraries | Asks you before a script loads a DLL. Your answer is remembered, and no answer in 60 seconds means no |
+| STEAM-027 | Ask before native libraries | Asks you before a script loads a DLL, and asks you to confirm a Yes. Your answer is remembered, and no answer in 60 seconds means no. Cancel at the second question means no until the game is closed |
 | STEAM-034 | UI-notify floods | Drops a host's menu events that arrive far faster than normal |
 | STEAM-035 | Files opened by mod scripts | Nothing more: it only records |
 | STEAM-036 (*restart*) | Programs started by mod scripts | The program does not start, and the script is told it failed |
@@ -253,10 +261,12 @@ their Steam ID to that lobby's host ([Vouching](PEER-AUTH.md#11-vouching)). Its 
 | --- | --- | --- |
 | `blackops3patch.conf` | Your settings, **including your network password** | Never |
 | `blackops3patch.log`, `blackops3patch.old.log` | What the patch did | Yes |
-| `crash.log` | For each crash: the error, the module's file name, a likely culprit, which protections fired, the last events and, after a script error, the game's own error text | Yes, after a look at that text |
+| `blackops3patch-mods.conf` | Your answers about mods that load a DLL: each file's name, its checksum and whether you allowed it | Yes. It shows which mods you use |
+| `dsound.dll.before-blackops3patch` | A `dsound.dll` that was in the game folder before the patch, kept for uninstall | No need to: it is another program's file |
+| `crash.log` | For each crash: the error, the module's file name, a likely culprit, which of the protections from NET-034, STEAM-018 and CFG-017 up fired, the last events and, after a script error, the game's own error text | Yes, after a look at that text |
 
-The patch writes no player name, a Steam ID, IP address, password, key or full folder path in a log. It can name a mod or map. Other players appear as `peer 1`, `peer 2` and
-so on.
+The patch writes no player name, Steam ID, IP address, password, key or full folder path in a log. It can
+name a mod or map. Other players appear as `peer 1`, `peer 2` and so on.
 
 ## Known limits
 

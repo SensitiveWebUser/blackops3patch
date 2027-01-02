@@ -47,7 +47,7 @@ A build made with `--native` or directly with `cargo` is fine for development, b
 cargo xtask build               # both DLLs, verified
 cargo xtask dist                # DLLs, then installers with the DLLs embedded
 cargo xtask check               # formatting, lints, source rules, dependencies, manifests, generated files
-cargo xtask check --fast        # the same without lints, interface checks and generated files
+cargo xtask check --fast        # the same without lints, interface checks, and the installer's IPC types and window tests
 cargo xtask test                # the tests, but not the installer window's
 cargo xtask protections --run   # check the protection manifests and run their tests
 cargo xtask fuzz [target]       # fuzz one target or all
@@ -96,7 +96,7 @@ To work on the installer interface in a browser with a fake backend, run `bun ru
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | Every pull request, and `main` | `cargo xtask test` on Linux (Rust and installer interface tests), the Rust tests on Windows, `cargo deny` and `bun audit`. A pull request also runs `cargo xtask check` and `shellcheck` and builds the installer interface; `main` runs `./build --all`, then `./build --check --installer`, instead |
+| `ci.yml` | Every pull request, and `main` | `cargo xtask test` on Linux (Rust, installer interface and website tests), the Rust tests on Windows, `cargo deny` and `bun audit`. A pull request also runs `cargo xtask check` and `shellcheck` and builds the installer interface; `main` runs `./build --check --all` instead |
 | `release.yml` | A `vX.Y.Z` or `vX.Y.Z-beta.N` tag | Checks the source and the dependency advisories, tests and builds, then creates a draft release (a pre-release for a beta) |
 | `pages.yml` | Changes to `website/` | Tests and builds the website, and publishes it from `main` |
 | `fuzz.yml` | By hand | Runs the ten-second lock-order test, then fuzzes every target for a chosen time |

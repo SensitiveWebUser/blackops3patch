@@ -23,7 +23,7 @@ You need Docker or Podman:
 ```bash
 ./build              # DLLs and installers, into out/
 ./build --check      # lints and source rules
-./build --test       # every test
+./build --test       # the tests
 ```
 
 Everything else is in [BUILD.md](BUILD.md).
@@ -71,11 +71,16 @@ Inside `crates/blackops3patch/src`:
 | `net/` | Lobby and packet checks; `net/auth/` connects peer authentication to the game |
 | `steam/` | Replaced Steam interface functions, friends list, chat filter |
 | `lua/` | Limits on what game scripts can load, open and start |
-| `game/` | Everything else: menus, cinematics, campaign fixes, text |
+| `game/` | Menus, cinematics, map files, campaign fixes, text |
 | `exceptions/` | Crash recovery and `crash.log` |
 | `protections/` | Switchable protections: checks, modes, counters |
 | `attacks/` | Tests that feed each protection hostile input |
 | `config_watch.rs`, `settings.rs` | Live settings |
+| `journal.rs`, `report.rs` | What the log and the message boxes tell the player |
+| `close_game.rs`, `front.rs` | Closing the game safely, and keeping message boxes in front of it. `dsound.dll` compiles `front.rs` too, so that file may use only `std` and the `windows-sys` features both crates turn on |
+| `image_load_policy.rs` | No DLLs from network locations (CFG-017) |
+| `mem.rs`, `paths.rs`, `panic.rs`, `state.rs` | Shared helpers and state |
+| `devdump.rs`, `hang.rs` | Developer builds only: the game dump, and thread dumps when the game hangs |
 
 ## Licence
 
