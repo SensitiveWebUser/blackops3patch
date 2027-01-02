@@ -4,5 +4,5 @@
   "semi": false,
   "singleQuote": true,
   "sortPackageJson": false,
-  "ignorePatterns": ["dist", "src/gen", "*.md"]
+  "ignorePatterns": ["dist"]
 }

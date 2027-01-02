@@ -1,12 +1,13 @@
 {
   "compilerOptions": {
     "target": "es2023",
-    "lib": ["es2023", "dom", "dom.iterable"],
+    "lib": ["es2023", "dom"],
     "module": "preserve",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
     "types": ["vite/client", "bun"],
     "strict": true,
+    "noUnusedLocals": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "verbatimModuleSyntax": true,

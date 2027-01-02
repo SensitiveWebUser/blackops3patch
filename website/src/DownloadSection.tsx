@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { IconBrandUbuntu, IconBrandWindows, IconChevronDown, IconDeviceGamepad2, IconDownload } from '@tabler/icons-react'
+import { IconBrandUbuntu, IconBrandWindows, IconDeviceGamepad2, IconDownload } from '@tabler/icons-react'
 import CopyCommand from './CopyCommand'
+import Fold from './Fold'
 import { GAME_VERSION, LINUX_FILE, RELEASES, REPO, SUMS_FILE, WINDOWS_FILE } from './links'
 import { startingWith, type Platform } from './platform'
 import type { Details } from './releases'
@@ -47,11 +48,7 @@ export default function DownloadSection({ detected, platform, choose, details }:
           <a href={`${RELEASES}/latest`}>See what's in this version</a>
         </p>
         <div className="extras">
-          <details>
-            <summary>
-              Installer won't open?
-              <IconChevronDown size={20} aria-hidden />
-            </summary>
+          <Fold title="Installer won't open?">
             <div>
               <p>
                 You can copy the files in yourself. Download the <a href={details?.zip ?? `${RELEASES}/latest`}>zip with the two patch files</a>, close the game, then copy{' '}
@@ -61,23 +58,15 @@ export default function DownloadSection({ detected, platform, choose, details }:
               <p>On Steam Deck and Linux, you also need the Steam setting from the steps above.</p>
               <p>This can happen on a Steam Deck, because SteamOS may be missing a part the installer needs.</p>
             </div>
-          </details>
-          <details>
-            <summary>
-              Something went wrong?
-              <IconChevronDown size={20} aria-hidden />
-            </summary>
+          </Fold>
+          <Fold title="Something went wrong?">
             <div>
               <p>
                 Close the game, open the installer and click <strong>Repair</strong> on the Advanced tab. If that doesn't help, <a href={`${REPO}/issues`}>tell us on GitHub</a>.
               </p>
             </div>
-          </details>
-          <details>
-            <summary>
-              Want to check your download?
-              <IconChevronDown size={20} aria-hidden />
-            </summary>
+          </Fold>
+          <Fold title="Want to check your download?">
             <div>
               <p>
                 This is optional. {platform === 'windows' ? 'Open PowerShell' : 'Open a terminal'} in your downloads folder and run this. The result should match the one in the{' '}
@@ -85,7 +74,7 @@ export default function DownloadSection({ detected, platform, choose, details }:
               </p>
               <CopyCommand text={platform === 'windows' ? 'Get-FileHash BlackOps3Patch.exe' : 'sha256sum BlackOps3Patch'} />
             </div>
-          </details>
+          </Fold>
         </div>
       </div>
     </section>

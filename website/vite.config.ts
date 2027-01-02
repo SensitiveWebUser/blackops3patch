@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
+import { LATEST_API } from './src/links'
 
 const CSP = [
   "default-src 'none'",
@@ -9,7 +10,7 @@ const CSP = [
   "style-src 'self'",
   "img-src 'self'",
   "font-src 'self'",
-  'connect-src https://api.github.com/repos/SensitiveWebUser/blackops3patch/',
+  `connect-src ${LATEST_API}`,
   "base-uri 'none'",
   "form-action 'none'",
 ].join('; ')
