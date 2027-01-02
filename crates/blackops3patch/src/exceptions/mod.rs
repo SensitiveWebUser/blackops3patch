@@ -28,16 +28,15 @@ pub use crash::{
     find_culprit, render_crash_details, render_crash_start, render_panic_entry,
     render_script_fatal,
 };
-#[cfg(all(windows, feature = "devdump"))]
+#[cfg(all(windows, any(test, feature = "devdump")))]
 pub use sys::still_in_place;
-#[cfg(all(windows, feature = "devdump"))]
+#[cfg(all(windows, any(test, feature = "devdump")))]
 pub use sys::write_log_line;
 #[cfg(windows)]
 pub use sys::{install_hook, prepare_log, write_panic_entry};
 
 pub type ZwContinueFn = unsafe extern "system" fn(*mut c_void, u8) -> i32;
 
-/// The folder is opened at install, the file only by the first entry.
 #[derive(Debug)]
 pub struct CrashLog {
     pub folder: usize,
@@ -91,18 +90,11 @@ pub struct RedirectRow {
     pub redirect: &'static Redirect,
 }
 
-impl core::ops::Deref for RedirectRow {
-    type Target = Redirect;
-    fn deref(&self) -> &Redirect {
-        self.redirect
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Decision {
     Redirect(RedirectRow),
     ScriptError,
-    Dump { stack_len: usize, fatal: bool },
+    Dump { fatal: bool },
     NotHandled,
 }
 
@@ -111,12 +103,10 @@ pub const EXCEPTION_NONCONTINUABLE: u32 = 0x1;
 const CXX_THROW: u32 = 0xE06D_7363;
 const DOTNET_THROW: u32 = 0xE043_4352;
 
-/// C++ and .NET throws are raised non-continuable even when a handler is waiting for them.
 fn is_language_throw(code: u32) -> bool {
     matches!(code, CXX_THROW | DOTNET_THROW)
 }
 
-/// A stack overflow leaves too little stack to log it.
 pub fn log_when_unhandled(code: u32, flags: u32) -> bool {
     flags & EXCEPTION_NONCONTINUABLE != 0 || code != crash::STATUS_STACK_OVERFLOW
 }
@@ -199,21 +189,14 @@ pub fn recovery_delta(prev: &[u32; ROWS], now: &[u32; ROWS]) -> impl Iterator<It
         .filter(|&(_, d)| d != 0)
 }
 
-#[cfg(test)]
-pub fn classify(game: &Game, f: &Fault) -> Decision {
-    classify_opt(Some(game), f)
-}
-
 // EXC-019: Crash recovery running where it should not.
-/// `game` is `None` before `GAME` is known. No register value is special-cased: a peer-steered
-/// register must not let a fault skip the table and the crash path.
+/// `game` is `None` before `GAME` is known.
 pub fn classify_opt(game: Option<&Game>, f: &Fault) -> Decision {
     if let Some(game) = game
         && f.code == crash::EXCEPTION_ACCESS_VIOLATION
     {
         if let Ok(addr) = usize::try_from(f.address)
-            && let Some(index) = game_data::exceptions::redirect_index(game, addr)
-            && let Some(redirect) = game_data::exceptions::REDIRECTS.get(index)
+            && let Some((index, redirect)) = game_data::exceptions::redirect_index(game, addr)
         {
             return Decision::Redirect(RedirectRow { index, redirect });
         }
@@ -225,17 +208,15 @@ pub fn classify_opt(game: Option<&Game>, f: &Fault) -> Decision {
         return Decision::NotHandled;
     }
     if f.code == crash::EXCEPTION_ACCESS_VIOLATION || f.flags & EXCEPTION_NONCONTINUABLE != 0 {
-        let (stack_len, fatal) = dump_for(f.code);
-        return Decision::Dump { stack_len, fatal };
+        return Decision::Dump {
+            fatal: is_fatal(f.code),
+        };
     }
     Decision::NotHandled
 }
 
-pub fn dump_for(code: u32) -> (usize, bool) {
-    (
-        crash::stack_len_for(code),
-        code != crash::STATUS_ILLEGAL_INSTRUCTION,
-    )
+pub fn is_fatal(code: u32) -> bool {
+    code != crash::STATUS_ILLEGAL_INSTRUCTION
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -255,7 +236,7 @@ const PAGE: usize = 0x1000;
 #[repr(C, align(4096))]
 pub struct EmptyStringPage(core::cell::UnsafeCell<[u8; PAGE]>);
 
-// SAFETY: only handed to the game as a raw address; Rust reads it only in single-threaded tests.
+// SAFETY: Rust never writes the page and reads it only in a test, where no game code can write it.
 unsafe impl Sync for EmptyStringPage {}
 
 static EMPTY_STRING_PAGE: EmptyStringPage = EmptyStringPage(core::cell::UnsafeCell::new([0; PAGE]));
@@ -277,8 +258,8 @@ pub struct Frame {
     pub live: [core::ops::Range<u64>; 2],
 }
 
-/// The slot for a pushed return address: entry alignment needs a 16-aligned `rsp`, and the
-/// slot must not overlap the context the resume reads. `None` takes the crash path.
+/// The slot below `rsp` for a pushed return address, or `None` when `rsp` is not 16-aligned or the
+/// slot overlaps `live`.
 pub fn return_slot(f: &Frame) -> Option<u64> {
     if !f.rsp.is_multiple_of(16) {
         return None;
@@ -344,8 +325,7 @@ pub enum Claim {
 
 // EXC-021: Crash entries that are unbounded or hold personal data.
 // EXC-022: A crashed game that keeps running.
-/// `wait` pauses briefly and returns false once the budget is spent. The wait is bounded because
-/// the writer may need a lock this thread holds.
+/// `wait` pauses briefly and returns false once the budget is spent.
 pub fn claim_dump(
     owner: &DumpOwner,
     self_tid: u32,
@@ -374,15 +354,9 @@ pub fn claim_dump(
     }
 }
 
-/// Before suspending the process, so the freeze never cuts another fatal entry short.
+/// Call it before suspending the process.
 pub fn let_fatal_writer_finish(owner: &DumpOwner, wait: &mut impl FnMut() -> bool) {
     while owner.load(core::sync::atomic::Ordering::SeqCst) & FATAL_OWNER != 0 && wait() {}
-}
-
-pub fn is_bad_read_protect(query_ok: bool, protect: u32) -> bool {
-    const READABLE: u32 = 0xEE;
-    const NO_READ: u32 = 0x101;
-    !query_ok || protect & READABLE == 0 || protect & NO_READ != 0
 }
 
 #[cfg(test)]
@@ -405,6 +379,10 @@ mod tests {
         runtime_error_return: 0xD000,
     };
     const RSP: u64 = 0x5_0000;
+
+    fn classify(game: &Game, f: &Fault) -> Decision {
+        classify_opt(Some(game), f)
+    }
     const FRAME: Frame = Frame {
         rsp: RSP,
         live: [RSP - 0x600..RSP - 0x130, RSP - 0x100..RSP - 0x68],
@@ -416,13 +394,6 @@ mod tests {
             code,
             flags,
         }
-    }
-
-    #[test]
-    fn a_refused_script_store_takes_the_dump_path() {
-        assert_eq!(dump_for(AV), (0x400, true));
-        assert_eq!(dump_for(0x8000_0003), (0x400, true));
-        assert_eq!(dump_for(crash::STATUS_ILLEGAL_INSTRUCTION), (0x1200, false));
     }
 
     #[test]
@@ -546,10 +517,7 @@ mod tests {
             for near in [live - 1, live + 1] {
                 assert_eq!(
                     classify(&game, &f(AV, 0, near)),
-                    Decision::Dump {
-                        stack_len: 0x400,
-                        fatal: true
-                    },
+                    Decision::Dump { fatal: true },
                     "{ctx}: {near:#X} is not a recovery site"
                 );
             }
@@ -609,7 +577,7 @@ mod tests {
         for row in REDIRECTS {
             for &fault in row.faults {
                 let live = SEP.addr(fault);
-                let i = game_data::exceptions::redirect_index(&SEP, live).unwrap();
+                let (i, _) = game_data::exceptions::redirect_index(&SEP, live).unwrap();
                 out.push((i, live as u64));
             }
         }
@@ -630,10 +598,7 @@ mod tests {
                 );
                 assert_eq!(
                     classify(&SEP, &f(code, EXCEPTION_NONCONTINUABLE, live)),
-                    Decision::Dump {
-                        stack_len: crash::stack_len_for(code),
-                        fatal: code != ILL,
-                    },
+                    Decision::Dump { fatal: code != ILL },
                     "{ctx}: non-continuable"
                 );
             }
@@ -735,10 +700,7 @@ mod tests {
         for near in [B + 0x12EA4DF, B + 0x12EA4E1] {
             assert_eq!(
                 classify(&SEP, &f(AV, 0, near)),
-                Decision::Dump {
-                    stack_len: 0x400,
-                    fatal: true
-                }
+                Decision::Dump { fatal: true }
             );
         }
         assert_eq!(
@@ -747,26 +709,20 @@ mod tests {
         );
         assert_eq!(
             classify_opt(None, &f(AV, 0, B + 0x12EA4E0)),
-            Decision::Dump {
-                stack_len: 0x400,
-                fatal: true
-            }
+            Decision::Dump { fatal: true }
         );
     }
 
     #[test]
     fn crash_path_entry_and_fatality() {
-        let dump = |len, fatal| Decision::Dump {
-            stack_len: len,
-            fatal,
-        };
-        assert_eq!(classify(&SEP, &f(AV, 0, B + 0x22C8FB6)), dump(0x400, true));
+        let dump = |fatal| Decision::Dump { fatal };
+        assert_eq!(classify(&SEP, &f(AV, 0, B + 0x22C8FB6)), dump(true));
         assert_eq!(classify(&SEP, &f(ILL, 0, 0x10)), Decision::NotHandled);
         assert_eq!(
             classify(&SEP, &f(ILL, EXCEPTION_NONCONTINUABLE, 0x10)),
-            dump(0x1200, false)
+            dump(false)
         );
-        assert_eq!(classify(&SEP, &f(0xC000_0094, 1, 0x10)), dump(0x400, true));
+        assert_eq!(classify(&SEP, &f(0xC000_0094, 1, 0x10)), dump(true));
         assert_eq!(
             classify(&SEP, &f(0x4001_0006, 0, 0x10)),
             Decision::NotHandled
@@ -774,7 +730,7 @@ mod tests {
         for code in [CXX_THROW, DOTNET_THROW] {
             assert_eq!(classify(&SEP, &f(code, 1, 0x10)), Decision::NotHandled);
         }
-        assert_eq!(classify(&SEP, &f(0xE06D_7364, 1, 0x10)), dump(0x400, true));
+        assert_eq!(classify(&SEP, &f(0xE06D_7364, 1, 0x10)), dump(true));
         assert!(log_when_unhandled(CXX_THROW, EXCEPTION_NONCONTINUABLE));
         assert!(log_when_unhandled(ILL, 0) && log_when_unhandled(0xC000_0094, 0));
         assert!(log_when_unhandled(AV, 0) && log_when_unhandled(0x8000_0003, 0));
@@ -783,7 +739,7 @@ mod tests {
             classify(&SEP, &f(0x8000_0003, 0, B + 0x1059)),
             Decision::NotHandled
         );
-        assert_eq!(classify_opt(None, &f(AV, 0, B + 0x10)), dump(0x400, true));
+        assert_eq!(classify_opt(None, &f(AV, 0, B + 0x10)), dump(true));
     }
 
     fn never_waits() -> bool {
@@ -880,28 +836,6 @@ mod tests {
         assert_eq!(claim, Claim::SuspendProcess);
         assert!(!wait(), "the whole budget was given");
         let_fatal_writer_finish(&owner, &mut || false);
-    }
-
-    #[test]
-    fn is_bad_read_protect_table() {
-        let rows = [
-            (false, 0x00, true),
-            (true, 0x00, true),
-            (true, 0x01, true),
-            (true, 0x02, false),
-            (true, 0x04, false),
-            (true, 0x10, true),
-            (true, 0x20, false),
-            (true, 0x104, true),
-            (true, 0x204, false),
-            (true, 0x40, false),
-            (false, 0x04, true),
-            (true, 0x08, false),
-            (true, 0x80, false),
-        ];
-        for (ok, p, bad) in rows {
-            assert_eq!(is_bad_read_protect(ok, p), bad, "ok={ok} protect={p:#x}");
-        }
     }
 
     #[test]

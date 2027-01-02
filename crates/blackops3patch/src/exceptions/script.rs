@@ -20,19 +20,10 @@ impl Message {
 #[derive(Clone, Copy, Debug)]
 pub struct ScriptError {
     pub rip: u64,
-    pub rsp: u64,
     pub save_rbx_at: u64,
     pub fatal: bool,
     pub fs_value: u64,
     pub message: Message,
-}
-
-pub trait EntryStore {
-    fn store_u64(&mut self, at: u64, value: u64) -> bool;
-}
-
-pub fn emulate_entry_store(se: &ScriptError, rbx: u64, w: &mut impl EntryStore) -> bool {
-    w.store_u64(se.save_rbx_at, rbx)
 }
 
 const COPY_MAX: usize = MESSAGE_MAX.saturating_sub(1);
@@ -73,7 +64,6 @@ pub fn script_error(game: &Game, mem: &impl Memory, rip: u64, rsp: u64, rcx: u64
     };
     ScriptError {
         rip: rip.wrapping_add(ENTRY_LEN),
-        rsp,
         save_rbx_at: rsp.wrapping_add(ENTRY_RBX_SLOT),
         fatal,
         fs_value,
@@ -149,39 +139,10 @@ mod tests {
     fn the_real_entry_instruction_is_emulated() {
         let m = mem(1, 0, Some(b"some error"), 1, 0x99);
         let e = script_error(&GAME, &m, 0x1000, 0x2000, 1);
-        assert_eq!((e.rip, e.rsp), (0x1005, 0x2000));
+        assert_eq!(e.rip, 0x1005);
         assert_eq!(e.save_rbx_at, 0x2008);
         assert!(!e.fatal);
         assert_eq!(e.message.as_bytes(), b"some error");
-    }
-
-    struct Store {
-        refuse: bool,
-        stores: Vec<(u64, u64)>,
-    }
-    impl EntryStore for Store {
-        fn store_u64(&mut self, at: u64, value: u64) -> bool {
-            self.stores.push((at, value));
-            !self.refuse
-        }
-    }
-
-    #[test]
-    fn entry_store_writes_rbx_and_reports_a_refusal() {
-        let m = mem(1, 0, Some(b"e"), 1, 0);
-        let se = script_error(&GAME, &m, 0x1000, 0x2000, 1);
-        let mut ok = Store {
-            refuse: false,
-            stores: vec![],
-        };
-        assert!(emulate_entry_store(&se, 0xBB, &mut ok));
-        assert_eq!(ok.stores, vec![(0x2008, 0xBB)]);
-        let mut no = Store {
-            refuse: true,
-            stores: vec![],
-        };
-        assert!(!emulate_entry_store(&se, 0xBB, &mut no));
-        assert_eq!(no.stores, vec![(0x2008, 0xBB)]);
     }
 
     #[test]

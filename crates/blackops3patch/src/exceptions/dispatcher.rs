@@ -23,21 +23,21 @@ pub fn dispatcher_kind(prologue: [u8; 4]) -> Option<DispatcherKind> {
     }
 }
 
-/// The displacement is signed: reading it as a DWORD resolves ~4 GB too high for a negative one.
 pub fn windows_dispatch_slot(dispatcher: u64, disp32: i32) -> u64 {
     dispatcher
         .wrapping_add(8)
         .wrapping_add_signed(i64::from(disp32))
 }
 
-/// 27 bytes, not 26. Execution falls through into the code after the patch; the 27 original
-/// bytes are not executed.
+const HOOK_IMM_AT: usize = 2;
+
+/// Execution continues in the code after the patch; the bytes it replaces are never run.
 pub fn wine_patch_bytes(hook: u64) -> [u8; WINE_PATCH_LEN] {
     let mut b = [
         0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x89, 0xE2, 0x48, 0x8D, 0x8C, 0x24, 0xF0, 0x04,
         0x00, 0x00, 0xFF, 0xD0, 0x90, 0x90, 0x90, 0x90,
     ];
-    if let Some(imm) = b.get_mut(2..10) {
+    if let Some(imm) = b.get_mut(HOOK_IMM_AT..HOOK_IMM_AT + 8) {
         imm.copy_from_slice(&hook.to_le_bytes());
     }
     b
@@ -82,7 +82,6 @@ pub fn install(
     }
 }
 
-/// Whether the hook written by `install` is still there.
 #[cfg(any(test, feature = "devdump"))]
 pub fn still_installed(mem: &impl CodeMemory, dispatcher: u64, hook: u64) -> bool {
     let mut head = [0u8; 8];
@@ -271,6 +270,14 @@ mod tests {
         (m, slot)
     }
 
+    fn wine_fake(replaced: &[u8]) -> Fake {
+        let mut m = Fake::default();
+        m.map(D, &WINE_PROLOGUE);
+        m.map(D + 4, &[0; 7]);
+        m.map(D + WINE_PATCH_OFFSET, replaced);
+        m
+    }
+
     #[test]
     fn a_hook_that_was_taken_out_again_is_noticed() {
         let (mut m, slot) = windows_fake(0x40, 0x1111);
@@ -279,6 +286,13 @@ mod tests {
         m.map(slot, &0x1111u64.to_le_bytes());
         assert!(!still_installed(&m, D, HOOK));
         assert!(!still_installed(&Fake::default(), D, HOOK));
+
+        let mut m = wine_fake(&[0x11; WINE_PATCH_LEN]);
+        assert!(!still_installed(&m, D, HOOK));
+        assert!(run(&mut m, D).0 && still_installed(&m, D, HOOK));
+        let last = D + WINE_PATCH_OFFSET + WINE_PATCH_LEN as u64 - 1;
+        m.map(last, &[0x11]);
+        assert!(!still_installed(&m, D, HOOK));
     }
 
     #[test]
@@ -354,11 +368,34 @@ mod tests {
     }
 
     #[test]
-    fn wine_install_writes_the_patch() {
+    fn windows_unreadable_slot_is_never_written() {
         let mut m = Fake::default();
-        m.map(D, &[0x48, 0x8B, 0x8C, 0x24]);
+        m.map(D, &WINDOWS_PROLOGUE);
+        m.map(D + 4, &0x40i32.to_le_bytes());
+        let (ok, l) = run(&mut m, D);
+        assert!(!ok);
+        assert!(m.writes.is_empty());
+        assert_eq!(m.reprotect_calls.len(), 1, "protection restored");
+        assert_eq!(
+            l.last().unwrap(),
+            "exceptions: dispatch slot write did not verify"
+        );
+    }
+
+    #[test]
+    fn windows_unreadable_displacement_is_not_installed() {
+        let mut m = Fake::default();
+        m.map(D, &WINDOWS_PROLOGUE);
+        let (ok, l) = run(&mut m, D);
+        assert!(!ok);
+        assert!(m.protect_calls.is_empty() && m.writes.is_empty());
+        assert_eq!(l.last().unwrap(), MSG_UNRECOGNISED);
+    }
+
+    #[test]
+    fn wine_install_writes_the_patch() {
         let old: Vec<u8> = (0..27u8).map(|i| 0xA0 ^ i).collect();
-        m.map(D + 0xB, &old);
+        let mut m = wine_fake(&old);
         let (ok, l) = run(&mut m, D);
         assert!(ok);
         assert_eq!(m.get(D + 0xB, 27), wine_patch_bytes(HOOK));
@@ -374,9 +411,7 @@ mod tests {
 
     #[test]
     fn wine_write_that_does_not_verify_is_rolled_back() {
-        let mut m = Fake::default();
-        m.map(D, &[0x48, 0x8B, 0x8C, 0x24]);
-        m.map(D + 0xB, &[0x11; 27]);
+        let mut m = wine_fake(&[0x11; 27]);
         m.ignore_writes_at.push(D + 0xB);
         let (ok, l) = run(&mut m, D);
         assert!(!ok);
@@ -391,9 +426,7 @@ mod tests {
 
     #[test]
     fn wine_protect_failure_logs_and_writes_nothing() {
-        let mut m = Fake::default();
-        m.map(D, &[0x48, 0x8B, 0x8C, 0x24]);
-        m.map(D + 0xB, &[0x11; 27]);
+        let mut m = wine_fake(&[0x11; 27]);
         m.protect_fails_at.push(D + 0xB);
         let (ok, l) = run(&mut m, D);
         assert!(!ok);

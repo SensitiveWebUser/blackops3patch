@@ -16,7 +16,6 @@ pub type Line = (&'static str, String);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Host {
-    /// No lobby, or one between two hosts.
     #[default]
     None,
     Us,
@@ -24,7 +23,6 @@ pub enum Host {
     Player(u64),
 }
 
-/// What the game shows at one moment. Players exclude the ones on this PC.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Look {
     pub in_menus: bool,
@@ -34,7 +32,6 @@ pub struct Look {
 
 #[derive(Debug, Default)]
 pub struct Timeline {
-    /// The host last told, and each player with the name they joined under.
     host: Host,
     players: Vec<(u64, String)>,
     pending: Option<(Host, Vec<u64>)>,
@@ -60,8 +57,8 @@ impl Timeline {
         }
     }
 
-    /// Whether the menus came back, which ends a match. `acted` is the running count of inputs the
-    /// patch blocked, fixed or recovered from.
+    /// Whether the menus came back, which ends a match. `look` leaves out players on this PC;
+    /// `acted` is the running count of inputs the patch blocked, fixed or recovered from.
     pub fn observe(
         &mut self,
         look: Look,
@@ -95,7 +92,7 @@ impl Timeline {
         }
     }
 
-    /// Reported once two looks agree: the game may be writing its tables during one.
+    /// Reports a change only once two looks in a row agree.
     fn lobby(
         &mut self,
         host: Host,
@@ -149,13 +146,11 @@ impl Timeline {
     }
 }
 
-/// Why a connection was refused, for a player who asks why a friend cannot join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub auth_ready: bool,
     pub player: bool,
     pub busy: bool,
-    /// `None` before the list was first read.
     pub friends: Option<usize>,
 }
 
@@ -177,7 +172,6 @@ impl Refusal {
     }
 }
 
-/// At most one line a second, so a flood of strangers cannot fill the log.
 #[derive(Debug, Default)]
 pub struct Pace {
     next_ms: core::sync::atomic::AtomicU64,
@@ -197,24 +191,51 @@ impl Pace {
     /// How many were skipped since the last line, when this one may be written.
     pub fn admit(&self, now_ms: u64) -> Option<u32> {
         use core::sync::atomic::Ordering::Relaxed;
-        let next = self.next_ms.load(Relaxed);
-        let won = now_ms >= next
-            && self
-                .next_ms
-                .compare_exchange(
-                    next,
-                    now_ms.saturating_add(Self::PERIOD_MS),
-                    Relaxed,
-                    Relaxed,
-                )
-                .is_ok();
-        if won {
+        if crate::protections::claim_period(&self.next_ms, now_ms, Self::PERIOD_MS) {
             return Some(self.skipped.swap(0, Relaxed));
         }
-        let _ = self
-            .skipped
-            .try_update(Relaxed, Relaxed, |n| n.checked_add(1));
+        crate::protections::activity::bump(&self.skipped);
         None
+    }
+}
+
+pub fn more(skipped: u32) -> String {
+    match skipped {
+        0 => String::new(),
+        n => format!(", {n} more not shown"),
+    }
+}
+
+pub struct Refused {
+    id: &'static str,
+    word: &'static str,
+    pace: Pace,
+}
+
+impl Refused {
+    pub const fn new(id: &'static str, word: &'static str) -> Self {
+        Self {
+            id,
+            word,
+            pace: Pace::new(),
+        }
+    }
+
+    pub fn admit(&self, now_ms: u64) -> Option<u32> {
+        self.pace.admit(now_ms)
+    }
+
+    pub fn line(&self, who: &str, blocked: bool, why: &str, skipped: u32) -> Line {
+        let (id, more) = (self.id, more(skipped));
+        if blocked {
+            (REFUSED, format!("{who}: {why} ({id}{more})"))
+        } else {
+            let word = self.word;
+            (
+                WOULD_BLOCK,
+                format!("{word} from {who}: {why} ({id}{more})"),
+            )
+        }
     }
 }
 
@@ -224,16 +245,18 @@ pub mod live {
     use crate::net::auth::{datagram, story};
     use crate::net::live as game;
     use crate::protections::activity;
-    use std::sync::{Mutex, PoisonError};
+    use crate::state::locked;
+    use std::sync::Mutex;
 
     static TIMELINE: Mutex<Timeline> = Mutex::new(Timeline::new());
-    static REFUSALS: Pace = Pace::new();
+    pub static CONNECTIONS: Refused = Refused::new("NET-057", "connection");
+    static COMMANDS: Refused = Refused::new("NET-045", "server command");
 
-    /// Runs on the settings watcher, once a second.
+    /// Writes the lobby and match lines that changed. Call about once a second.
     pub fn tick() {
-        let mut t = TIMELINE.lock().unwrap_or_else(PoisonError::into_inner);
+        let timeline = || locked(&TIMELINE);
         if !logging::enabled() {
-            *t = Timeline::new();
+            *timeline() = Timeline::new();
             return;
         }
         let locals = game::local_xuids();
@@ -244,7 +267,7 @@ pub mod live {
             .map_or(Host::None, |h| {
                 if locals.contains(&h) {
                     Host::Us
-                } else if crate::net::auth::dedicated::is_game_server_id(h) {
+                } else if crate::net::steam_id::is_game_server_id(h) {
                     Host::Server
                 } else {
                     Host::Player(h)
@@ -264,14 +287,8 @@ pub mod live {
             };
             format!("{}{friend}", story::nick_for(id))
         };
-        let ended = t.observe(
-            look,
-            game::now_ms(),
-            activity::acted_total(),
-            name,
-            &mut lines,
-        );
-        drop(t);
+        let (now, acted) = (game::now_ms(), activity::acted_total());
+        let ended = timeline().observe(look, now, acted, name, &mut lines);
         for (tag, line) in &lines {
             logging::detail_event(tag, format_args!("{line}"));
         }
@@ -280,27 +297,29 @@ pub mod live {
         }
     }
 
-    pub fn refused(id: u64, blocked: bool, why: Refusal) {
-        let Some(skipped) = REFUSALS.admit(game::now_ms()) else {
+    pub fn refused_command(sender: u64) {
+        let who = || story::nick_for(sender).to_string();
+        refused(
+            &COMMANDS,
+            who,
+            true,
+            || "a server command inside another message",
+        );
+    }
+
+    /// Keeps the line for a crash entry and logs it: at most one a second per kind. `who` and `why`
+    /// are called only then.
+    pub fn refused<W: AsRef<str>>(
+        kind: &Refused,
+        who: impl FnOnce() -> String,
+        blocked: bool,
+        why: impl FnOnce() -> W,
+    ) {
+        let Some(skipped) = kind.admit(game::now_ms()) else {
             return;
         };
-        let more = match skipped {
-            0 => String::new(),
-            n => format!(", {n} more not shown"),
-        };
-        let (tag, verb) = if blocked {
-            (REFUSED, "")
-        } else {
-            (WOULD_BLOCK, "connection from ")
-        };
-        logging::detail_event(
-            tag,
-            format_args!(
-                "{verb}{}: {} (NET-057{more})",
-                story::nick_for(id),
-                why.why()
-            ),
-        );
+        let (tag, line) = kind.line(&who(), blocked, why().as_ref(), skipped);
+        logging::detail_event(tag, format_args!("{line}"));
     }
 }
 
@@ -323,7 +342,6 @@ mod tests {
         (lines, ended)
     }
 
-    /// Two looks, since one alone says nothing.
     fn settle(t: &mut Timeline, l: &Look) -> Vec<String> {
         assert!(run(t, l, 0, 0).0.is_empty());
         run(t, l, 0, 0).0
@@ -433,6 +451,31 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_names_its_protection_and_keeps_its_own_pace() {
+        let commands = Refused::new("NET-045", "server command");
+        let connections = Refused::new("NET-057", "connection");
+        let line = |k: &Refused, blocked, skipped| k.line("peer 6", blocked, "not known", skipped);
+        assert_eq!(
+            line(&commands, true, 0),
+            (REFUSED, String::from("peer 6: not known (NET-045)"))
+        );
+        assert_eq!(
+            line(&commands, false, 0),
+            (
+                WOULD_BLOCK,
+                String::from("server command from peer 6: not known (NET-045)")
+            )
+        );
+        assert_eq!(
+            line(&connections, false, 3).1,
+            "connection from peer 6: not known (NET-057, 3 more not shown)"
+        );
+        assert_eq!(commands.admit(5_000), Some(0));
+        assert_eq!(commands.admit(5_001), None);
+        assert_eq!(connections.admit(5_001), Some(0));
+    }
+
+    #[test]
     fn a_refusal_tells_an_empty_friends_list_from_a_stranger() {
         let stranger = Refusal {
             auth_ready: true,
@@ -440,31 +483,69 @@ mod tests {
             busy: false,
             friends: Some(12),
         };
-        let all = [
-            stranger,
-            Refusal {
-                friends: Some(0),
-                ..stranger
-            },
-            Refusal {
-                friends: None,
-                ..stranger
-            },
-            Refusal {
-                busy: true,
-                ..stranger
-            },
-            Refusal {
-                player: false,
-                ..stranger
-            },
-            Refusal {
-                auth_ready: false,
-                ..stranger
-            },
+        let not_ready = "the patch is not ready to check players";
+        let busy = "a list was busy, so they could not be checked";
+        let cases = [
+            (
+                stranger,
+                "not your friend, and nobody in the lobby brought them",
+            ),
+            (
+                Refusal {
+                    friends: Some(0),
+                    ..stranger
+                },
+                "your Steam friends list is empty",
+            ),
+            (
+                Refusal {
+                    friends: None,
+                    ..stranger
+                },
+                "your Steam friends list has not been read yet",
+            ),
+            (
+                Refusal {
+                    busy: true,
+                    ..stranger
+                },
+                busy,
+            ),
+            (
+                Refusal {
+                    busy: true,
+                    friends: Some(0),
+                    ..stranger
+                },
+                busy,
+            ),
+            (
+                Refusal {
+                    player: false,
+                    ..stranger
+                },
+                "not a player account",
+            ),
+            (
+                Refusal {
+                    auth_ready: false,
+                    ..stranger
+                },
+                not_ready,
+            ),
+            (
+                Refusal {
+                    auth_ready: false,
+                    player: false,
+                    busy: true,
+                    ..stranger
+                },
+                not_ready,
+            ),
         ];
-        let words: std::collections::HashSet<_> = all.iter().map(|r| r.why()).collect();
-        assert_eq!(words.len(), all.len());
+        for (refusal, want) in cases {
+            assert_eq!(refusal.why(), want, "{refusal:?}");
+        }
     }
 
     #[test]
