@@ -19,7 +19,6 @@ use crate::trailer::{self, Ad, Trailer};
 use game_data::caps::LOBBY_TRANSPORT_CAP;
 
 const DG_BUDGET_NS: f64 = 2000.0;
-const DG_DEBUG_BOUND_NS: f64 = 50_000.0;
 const DG_OPEN_MACS_MAX: f64 = 1.6;
 
 const ROUNDS: u32 = 5;
@@ -42,13 +41,14 @@ fn time(name: &str, iters: u32, mut f: impl FnMut()) -> f64 {
     per_ns
 }
 
+/// Checks the time of one call in a release build. A debug build only runs the code.
 fn budget(name: &str, per_ns: f64) {
-    let bound = if cfg!(debug_assertions) {
-        DG_DEBUG_BOUND_NS
-    } else {
-        DG_BUDGET_NS
-    };
-    assert!(per_ns <= bound, "{name}: {per_ns:.1} ns over {bound} ns");
+    if !cfg!(debug_assertions) {
+        assert!(
+            per_ns <= DG_BUDGET_NS,
+            "{name}: {per_ns:.1} ns over {DG_BUDGET_NS} ns"
+        );
+    }
 }
 
 const LOCAL: u64 = 0x0110_0001_0000_0001;

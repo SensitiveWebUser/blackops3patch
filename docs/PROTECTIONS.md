@@ -155,7 +155,7 @@ it.
 | STEAM-030 | Server error text used as a format string | Shown as plain text |
 | STEAM-031 | Over-long script module names and paths |  |
 | STEAM-032 | Oversized P2P packets that freeze a host | Discarded |
-| STEAM-033 | Scripts opening files, shares or programs as links | Only `https` web links, after you say Yes |
+| STEAM-033 | Scripts opening files, shares or programs as links | Only `https` web links, after you choose OK. After a Cancel, mods cannot ask again for 30 seconds |
 | STEAM-034 | Floods of host menu events | [Beta](#betas) |
 | STEAM-035 | Scripts opening files through Lua's `io` library | [Beta](#betas). Records only |
 | STEAM-036 | Scripts starting programs through Lua's `io.popen` | [Beta](#betas) |
@@ -241,7 +241,7 @@ breaks something, set it to observe and send a report.
 | NET-055 (*restart*) | Migration replies for other players | Ignores a player answering a host-migration test for someone else |
 | NET-056 (*restart*) | Migrations to someone not in the lobby | Ignores a host migration towards a player who is not in the lobby |
 | NET-057 | Connections from strangers | Refuses a Steam connection from anyone but your friends, players in your lobby, a host you are joining, and players they bring: a friend's party, or a friend of someone in the game who joins alone |
-| STEAM-027 | Ask before native libraries | Asks you before a script loads a DLL, and asks you to confirm a Yes. Your answer is remembered, and no answer in 60 seconds means no. Cancel at the second question means no until the game is closed |
+| STEAM-027 | Ask before native libraries | Asks you before a script loads a DLL, and asks you to confirm a Yes. Your answer is remembered, and no answer in 60 seconds means no. While a question about a link is open, a new library is refused without asking. Cancel at the second question means no until the game is closed |
 | STEAM-034 | UI-notify floods | Drops a host's menu events that arrive far faster than normal |
 | STEAM-035 | Files opened by mod scripts | Nothing more: it only records |
 | STEAM-036 (*restart*) | Programs started by mod scripts | The program does not start, and the script is told it failed |

@@ -134,6 +134,14 @@ impl ConsentEnv for Live {
     }
 }
 
+/// Must share the library question's slot: only one of the two boxes may be open at a time.
+pub fn start_link_question(
+    ready: impl FnOnce() -> bool,
+    job: impl FnOnce() + Send + 'static,
+) -> bool {
+    PROMPT.start(ready, job, || locked(&SESSION).clear_not_asked())
+}
+
 /// `retry` is the one in `WATCH`, which must stay held. Must read the file again before writing, and
 /// keep what the installer changed in it.
 fn save(retry: &mut SaveRetry, add: impl FnOnce(&mut Answers)) -> std::io::Result<()> {
