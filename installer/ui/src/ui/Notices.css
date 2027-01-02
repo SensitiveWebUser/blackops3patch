@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 The BlackOps3Patch Authors */
+.notices[data-position="bottom-center"] {
+  position: static;
+  flex: none;
+  width: auto;
+  max-width: none;
+  padding: 0 var(--edge);
+  transform: none;
+}
+.notices .ui-notification {
+  max-width: 760px;
+  margin: var(--sp-2) auto;
+  padding-block: 10px;
+}

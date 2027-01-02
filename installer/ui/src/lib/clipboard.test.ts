@@ -17,7 +17,10 @@ type FakeTextarea = {
 
 function fakeDocument({ execResult = true, throwOnSelect = false } = {}) {
   const appended: FakeTextarea[] = []
+  const button = { focus: () => void (doc.activeElement = button) }
   const doc = {
+    button,
+    activeElement: button as unknown,
     copied: null as string | null,
     lastElement: null as FakeTextarea | null,
     selected: null as FakeTextarea | null,
@@ -32,10 +35,12 @@ function fakeDocument({ execResult = true, throwOnSelect = false } = {}) {
         select() {
           if (throwOnSelect) throw new Error('no selection')
           doc.selected = el
+          doc.activeElement = el
         },
         setSelectionRange() {},
         remove() {
           appended.splice(appended.indexOf(el), 1)
+          if (doc.activeElement === el) doc.activeElement = doc.body
         },
       }
       doc.lastElement = el
@@ -55,7 +60,7 @@ function fakeDocument({ execResult = true, throwOnSelect = false } = {}) {
       return appended
     },
   }
-  return doc as typeof doc & Document
+  return doc as unknown as typeof doc & Document
 }
 
 test('the async Clipboard API is used when it works', async () => {
@@ -98,6 +103,14 @@ test('the scratch textarea is always removed, even when the copy fails', async (
   assert.equal(throwing.appended.length, 0)
 })
 
+test('the fallback gives the focus back, whether the copy works or not', async () => {
+  for (const execResult of [true, false]) {
+    const doc = fakeDocument({ execResult })
+    await copyText('x', { clipboard: null, doc })
+    assert.equal(doc.activeElement, doc.button)
+  }
+})
+
 test('the scratch textarea is rendered, not hidden', async () => {
   const doc = fakeDocument()
   await copyText('x', { clipboard: null, doc })
@@ -110,16 +123,4 @@ test('the scratch textarea is rendered, not hidden', async () => {
 
 test('no clipboard and no document reports failure instead of throwing', async () => {
   assert.equal(await copyText('x', { clipboard: null, doc: null }), false)
-})
-
-test('a non-string is coerced rather than pasted as [object Object]', async () => {
-  const written: string[] = []
-  const clipboard = {
-    writeText: async (t: string) => {
-      written.push(t)
-    },
-  }
-  await copyText(3.05, { clipboard, doc: null })
-  await copyText(null, { clipboard, doc: null })
-  assert.deepEqual(written, ['3.05', ''])
 })

@@ -1,108 +1,74 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { useId } from 'react'
-import { Group, Paper, Table, Text } from '@mantine/core'
-import type { TableProps } from '@mantine/core'
-import type { CSSProperties, Key, ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
+import { Group, Paper, Text } from '@mantine/core'
+import clsx from 'clsx'
 import InfoTip from './InfoTip'
 import './Panel.css'
-
-const HEAD: CSSProperties = { borderBottom: '1px solid var(--line)' }
-const TABLE: NonNullable<TableProps['styles']> = {
-  th: { fontSize: 'var(--fs-xs)', fontWeight: 600, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--text-3)' },
-  td: { overflowWrap: 'anywhere' },
-}
-const END: CSSProperties = { textAlign: 'end', whiteSpace: 'nowrap' }
 
 interface PanelProps {
   title: string
   info?: ReactNode
+  intro?: ReactNode
   actions?: ReactNode
   className?: string
   children?: ReactNode
 }
 
-export function Panel({ title, info, actions, className, children }: PanelProps) {
+export function Panel({ title, info, intro, actions, className, children }: PanelProps) {
   const id = useId()
   return (
     <Paper component="section" className={className} aria-labelledby={id} radius="lg" bd="1px solid var(--line)" bg="var(--surface)" miw={0}>
-      <Group className="panel-head" gap="sm" wrap="nowrap" mih={36} px="md" style={HEAD}>
-        <Text component="h2" id={id} m={0} py={9} fz={12} fw={600} lts="0.06em" tt="uppercase" c="var(--text-2)">
+      <Group className="panel-head" gap="xs" wrap="nowrap">
+        <h2 className="panel-title" id={id} tabIndex={-1}>
           {title}
-        </Text>
+        </h2>
         {info && <InfoTip topic={title}>{info}</InfoTip>}
         {actions && (
-          <Group gap="sm" ml="auto" fz="var(--fs-hint)" c="var(--text-2)">
+          <Group gap="sm" ml="auto">
             {actions}
           </Group>
         )}
       </Group>
+      {intro && <Text className="panel-sub field-hint">{intro}</Text>}
       {children}
     </Paper>
   )
 }
 
-export function PanelRow({ label, info, children }: { label: string; info?: ReactNode; children: ReactNode }) {
-  const id = useId()
-  return (
-    <div className="panel-row" role="group" aria-labelledby={id}>
-      <div className="field-label">
-        <span className="row-label" id={id}>
-          {label}
-        </span>
-        {info && <InfoTip topic={label}>{info}</InfoTip>}
-      </div>
-      <div className="row-body">{children}</div>
-    </div>
-  )
-}
-
-export interface Column<K extends string> {
-  key: K
+export interface RowProps {
   label: ReactNode
-  align?: 'end'
-}
-
-export type Row<K extends string> = { id: Key } & Record<K, ReactNode>
-
-interface PanelTableProps<K extends string> {
-  columns: Column<K>[]
-  rows: Row<K>[]
-  empty?: ReactNode
+  info?: ReactNode
+  hint?: ReactNode
+  wide?: boolean
   className?: string | undefined
+  children?: ReactNode | ((id: string, hintId: string | undefined) => ReactNode)
 }
 
-export function PanelTable<K extends string>({ columns, rows, empty, className }: PanelTableProps<K>) {
+/** Children given as a function get the id the label points at; otherwise the row is a named group. */
+export function Row({ label, info, hint, wide = false, className, children }: RowProps) {
+  const id = useId()
+  const labelId = `${id}-label`
+  const hintId = hint ? `${id}-hint` : undefined
+  const field = typeof children === 'function'
   return (
-    <Table className={className} fz="md" verticalSpacing={7} horizontalSpacing="md" borderColor="var(--line)" styles={TABLE}>
-      <Table.Thead>
-        <Table.Tr>
-          {columns.map((c) => (
-            <Table.Th key={c.key} scope="col" style={c.align === 'end' ? END : undefined}>
-              {c.label}
-            </Table.Th>
-          ))}
-        </Table.Tr>
-      </Table.Thead>
-      <Table.Tbody>
-        {rows.length === 0 ? (
-          <Table.Tr>
-            <Table.Td colSpan={columns.length} c="dimmed" fz="var(--fs-hint)">
-              {empty}
-            </Table.Td>
-          </Table.Tr>
+    <div className={clsx('panel-row', wide && 'wide-row', className)} {...(!field && { role: 'group', 'aria-labelledby': labelId })}>
+      <div className="field-label">
+        {field ? (
+          <label id={labelId} htmlFor={id}>
+            {label}
+          </label>
         ) : (
-          rows.map((row) => (
-            <Table.Tr key={row.id}>
-              {columns.map((c) => (
-                <Table.Td key={c.key} style={c.align === 'end' ? END : undefined}>
-                  {row[c.key]}
-                </Table.Td>
-              ))}
-            </Table.Tr>
-          ))
+          <span id={labelId}>{label}</span>
         )}
-      </Table.Tbody>
-    </Table>
+        {info && <InfoTip topic={String(label)}>{info}</InfoTip>}
+      </div>
+      {hint && (
+        <div className="field-hint" id={hintId}>
+          {hint}
+        </div>
+      )}
+      <div className="row-ctl">{field ? children(id, hintId) : children}</div>
+    </div>
   )
 }

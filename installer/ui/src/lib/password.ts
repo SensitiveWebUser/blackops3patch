@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
+import { trimOuter } from './trim'
 
 export const PASSWORD_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_+.,'
 
 export const DEFAULT_PASSWORD_LENGTH = 32
 
-export const SHORT_PASSWORD = 8
+const SHORT_PASSWORD = 8
 
 export const isShortPassword = (value: string) => {
-  const length = [...value.trim()].length
+  const length = [...trimOuter(value)].length
   return length > 0 && length < SHORT_PASSWORD
 }
 
-/** No Math.random() fallback: a weak password looks like a strong one on screen. */
+/** Throws when there is no secure source. Must never fall back to `Math.random()`. */
 function systemRandomBytes(count: number): Uint8Array {
   const webcrypto = globalThis.crypto
   if (!webcrypto || typeof webcrypto.getRandomValues !== 'function') {
@@ -21,12 +22,8 @@ function systemRandomBytes(count: number): Uint8Array {
   return webcrypto.getRandomValues(new Uint8Array(count))
 }
 
-/** Rejection sampling, not a modulo, which would bias the first characters. */
+/** Must use rejection sampling, never a modulo. */
 export function generatePassword(length = DEFAULT_PASSWORD_LENGTH, { randomBytes = systemRandomBytes }: { randomBytes?: (count: number) => Uint8Array } = {}): string {
-  if (!Number.isInteger(length) || length <= 0) {
-    throw new RangeError('password length must be a positive integer')
-  }
-
   const n = PASSWORD_ALPHABET.length
   const limit = 256 - (256 % n)
 

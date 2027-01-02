@@ -8,8 +8,7 @@ import {
   __setCataloguesForTest,
   __setIntlForTest,
   formatNumber,
-  formatRelative,
-  formatTime,
+  formatDate,
   getLocale,
   msg,
   say,
@@ -54,12 +53,6 @@ test('named holes, plurals, per-key fallback and the system locale', () => {
   assert.equal(t(k('x.count'), { count: 1 }), '1 export verified')
   assert.equal(t(k('x.count'), { count: 7 }), '7 exports verified')
   assert.equal(t(k('x.count'), { count: 12345 }), '12,345 exports verified')
-  const prev = setMissingKeyHandler(() => {})
-  try {
-    assert.equal(t(k('nope.key')), 'nope.key')
-  } finally {
-    setMissingKeyHandler(prev)
-  }
   setLocale('de-AT')
   assert.equal(getLocale(), 'de')
   assert.equal(t(k('x.only')), 'English only')
@@ -72,7 +65,20 @@ test('named holes, plurals, per-key fallback and the system locale', () => {
   setLocale(null)
   assert.equal(getLocale(), 'en')
   setLocale('en')
-  assert.match(formatTime(new Date(2026, 0, 2, 13, 4, 5)), /13:04:05|1:04:05/)
+  assert.match(formatDate(new Date(2026, 0, 2, 13, 4)), /Jan 2, 2026.*1:04/)
+})
+
+test("times follow the system's region, but only in the language on screen", () => {
+  const at = new Date(2026, 0, 2, 13, 4)
+  const shown = (system: string) => {
+    setSystemLocaleSource(() => system)
+    setLocale('en')
+    return formatDate(at)
+  }
+  const us = shown('en-US')
+  assert.match(us, /^Jan 2, 2026.*1:04.PM$/)
+  for (const british of ['en-GB', 'en_GB']) assert.match(shown(british), /^2 Jan 2026.*13:04$/)
+  for (const other of ['fr-FR', 'en-!!', 'en_GB.UTF-8']) assert.equal(shown(other), us)
 })
 
 test('useT re-renders on setLocale', async () => {
@@ -87,42 +93,22 @@ test('useT re-renders on setLocale', async () => {
 })
 
 test('without Intl the output degrades, it does not throw', () => {
-  __setIntlForTest({ PluralRules: undefined, NumberFormat: undefined, DateTimeFormat: undefined, RelativeTimeFormat: undefined })
+  __setIntlForTest({ PluralRules: undefined, NumberFormat: undefined, DateTimeFormat: undefined })
   setLocale('en')
   assert.equal(t(k('x.count'), { count: 1 }), '1 export verified')
   assert.equal(t(k('x.count'), { count: 12345 }), '12345 exports verified')
   assert.equal(formatNumber(12345), '12345')
-  assert.equal(formatTime(new Date(2026, 0, 2, 3, 4, 5)), '03:04:05')
-  assert.equal(formatRelative(new Date(2026, 0, 2, 3, 4).getTime(), Date.now()), '2026-01-02 03:04')
+  assert.equal(formatDate(new Date(2026, 0, 2, 3, 4)), '2026-01-02 03:04')
 })
 
 test('a throwing Intl constructor is the same as a missing one', () => {
   const Throws = function () {
     throw new RangeError('Incorrect locale information provided')
   }
-  __setIntlForTest({ PluralRules: Throws, NumberFormat: Throws, DateTimeFormat: Throws, RelativeTimeFormat: Throws })
+  __setIntlForTest({ PluralRules: Throws, NumberFormat: Throws, DateTimeFormat: Throws })
   assert.equal(t(k('x.count'), { count: 2 }), '2 exports verified')
   assert.equal(t(k('x.count'), { count: 1 }), '1 export verified')
-  assert.equal(formatTime(new Date(2026, 0, 2, 3, 4, 5)), '03:04:05')
-})
-
-test('formatRelative picks the unit', () => {
-  const now = Date.UTC(2026, 10, 23, 12)
-  setLocale('en')
-  assert.equal(formatRelative(now - 30_000, now), '30 seconds ago')
-  assert.equal(formatRelative(now - 5 * 60_000, now), '5 minutes ago')
-  assert.equal(formatRelative(now - 3 * 3600_000, now), '3 hours ago')
-  assert.equal(formatRelative(now - 86400_000, now), 'yesterday')
-})
-
-test('formatRelative rounds before it picks the unit, and a NaN gap is absolute', () => {
-  const now = Date.UTC(2026, 10, 23, 12)
-  setLocale('en')
-  assert.equal(formatRelative(now - 59_500, now), '1 minute ago')
-  assert.equal(formatRelative(now - (59 * 60_000 + 45_000), now), '1 hour ago')
-  assert.equal(formatRelative(now - 23.6 * 3600_000, now), 'yesterday')
-  const then = new Date(2026, 0, 2, 3, 4).getTime()
-  assert.equal(formatRelative(then, NaN), '2026-01-02 03:04')
+  assert.equal(formatDate(new Date(2026, 0, 2, 3, 4)), '2026-01-02 03:04')
 })
 
 test('msg and say: a descriptor is rendered by say, and null stays null', () => {
@@ -132,10 +118,10 @@ test('msg and say: a descriptor is rendered by say, and null stays null', () => 
   assert.equal(say(null), null)
 })
 
-test('the real catalogue: plural export count, and the update line names the tag', () => {
+test('the real catalogue: plural installs, and the update line names the tag', () => {
   __setCataloguesForTest(null)
-  assert.equal(t('install.exportsVerified', { count: 1 }), 'Installed. 1 export verified.')
-  assert.equal(t('install.exportsVerified', { count: 2 }), 'Installed. 2 exports verified.')
+  assert.equal(t('folder.foundMany', { count: 1 }), 'Found 1 install')
+  assert.equal(t('folder.foundMany', { count: 2 }), 'Found 2 installs')
   assert.match(t('update.available', { tag: 'v1.2.3' }), /v1\.2\.3/)
 })
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { test, expect } from 'bun:test'
+import { readFileSync } from 'node:fs'
 
 import en from './en'
 import type { Catalogue } from './index'
@@ -27,23 +28,19 @@ test('the uninstall confirm names the patch DLL, the patch folder and the settin
 })
 
 test('every note about where a log or the backup lives names the blackops3patch folder', () => {
-  for (const key of ['diag.crashesInfo', 'install.filesInfo', 'install.confirmForeignBody', 'state.foreignDsound', 'uninstall.foreignDsoundLeft']) {
+  for (const key of ['diag.crashesInfo', 'install.filesInfo', 'install.confirmForeignBody', 'uninstall.foreignDsoundLeft']) {
     expect([key, text(key).includes('blackops3patch folder')]).toEqual([key, true])
   }
 })
 
-test('the foreign-dsound notes name the backup file install writes', () => {
-  expect(en['state.foreignDsound']).toContain('dsound.dll.before-blackops3patch')
-  expect(en['uninstall.foreignDsoundLeft']).toContain('dsound.dll.before-blackops3patch')
+test('the foreign-dsound note names the backup file install writes', () => {
+  const rust = readFileSync(new URL('../../../../crates/contracts/src/files.rs', import.meta.url), 'utf8')
+  const backup = /pub const PROXY_BACKUP: &str = "([^"]+)";/.exec(rust)?.[1]
+  expect(backup).toBeDefined()
+  expect(en['uninstall.foreignDsoundLeft']).toContain(backup!)
 })
 
-test('the strings the install flow needs exist', () => {
-  for (const key of ['error.EMBEDDED_PAYLOAD_MISSING', 'error.UPDATE_NOT_CONFIGURED']) {
-    expect([key, typeof EN[key]]).toEqual([key, 'string'])
-  }
-})
-
-export const HINT_BUDGET = 60
+const HINT_BUDGET = 60
 const hintKeys = Object.keys(en).filter((k) => /(\.h|H)int$/.test(k))
 
 test('every inline hint fits the InfoTip budget: one sentence, at most 60 characters', () => {

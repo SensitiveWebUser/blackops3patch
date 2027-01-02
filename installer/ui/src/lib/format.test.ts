@@ -13,8 +13,3 @@ test('formatBuildReport zero-pads short values and keeps the top bit unsigned', 
   const report = formatBuildReport({ time_date_stamp: 0, size_of_image: 0x1000, entry_point: 0xffffffff, supported: false })
   assert.equal(report, 'TimeDateStamp: 0x00000000\nSizeOfImage:   0x00001000\nEntryPoint:    0xFFFFFFFF')
 })
-
-test('formatBuildReport renders nothing for a missing build, never a block of zeros', () => {
-  assert.equal(formatBuildReport(null), null)
-  assert.equal(formatBuildReport(undefined), null)
-})

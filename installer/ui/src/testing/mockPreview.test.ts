@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { test, expect, afterEach } from 'bun:test'
-import { clearMocks } from '@tauri-apps/api/mocks'
+import { test, expect } from 'bun:test'
 import * as ipc from '../lib/ipc'
 import en from '../i18n/en'
 import { useDom } from './dom'
@@ -10,7 +9,6 @@ import { MOCK_MARKER, installMock, previewOptionsFromSearch } from './mockPrevie
 import { noPreviewBackend } from '../../vite.config'
 
 useDom()
-afterEach(() => clearMocks())
 
 test('the fixture parameter takes a STATES name and falls back to full', () => {
   expect(previewOptionsFromSearch('?fixture=foreign').fixture).toBe('foreign')
@@ -23,6 +21,7 @@ test('the fixture parameter takes a STATES name and falls back to full', () => {
 test('linux, errors and located are independent switches', () => {
   expect(previewOptionsFromSearch('?fixture=full').opts.launchOption).toBe(null)
   expect(previewOptionsFromSearch('?fixture=full&linux=1').opts.launchOption).toContain('dsound=n,b')
+  expect(previewOptionsFromSearch('?linux=1&update=1').opts.info).toMatchObject({ os: 'linux', update_repo: 'example/preview' })
   expect(previewOptionsFromSearch('?located=none').opts.located).toBe(null)
   expect(previewOptionsFromSearch('?errors=1').opts.overrides!.install).toBeInstanceOf(Function)
   expect(() => previewOptionsFromSearch('?errors=1').opts.overrides?.clear_mod_answers?.({})).toThrow()
@@ -51,13 +50,10 @@ test('the screenshot switches each set one fake-backend option', async () => {
   expect(STATES.full.patch_matches_payload).toBe(null)
   expect(previewOptionsFromSearch('?session=none').opts.lastSession.launch_option_confirmed).toBe(false)
   expect(previewOptionsFromSearch('?autolaunch=1').opts.prefs.autolaunchgame).toBe(true)
-  expect(previewOptionsFromSearch('?mods=1').opts.modAnswersModified).toBeGreaterThan(0)
   expect(previewOptionsFromSearch('?mods=1').opts.modAnswers!.map((m) => m.answer)).toEqual(['allow', 'deny'])
   expect(previewOptionsFromSearch('?update=1').opts.info!.update_repo).toBeTruthy()
   expect(previewOptionsFromSearch('').opts.info).toBeUndefined()
   expect((previewOptionsFromSearch('?labs=locked').opts.overrides?.beta_states?.({}) as ipc.BetaState[]).some((b) => b.locked)).toBe(true)
-  expect(previewOptionsFromSearch('?activity=1').opts.lastSession.beta_activity!.some((a) => a!.would! > 0)).toBe(true)
-  expect(previewOptionsFromSearch('').opts.lastSession.beta_activity).toEqual([])
   expect(String(previewOptionsFromSearch('?logtail=1').opts.overrides?.read_log_tail?.({ target: 'trace' })).split('\n').length).toBeGreaterThan(5)
   expect(() => previewOptionsFromSearch('?logtail=1&errors=1').opts.overrides?.install?.({})).toThrow()
   installMock('?candidates=2')
@@ -80,7 +76,7 @@ test('in the preview every confirm is accepted and a folder pick gives /game', a
 
 test('writes and the licence texts succeed without errors=1', async () => {
   installMock('?fixture=full')
-  expect<unknown>(await ipc.install('/game')).toEqual({ exports_verified: 2 })
+  expect<unknown>(await ipc.install('/game')).toEqual({})
   expect<unknown>(await ipc.uninstall('/game')).toEqual({})
   expect(await ipc.clearModAnswer('/game', 'abc')).toBe(true)
   expect(Object.keys(await ipc.licenceTexts())).toEqual(['license', 'notice', 'third_party'])
@@ -95,7 +91,7 @@ test('errors=1 makes a write fail with a code errorText knows', async () => {
   expect(ipc.errorText(err)).toBe(en['error.ACCESS_DENIED'])
 })
 
-test('gameupdate changes the game under an open tool, noticed at Play', async () => {
+test('gameupdate changes the game under an open tool, noticed at Play, and an uninstall still works', async () => {
   installMock('?gameupdate=unsupported')
   expect(await ipc.installState('/game')).toEqual(STATES.full)
   expect(
@@ -105,6 +101,8 @@ test('gameupdate changes the game under an open tool, noticed at Play', async ()
     ),
   ).toBe('GAME_VERSION_UNSUPPORTED')
   expect(await ipc.installState('/game')).toEqual(STATES.unsupported)
+  await ipc.uninstall('/game')
+  expect(await ipc.installState('/game')).toEqual(STATES.notInstalled)
 })
 
 test('a release build that contains the preview backend fails, a preview build does not', () => {

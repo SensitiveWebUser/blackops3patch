@@ -1,75 +1,66 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import type { RefObject } from 'react'
 import type { BetaChoice, BetaId, BetaState } from '../../lib/ipc'
 import * as ipc from '../../lib/ipc'
-import type { Log } from '../../app/useActivityLog'
-import { msg } from '../../i18n'
+import type { WriteConf } from '../../app/useSettings'
 
-interface Handlers {
-  log: Log
-  beforeWrite: () => Promise<unknown>
-}
-
-interface Write extends Handlers {
-  writing: RefObject<boolean>
-  folder: string
-  id: BetaId
-  choice: BetaChoice
-}
-
-async function writeChoice({ writing, log, beforeWrite, folder, id, choice }: Write) {
-  writing.current = true
-  try {
-    await beforeWrite()
-    await ipc.setBetaChoice(folder, id, choice)
-  } catch (e) {
-    log(msg('labs.writeFailed', { name: msg(`labs.name.${id}`) }), { tone: 'error', error: e })
-  } finally {
-    writing.current = false
-  }
-}
-
-interface Options extends Handlers {
+interface Options {
   dir: string | null
   locked: boolean
   reloadKey: unknown
+  writeConf: WriteConf
 }
 
-export function useBetaStates({ dir, locked, reloadKey, log, beforeWrite }: Options) {
+type Unchanged = Partial<Record<BetaId, { error: unknown }>>
+
+export function useBetaStates({ dir, locked, reloadKey, writeConf }: Options) {
+  const scope = locked ? null : dir
   const [rows, setRows] = useState<BetaState[] | null>(null)
+  const [unread, setUnread] = useState<{ error: unknown } | null>(null)
+  const [unchanged, setUnchanged] = useState<Unchanged>({})
+  const [shownFor, setShownFor] = useState(scope)
+  if (shownFor !== scope) {
+    setShownFor(scope)
+    setRows(null)
+    setUnread(null)
+    setUnchanged({})
+  }
   const readFor = useRef<string | null>(null)
-  const writing = useRef(false)
+  const reads = useRef(0)
 
   const read = async (folder: string) => {
-    try {
-      const states = await ipc.betaStates(folder)
-      if (readFor.current === folder) setRows(states)
-    } catch (e) {
-      if (readFor.current !== folder) return
-      setRows(null)
-      log(msg('labs.readFailed'), { tone: 'error', error: e })
-    }
+    const ticket = ++reads.current
+    const [states, failed] = await ipc.betaStates(folder).then(
+      (r) => [r, null] as const,
+      (error: unknown) => [null, { error }] as const,
+    )
+    if (readFor.current !== folder || ticket !== reads.current) return
+    setRows(states)
+    setUnread(failed)
   }
   const readShown = useEffectEvent(read)
 
   useEffect(() => {
-    if (!dir || locked) {
-      readFor.current = null
-      setRows(null)
-      return
-    }
-    readFor.current = dir
-    readShown(dir)
-  }, [dir, locked, reloadKey])
+    readFor.current = scope
+    if (scope) readShown(scope)
+  }, [scope, reloadKey])
 
-  const choose = async (id: BetaId, choice: BetaChoice) => {
-    if (!dir || locked || writing.current) return
-    const folder = dir
-    await writeChoice({ writing, log, beforeWrite, folder, id, choice })
-    if (readFor.current === folder) await read(folder)
+  const retry = () => {
+    if (scope) read(scope)
   }
 
-  return { rows, choose }
+  const choose = async (id: BetaId, choice: BetaChoice) => {
+    if (!scope) return
+    const folder = scope
+    const failed = await writeConf(folder, () => ipc.setBetaChoice(folder, id, choice)).then(
+      () => undefined,
+      (error: unknown) => ({ error }),
+    )
+    if (readFor.current !== folder) return
+    setUnchanged((all) => ({ ...all, [id]: failed }))
+    await read(folder)
+  }
+
+  return { rows, unread, unchanged, choose, retry }
 }

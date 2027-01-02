@@ -15,14 +15,14 @@ export const commands = {
 	uninstall: (dir: string, options?: InvokeOptions) => __TAURI_INVOKE<UninstallReport>("uninstall", { dir }, options),
 	installState: (dir: string, options?: InvokeOptions) => __TAURI_INVOKE<InstallState>("install_state", { dir }, options),
 	launchGame: (dir: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("launch_game", { dir }, options),
-	/**  The webview sends only a tag and holds no `opener:*` permission, so it cannot open other URLs. */
+	/**  Opens the release page of `tag`. The webview may send only a tag, never a URL. */
 	openReleasePage: (tag: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_release_page", { tag }, options),
 	openTarget: (dir: string | null, target: OpenTarget, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_target", { dir, target }, options),
 	readLogTail: (dir: string | null, target: OpenTarget, options?: InvokeOptions) => __TAURI_INVOKE<string>("read_log_tail", { dir, target }, options),
 	linuxLaunchOption: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("linux_launch_option", undefined, options),
-	elevate: (dir: string, resume: ResumeAction, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("elevate", { dir, resume }, options),
+	elevate: (dir: string, resume: ResumeAction, settingsUnsaved: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("elevate", { dir, resume, settingsUnsaved }, options),
 	startupArgs: (options?: InvokeOptions) => __TAURI_INVOKE<StartupArgs>("startup_args", undefined, options),
-	listModAnswers: (dir: string, options?: InvokeOptions) => __TAURI_INVOKE<ModAnswerList>("list_mod_answers", { dir }, options),
+	listModAnswers: (dir: string, options?: InvokeOptions) => __TAURI_INVOKE<ModAnswer[]>("list_mod_answers", { dir }, options),
 	lastSession: (dir: string, options?: InvokeOptions) => __TAURI_INVOKE<LastSessionReport>("last_session", { dir }, options),
 	crashLog: (dir: string, options?: InvokeOptions) => __TAURI_INVOKE<CrashLogReport>("crash_log", { dir }, options),
 	clearModAnswer: (dir: string, sha256: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("clear_mod_answer", { dir, sha256 }, options),
@@ -54,25 +54,15 @@ export type AppInfo = {
 	elevated: boolean,
 };
 
-export type BetaActivity = {
-	id: BetaId,
-	blocked: number,
-	would: number,
-	recorded: number,
-};
-
 export type BetaChoice = "observe" | "enforce";
-
-export type BetaCounts = "blocks" | "records" | "none";
 
 export type BetaId = "NET-042" | "STEAM-027" | "NET-047" | "CFG-017" | "STEAM-034" | "NET-048" | "NET-050" | "NET-051" | "NET-052" | "NET-054" | "NET-055" | "NET-056" | "STEAM-035" | "STEAM-036" | "STEAM-037" | "STEAM-040" | "NET-057";
 
 export type BetaState = {
 	id: BetaId,
 	mode: string,
-	from: string,
 	locked: boolean,
-	counts: BetaCounts,
+	records_only: boolean,
 };
 
 export type CrashEntry = {
@@ -85,7 +75,6 @@ export type CrashEntry = {
 	script: string | null,
 	script_message: string | null,
 	panic: string | null,
-	fired: string | null,
 };
 
 export type CrashLogReport = {
@@ -105,13 +94,13 @@ export type GameBuild = {
 export type InstallReport = {
 	displaced_dsound: string | null,
 	older_backup: string | null,
-	exports_verified: number,
 };
 
 export type InstallState = {
 	dsound_installed: boolean,
 	patch_installed: boolean,
 	conf_exists: boolean,
+	conf_hidden_from_owner: boolean,
 	is_game_dir: boolean,
 	foreign_dsound: boolean,
 	game_build: GameBuild | null,
@@ -119,13 +108,10 @@ export type InstallState = {
 	dsound_matches_payload: boolean | null,
 };
 
-export type LastSession = { kind: "no_log" } | { kind: "no_checklist" } | { kind: "unknown_format"; version: number } | { kind: "checked"; at: string | null; counted: number; off: number; not_active_count: number; not_active: NotActive[]; online_refused: boolean; rows_missing: boolean };
+export type LastSession = { kind: "no_log" } | { kind: "no_checklist" } | { kind: "unknown_format"; version: number } | { kind: "checked"; counted: number; not_active_count: number; not_active: NotActive[]; rows_missing: boolean };
 
 export type LastSessionReport = {
 	session: LastSession,
-	beta_activity: BetaActivity[],
-	/**  Whether that start counted at all: it does so only with the debug log on. */
-	activity_counted: boolean,
 	log_modified_secs: number | null,
 	installed_secs: number | null,
 	launch_option_confirmed: boolean,
@@ -147,11 +133,6 @@ export type ModAnswer = {
 	sha256: string,
 	answer: string,
 	name: string,
-};
-
-export type ModAnswerList = {
-	entries: ModAnswer[],
-	modified_secs: number | null,
 };
 
 export type NotActive = {
@@ -177,7 +158,6 @@ export type Prefs = {
 	theme?: Theme | null,
 	checkupdatesonlaunch?: boolean | null,
 	autolaunchgame?: boolean | null,
-	lastseentag?: string | null,
 };
 
 export type ResumeAction = "install" | "uninstall";
@@ -187,7 +167,7 @@ export type StartOutcome = "unfinished" | "active" | "degraded" | "unsupported_b
 export type StartupArgs = {
 	dir: string | null,
 	resume: ResumeAction | null,
-	wait_pid: number | null,
+	settings_unsaved: boolean,
 	refused: ErrorCode | null,
 };
 

@@ -2,47 +2,45 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { useState } from 'react'
 import { Button, PasswordInput } from '@mantine/core'
-import type { PatchConfig } from '../../lib/ipc'
-import type { EditOptions } from '../../app/useSettings'
 import { useT } from '../../i18n'
 import { focusLeft } from '../../lib/focus'
+import { clipboardWriteSecret } from '../../lib/ipc'
 import { generatePassword, isShortPassword } from '../../lib/password'
-import { capUtf8, utf8Length } from '../../lib/trim'
+import { utf8Length } from '../../lib/trim'
 import CopyButton from '../../ui/CopyButton'
-import { Field } from '../../ui/Fields'
+import { Row } from '../../ui/Panel'
+import type { SettingsForm } from './form'
 import { nearCap, useByteCap } from './useByteCap'
 
 const SECRET = { innerInput: { fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-xs)' } }
 const SECRET_MASKED = { innerInput: { ...SECRET.innerInput, letterSpacing: '0.16em' } }
 
-interface Props {
-  cfg: PatchConfig
-  onEdit: (patch: PatchConfig, options?: EditOptions) => void
-  onTrim: (key: keyof PatchConfig) => void
-  onCopy?: ((text: string) => unknown) | undefined
-  max?: number | undefined
-  disabled?: boolean
-  row?: boolean
-}
+/** Keeps `text` out of the clipboard history. Must never fall back to a plain copy. */
+const copySecret = (text: string) => clipboardWriteSecret(text).then(() => true)
 
-export default function PasswordField({ cfg, onEdit, onTrim, onCopy, max, disabled = false, row = false }: Props) {
+export default function PasswordField({ form: { cfg, edit, trimField, limits, off } }: { form: SettingsForm }) {
   const t = useT()
-  const { ref: capRef, onValueChange } = useByteCap(max, (v) => onEdit({ networkpassword: v }))
+  const max = limits?.password_max
+  const { ref: capRef, onValueChange } = useByteCap(max, (v) => edit({ networkpassword: v }))
   const [visible, setVisible] = useState(false)
   const value = cfg.networkpassword ?? ''
   const used = utf8Length(value)
-  const nearlyFull = max && nearCap(used, max)
-  const note = nearlyFull ? <span className="field-counter">{t('field.counter', { used, max })}</span> : isShortPassword(value) ? t('online.passwordShort') : undefined
+  const hint = max && nearCap(used, max) ? t('field.counter', { used, max }) : isShortPassword(value) ? t('online.passwordShort') : t('online.passwordHint')
+  const generate = () => {
+    edit({ networkpassword: generatePassword() }, { now: true })
+    setVisible(true)
+  }
   return (
-    <Field row={row} label={t('online.password')} info={`${t('online.passwordHint')} ${t('online.passwordInfo')}`}>
+    <Row wide label={t('online.password')} info={t('online.passwordInfo')}>
       {(id) => (
         <PasswordInput
           id={id}
+          className="field-input"
           ref={capRef}
-          description={note}
-          classNames={{ description: 'password-note' }}
+          description={hint}
           value={value}
-          disabled={disabled}
+          placeholder={off ? undefined : t('online.passwordNone')}
+          disabled={off}
           visible={visible}
           onVisibilityChange={setVisible}
           visibilityToggleFocusable
@@ -51,31 +49,24 @@ export default function PasswordField({ cfg, onEdit, onTrim, onCopy, max, disabl
           autoCorrect="off"
           autoCapitalize="none"
           spellCheck={false}
-          styles={visible ? SECRET : SECRET_MASKED}
+          styles={value === '' ? {} : visible ? SECRET : SECRET_MASKED}
           onChange={(e) => onValueChange(e.currentTarget.value)}
           inputContainer={(input) => (
             <div
               className="row-ctl"
               onBlur={(e) => {
-                if (focusLeft(e)) onTrim('networkpassword')
+                if (focusLeft(e)) trimField('networkpassword')
               }}
             >
               {input}
-              <Button
-                disabled={disabled}
-                onClick={() => {
-                  const made = generatePassword()
-                  onEdit({ networkpassword: max ? capUtf8(made, max) : made }, { now: true })
-                  setVisible(true)
-                }}
-              >
+              <Button disabled={off} onClick={generate}>
                 {t('action.generate')}
               </Button>
-              <CopyButton value={value} onCopy={onCopy} disabled={disabled || value.length === 0} icon={false} />
+              <CopyButton value={value} onCopy={copySecret} disabled={off || value === ''} icon={false} />
             </div>
           )}
         />
       )}
-    </Field>
+    </Row>
   )
 }

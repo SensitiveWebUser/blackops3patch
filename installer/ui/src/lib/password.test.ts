@@ -76,15 +76,8 @@ test('two generated passwords are not the same', () => {
 })
 
 test('short means one to seven characters, outer spaces aside', () => {
-  for (const short of ['a', '1234567', '  1234567  ', 'ééééééé', '😀😀😀😀']) assert.ok(isShortPassword(short), short)
-  for (const fine of ['', '   ', '12345678', 'éééééééé', generatePassword()]) assert.ok(!isShortPassword(fine), fine)
-})
-
-test('a nonsense length is refused', () => {
-  for (const bad of [0, -1, 1.5, NaN, '8', null, undefined]) {
-    if (bad === undefined) continue
-    assert.throws(() => generatePassword(bad as number), RangeError, String(bad))
-  }
+  for (const short of ['a', '1234567', '  1234567  ', 'ééééééé', '😀😀😀😀', '\u00A0\u00A0']) assert.ok(isShortPassword(short), short)
+  for (const fine of ['', '   ', '12345678', 'éééééééé', '\u00A01234567', generatePassword()]) assert.ok(!isShortPassword(fine), fine)
 })
 
 test('a random source that returns nothing fails loudly instead of looping forever', () => {

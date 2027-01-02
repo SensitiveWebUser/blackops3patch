@@ -2,17 +2,31 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { TextInput } from '@mantine/core'
 import { useT } from '../../i18n'
+import { copyText } from '../../lib/clipboard'
 import CopyButton from '../../ui/CopyButton'
-import { Field } from '../../ui/Fields'
+import { Row } from '../../ui/Panel'
 
-export default function LaunchOptionField({ value, proxy, row = false }: { value: string | null; proxy: string; row?: boolean }) {
+interface Props {
+  value: string | null
+  proxy: string
+  primary?: boolean
+  onCopied?: () => void
+}
+
+export default function LaunchOptionField({ value, proxy, primary = false, onCopied }: Props) {
   const t = useT()
+  const copy = async (text: string) => {
+    const ok = await copyText(text)
+    if (ok) onCopied?.()
+    return ok
+  }
   if (!value) return null
   return (
-    <Field row={row} label={t('install.launchOption')} info={t('install.launchOptionInfo', { proxy })}>
+    <Row wide label={t('install.launchOption')} info={t('install.launchOptionInfo', { proxy })}>
       {(id) => (
         <TextInput
           id={id}
+          className="field-input"
           description={t('install.launchOptionHint')}
           value={value}
           readOnly
@@ -21,11 +35,11 @@ export default function LaunchOptionField({ value, proxy, row = false }: { value
           inputContainer={(input) => (
             <div className="row-ctl">
               {input}
-              <CopyButton value={value} />
+              <CopyButton value={value} variant={primary ? 'filled' : 'default'} onCopy={copy} />
             </div>
           )}
         />
       )}
-    </Field>
+    </Row>
   )
 }

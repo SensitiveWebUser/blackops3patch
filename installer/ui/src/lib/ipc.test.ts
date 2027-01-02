@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { test, expect, afterEach } from 'bun:test'
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 
 import { fakeBackend } from '../testing/fakeBackend'
+import { commands } from '../gen/bindings'
 import * as ipc from './ipc.ts'
 import en from '../i18n/en'
 import { UpdateCheckError } from './updates'
@@ -20,89 +22,76 @@ function record(result: unknown = undefined) {
     if (result instanceof Error || typeof result === 'string') throw result
     return result
   })
-  return { calls, restore: clearMocks }
+  return calls
 }
 
-test('every command sends the name and argument shape Rust declares', async () => {
-  const { calls, restore } = record()
-  try {
-    await ipc.locateGames()
-    await ipc.appInfo()
-    await ipc.loadConfig('/games/bo3')
-    await ipc.saveConfig('/games/bo3', { playername: 'Tester' })
-    await ipc.install('/games/bo3')
-    await ipc.uninstall('/games/bo3')
-    await ipc.launchGame('/games/bo3')
-    await ipc.linuxLaunchOption()
-    await ipc.elevate('C:\\Games\\BO3\\', 'uninstall')
-    await ipc.startupArgs()
-    await ipc.installState('/games/bo3')
-    await ipc.listModAnswers('/games/bo3')
-    await ipc.clearModAnswer('/games/bo3', 'ab'.repeat(32))
-    await ipc.clearModAnswers('/games/bo3')
-    await ipc.betaStates('/games/bo3')
-    await ipc.setBetaChoice('/games/bo3', 'NET-042', 'enforce')
-    await ipc.loadPrefs()
-    await ipc.savePrefs({ theme: 'dark' })
-  } finally {
-    restore()
-  }
+test('every command sends the name and argument shape Rust declares, and there is none beyond this list', async () => {
+  const calls = record()
+  await ipc.locateGames()
+  await ipc.steamStarts('/games/bo3')
+  await ipc.appInfo()
+  await ipc.licenceTexts()
+  await ipc.loadConfig('/games/bo3')
+  await ipc.saveConfig('/games/bo3', { playername: 'Tester' })
+  await ipc.install('/games/bo3')
+  await ipc.uninstall('/games/bo3')
+  await ipc.launchGame('/games/bo3')
+  await ipc.openTarget('/games/bo3', 'GameFolder')
+  await ipc.readLogTail('/games/bo3', 'TraceLog')
+  await ipc.linuxLaunchOption()
+  await ipc.elevate('C:\\Games\\BO3\\', 'uninstall', false)
+  await ipc.startupArgs()
+  await ipc.installState('/games/bo3')
+  await ipc.listModAnswers('/games/bo3')
+  await ipc.lastSession('/games/bo3')
+  await ipc.crashLog('/games/bo3')
+  await ipc.clearModAnswer('/games/bo3', 'ab'.repeat(32))
+  await ipc.clearModAnswers('/games/bo3')
+  await ipc.betaStates('/games/bo3')
+  await ipc.setBetaChoice('/games/bo3', 'NET-042', 'enforce')
+  await ipc.loadPrefs()
+  await ipc.savePrefs({ theme: 'dark' })
+  await ipc.openReleasePage('v1.2.3')
 
   expect(calls).toEqual([
     { cmd: 'locate_games', args: {} },
+    { cmd: 'steam_starts', args: { dir: '/games/bo3' } },
     { cmd: 'app_info', args: {} },
+    { cmd: 'licence_texts', args: {} },
     { cmd: 'load_config', args: { dir: '/games/bo3' } },
     { cmd: 'save_config', args: { dir: '/games/bo3', cfg: { playername: 'Tester' } } },
     { cmd: 'install', args: { dir: '/games/bo3' } },
     { cmd: 'uninstall', args: { dir: '/games/bo3' } },
     { cmd: 'launch_game', args: { dir: '/games/bo3' } },
+    { cmd: 'open_target', args: { dir: '/games/bo3', target: 'GameFolder' } },
+    { cmd: 'read_log_tail', args: { dir: '/games/bo3', target: 'TraceLog' } },
     { cmd: 'linux_launch_option', args: {} },
-    { cmd: 'elevate', args: { dir: 'C:\\Games\\BO3\\', resume: 'uninstall' } },
+    { cmd: 'elevate', args: { dir: 'C:\\Games\\BO3\\', resume: 'uninstall', settingsUnsaved: false } },
     { cmd: 'startup_args', args: {} },
     { cmd: 'install_state', args: { dir: '/games/bo3' } },
     { cmd: 'list_mod_answers', args: { dir: '/games/bo3' } },
+    { cmd: 'last_session', args: { dir: '/games/bo3' } },
+    { cmd: 'crash_log', args: { dir: '/games/bo3' } },
     { cmd: 'clear_mod_answer', args: { dir: '/games/bo3', sha256: 'ab'.repeat(32) } },
     { cmd: 'clear_mod_answers', args: { dir: '/games/bo3' } },
     { cmd: 'beta_states', args: { dir: '/games/bo3' } },
     { cmd: 'set_beta_choice', args: { dir: '/games/bo3', id: 'NET-042', choice: 'enforce' } },
     { cmd: 'load_prefs', args: {} },
     { cmd: 'save_prefs', args: { prefs: { theme: 'dark' } } },
+    { cmd: 'open_release_page', args: { tag: 'v1.2.3' } },
   ])
-})
-
-test('the IPC wrapper offers no injection or process listing', () => {
-  expect('injectInto' in ipc).toBe(false)
-  expect('listGameProcesses' in ipc).toBe(false)
+  expect(new Set(calls.map(({ cmd }) => cmd)).size).toBe(Object.keys(commands).length)
 })
 
 test('a command hands back whatever Rust returned, untouched', async () => {
-  const report = { displaced_dsound: 'dsound.dll.before-blackops3patch', older_backup: null, exports_verified: 1 }
-  const { restore } = record(report)
-  try {
-    expect(await ipc.install('/games/bo3')).toEqual(report)
-  } finally {
-    restore()
-  }
+  const report = { displaced_dsound: 'dsound.dll.before-blackops3patch', older_backup: null }
+  record(report)
+  expect(await ipc.install('/games/bo3')).toEqual(report)
 })
 
 test('a rejection reaches the caller as the bare string Rust sent', async () => {
-  const { restore } = record(ipc.NEEDS_ELEVATION)
-  try {
-    let err = null
-    try {
-      await ipc.install('/games/bo3')
-    } catch (e) {
-      err = e
-    }
-    expect(err).toBe(ipc.NEEDS_ELEVATION)
-    expect(typeof err).toBe('string')
-  } finally {
-    restore()
-  }
-})
-
-test('the elevation code is the exact string Rust returns', () => {
-  expect(ipc.NEEDS_ELEVATION).toBe('NEEDS_ELEVATION')
+  record(ipc.NEEDS_ELEVATION)
+  expect(await ipc.install('/games/bo3').catch((e: unknown) => e)).toBe('NEEDS_ELEVATION')
 })
 
 test('a sentinel matches only itself, exactly', () => {
@@ -192,9 +181,7 @@ test('the import scan catches every import form and file extension', () => {
   for (const n of ['a.test.ts', 'a.test.mts', 'a.css', 'a.json', 'a.d.css']) expect(isSource(n)).toBe(false)
 })
 
-test('no module but lib/ipc imports @tauri-apps or src/gen', async () => {
-  const { readdirSync, readFileSync } = await import('node:fs')
-  const { join, relative } = await import('node:path')
+test('no module but lib/ipc imports @tauri-apps or src/gen', () => {
   const root = new URL('..', import.meta.url).pathname
   const offenders: string[] = []
   let scanned = 0
@@ -328,6 +315,7 @@ test("only the main window's own page may make calls, and exactly those it needs
   expect(capability.webviews).toBeUndefined()
   expect(capability.remote).toBeUndefined()
   expect(capability.permissions.toSorted()).toEqual([
+    'clipboard-manager:allow-write-secret',
     'clipboard-manager:allow-write-text',
     'core:event:allow-listen',
     'core:event:allow-unlisten',
@@ -337,6 +325,19 @@ test("only the main window's own page may make calls, and exactly those it needs
     'dialog:allow-open',
     'process:allow-exit',
   ])
+})
+
+test("the limit on saving at the close is the page's own, not the one after which the window goes anyway", async () => {
+  const main = await Bun.file(new URL('../../../src-tauri/src/main.rs', import.meta.url)).text()
+  const seconds = /const PAGE_CLOSE_WAIT: Duration = Duration::from_secs\((\d+)\);/.exec(main)?.[1]
+  expect(Number(seconds) * 1000).toBeGreaterThanOrEqual(ipc.CLOSE_WAIT_MS + 1000)
+})
+
+test('the words of crash.log the window compares are the ones the patch writes', async () => {
+  const rust = await Bun.file(new URL('../../../../crates/contracts/src/crashlog.rs', import.meta.url)).text()
+  const word = (name: string) => new RegExp(`pub const ${name}: &str = "(.*)";`).exec(rust)?.[1]
+  const names = ['CULPRIT_NONE', 'CULPRIT_UNCHECKED', 'SCRIPT_CLIENT'] as const
+  expect(names.map(word)).toEqual(names.map((n) => ipc[n]))
 })
 
 test('Quit exits once the waiting work ends, also when it fails', async () => {

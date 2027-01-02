@@ -1,60 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import * as ipc from '../lib/ipc'
-import { checkForUpdate, isUnseen } from '../lib/updates'
-import { msg } from '../i18n'
-import type { Log } from './useActivityLog'
+import { checkForUpdate } from '../lib/updates'
 import type { LoadedPrefs } from './usePrefs'
 
-export type UpdateStatus = 'idle' | 'checking' | 'current' | 'available' | 'error'
+type UpdateStatus = 'idle' | 'checking' | 'current' | 'available' | 'error'
 export type UpdateResult = { status: UpdateStatus; tag?: string | null; error?: unknown }
-type Common = { info: ipc.AppInfo | null; log: Log; onSeen: (tag: string) => void; fetchImpl?: typeof fetch | undefined }
-type CheckArgs = Common & { automatic: boolean; lastSeenTag: string | null | undefined; setResult: (r: UpdateResult) => void }
+type Options = { info: ipc.AppInfo | null; prefs?: LoadedPrefs | null; paused?: boolean; fetchImpl?: typeof fetch | undefined }
 
-// Module-level: React Compiler 1.0 cannot compile a try holding conditionals.
-async function checkOnce({ automatic, info, log, lastSeenTag, onSeen, fetchImpl, setResult }: CheckArgs) {
-  setResult({ status: 'checking', tag: null, error: null })
-  try {
-    const r = await checkForUpdate({ currentVersion: info?.version ?? '', repo: info?.update_repo ?? '', fetchImpl })
-    if (!r) {
-      setResult({ status: 'current', tag: null, error: null })
-      return log(msg('update.upToDate', { version: info?.version }))
-    }
-    setResult({ status: 'available', tag: r.tag, error: null })
-    const news = !automatic || isUnseen(r.tag, lastSeenTag)
-    log(msg('update.available', { tag: r.tag }), { tone: news ? 'success' : 'info' })
-    onSeen(r.tag)
-  } catch (e) {
-    setResult({ status: 'error', tag: null, error: e })
-    if ((e as { code?: unknown } | null)?.code === 'UPDATE_NOT_CONFIGURED') return log(msg('error.UPDATE_NOT_CONFIGURED'))
-    log(msg('update.failed'), { tone: 'error', error: e })
-  }
-}
-
-export function useUpdateCheck({ info, log, prefs, onSeen, fetchImpl, paused = false }: Common & { prefs?: LoadedPrefs | null; paused?: boolean }) {
-  const [result, setResult] = useState<UpdateResult>({ status: 'idle', tag: null, error: null })
+export function useUpdateCheck({ info, prefs, fetchImpl, paused = false }: Options) {
+  const [result, setResult] = useState<UpdateResult>({ status: 'idle' })
   const launched = useRef(false)
 
-  const lastSeenTag = prefs?.lastseentag
-  const run = ({ automatic = false }: { automatic?: boolean } = {}) => checkOnce({ automatic, info, log, lastSeenTag, onSeen, fetchImpl, setResult })
-  const check = () => run()
+  const check = async () => {
+    setResult({ status: 'checking' })
+    await checkForUpdate({ currentVersion: info?.version ?? '', repo: info?.update_repo ?? '', fetchImpl }).then(
+      (r) => setResult(r ? { status: 'available', tag: r.tag } : { status: 'current' }),
+      (error: unknown) => setResult({ status: 'error', error }),
+    )
+  }
+  const checkAtStart = useEffectEvent(check)
 
   const wanted = !paused && prefs?.checkupdatesonlaunch === true && Boolean(info?.update_repo)
   useEffect(() => {
     if (!wanted || launched.current) return
     launched.current = true
-    run({ automatic: true })
-  }, [wanted, run])
+    checkAtStart()
+  }, [wanted])
 
-  const tag = result.tag
+  const { tag } = result
   const openRelease = async () => {
     if (!tag) return
-    try {
-      await ipc.openReleasePage(tag)
-    } catch (e) {
-      log(msg('update.openFailed'), { tone: 'error', error: e })
-    }
+    const error = await ipc.openReleasePage(tag).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    setResult((r) => (r.tag === tag ? { ...r, error } : r))
   }
 
   return { ...result, check, openRelease }

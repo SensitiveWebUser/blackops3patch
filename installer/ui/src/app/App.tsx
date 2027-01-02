@@ -1,29 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
-import { Button, Tabs, VisuallyHidden, useMantineColorScheme } from '@mantine/core'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Tabs, Text, VisuallyHidden, useMantineColorScheme } from '@mantine/core'
 import { flushSync } from 'react-dom'
 import { useDocumentTitle } from '@mantine/hooks'
-import { IconAlertTriangle, IconFlask } from '@tabler/icons-react'
+import { IconFlask } from '@tabler/icons-react'
 import * as ipc from '../lib/ipc'
 import { setClipboardWriter } from '../lib/clipboard'
-import { msg, useT, getLocale, setLocale } from '../i18n'
-import {
-  protectionOf,
-  primaryActionOf,
-  setupNeeded,
-  fileNames,
-  formLockOf,
-  autoLaunchAllowed,
-  launchOptionConfirmed,
-  withLaunchConfirmation,
-  withKnownGaps,
-  statusOf,
-} from '../domain/installState'
+import { refocus } from '../lib/focus'
+import { useWindowListener } from '../lib/useWindowListener'
+import { msg, useT, getLocale } from '../i18n'
+import { hasGame, protectionStatus, setupNeeded, fileNames, formLockOf, autoLaunchAllowed, launchOptionConfirmed, type SetupStep } from '../domain/installState'
 import { TAB_IDS, type TabId } from './tabs'
-import { useActivityLog } from './useActivityLog'
+import { useNotices } from './useNotices'
 import { useInstaller } from './useInstaller'
-import { useSettings } from './useSettings'
+import { useSettings, type WriteConf } from './useSettings'
 import { usePrefs } from './usePrefs'
 import { colorSchemeOf } from '../mantine/theme'
 import { useUpdateCheck } from './useUpdateCheck'
@@ -32,17 +23,15 @@ import BasicPane, { type Primary } from '../features/basic/BasicPane'
 import AdvancedPane from '../features/advanced/AdvancedPane'
 import LabsPane from '../features/labs/LabsPane'
 import SetupStepper from '../features/setup/SetupStepper'
-import UnreadSettings from '../features/shared/UnreadSettings'
-import StatusLog from '../ui/StatusLog'
-import ActivityNotifications, { refocus } from '../ui/ActivityNotifications'
+import type { SettingsForm } from '../features/shared/form'
+import Notices from '../ui/Notices'
+import PaneNote from '../ui/PaneNote'
 
 setClipboardWriter({ writeText: ipc.clipboardWriteText })
 
 export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' | 'closed' }) {
   const t = useT()
-  const { entries, log, clear, copyAndLog, toasts, unreadErrors, dismiss, markSeen } = useActivityLog()
-  const logRef = useRef<HTMLButtonElement>(null)
-  const [logOpen, setLogOpen] = useState(false)
+  const { notices, notify, settled, dismiss } = useNotices()
   const [tab, setTab] = useState<TabId>(TAB_IDS[0])
 
   const {
@@ -56,83 +45,123 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
     platformKnown,
     probed,
     used,
+    uninstalling,
     busy,
+    failure,
     launching,
     modAnswers,
     resumeFor,
     lastSession,
+    sessionUnread,
     refresh,
     browse,
     choose,
     install,
     uninstall,
     launch,
+    readModAnswers,
     clearModAnswer,
     clearModAnswers,
     resumed,
   } = useInstaller({
-    log,
-    onFirstProbe: (s) => {
-      if (!s || setupNeeded(s, prefs)) setTab('basic')
-    },
+    notify,
+    saveSettings: (folder) => saveNow(folder),
+    leavesUnsaved: (folder) => leavesUnsaved(folder),
     beforeUninstall: () => cancelPending(),
+    afterUninstall: () => reload(),
+    onReturn: () => {
+      savedIn.current = null
+      lookAgain()
+      readLabsAgain()
+    },
   })
-  const { prefs, ready: prefsReady, setPref } = usePrefs({ log })
-  const lockDesc = formLockOf(dir, state, busy)
+  const savedIn = useRef<string | null>(null)
+  const [labsReads, setLabsReads] = useState(0)
+  const readLabsAgain = () => setLabsReads((n) => n + 1)
+  const { prefs, ready: prefsReady, unread: prefsUnread, setPref, flushPrefs } = usePrefs({ notify, settled })
+  const checking = dir !== null && !probed
+  const lockDesc = checking ? msg('settings.loading') : formLockOf(dir, state, { uninstalling, asking: busy === 'asking' })
   const lock = lockDesc && t(lockDesc.key)
-  const { cfg, edit, trimField, flush, flushAll, cancelPending, loaded, loadFailed, retryLoad } = useSettings({
+  const afterWrite = (folder: string) => {
+    const ownerMayChange = info?.os !== 'windows' && savedIn.current !== folder
+    savedIn.current = folder
+    return folder === dir && (ownerMayChange || !state.conf_exists) ? refresh(folder) : undefined
+  }
+  const { cfg, edit, trimField, writeAlso, flushAll, saveNow, leavesUnsaved, cancelPending, loaded, unread, reload, lookAgain, unsaved, retrySave } = useSettings({
     dir,
     reloadKey: adoptions,
     locked: lockDesc !== null,
-    log,
-    onSaved: refresh,
+    notify,
+    settled,
+    onSaved: afterWrite,
     defaultPlayername: info?.default_playername,
   })
-  const formLock = lock ?? (loadFailed ? <UnreadSettings onRetry={retryLoad} /> : loaded ? null : t('settings.loading'))
-  const formValues = loaded ? cfg : null
-
-  const copyPassword = (v: string) => copyAndLog(v, msg('log.passwordCopied'))
-  const copyBuildReport = (v: string) => copyAndLog(v, msg('log.buildReportCopied'))
-  const copyModHash = (v: string) => copyAndLog(v, msg('log.modHashCopied'))
-  const installWithSettings = () => install(formValues)
+  const readAgain = () => {
+    reload()
+    readLabsAgain()
+  }
+  const gameless = ipc.isSentinel(unread?.error, ipc.NOT_A_GAME_DIR)
+  const formNote = lock ? (
+    <PaneNote key="lock">{lock}</PaneNote>
+  ) : unread ? (
+    <PaneNote key="unread" error={!gameless} action={t('action.retry')} onAction={readAgain}>
+      {gameless ? t('settings.notGameFolder') : t('settings.unread', { reason: ipc.errorText(unread.error) })}
+    </PaneNote>
+  ) : unsaved ? (
+    <PaneNote key="unsaved" error action={t('action.retry')} onAction={retrySave}>
+      {t('settings.notSaved', { reason: ipc.errorText(unsaved.error) })}
+    </PaneNote>
+  ) : !loaded ? (
+    <PaneNote key="loading">{t('settings.loading')}</PaneNote>
+  ) : state.conf_hidden_from_owner ? (
+    <PaneNote key="hidden">{t('state.confHidden')}</PaneNote>
+  ) : null
+  const form: SettingsForm = { cfg, edit, trimField, limits: info, off: lock !== null || !loaded, unsaved: unsaved !== null, note: formNote }
+  const writeLabs: WriteConf = async (folder, work) => {
+    await writeAlso(folder, work)
+    await afterWrite(folder)
+  }
 
   const names = fileNames(info)
   const confirmed = launchOptionConfirmed(lastSession)
-  const fileProt = protectionOf(dir, state, names)
-  const maybeLinux = platformKnown ? launchOption !== null : info?.os !== 'windows'
-  const prot = withKnownGaps(withLaunchConfirmation(fileProt, { isLinux: maybeLinux, confirmed }), { otherCopy, steam: candidates[0] ?? '', report: lastSession })
-  const primary = primaryActionOf(prot, probed)
-  const status = statusOf(prot, { probed })
+  const isLinux = platformKnown ? launchOption !== null : info && info.os !== 'windows'
+  const { prot, primary, status } = protectionStatus(dir, state, names, {
+    isLinux,
+    otherCopy,
+    steam: candidates[0] ?? '',
+    report: lastSession,
+    sessionUnread: sessionUnread !== undefined,
+    probed,
+  })
   const onPrimary = (action: Primary) => {
     if (action === 'browse') return browse()
-    if (action === 'install' || action === 'repair') return installWithSettings()
+    if (action === 'install' || action === 'repair') return install()
     return launch(prot)
   }
-  const launchChecked = () => launch(prot)
 
   const elevated = info?.elevated === true
-  const [resumeLatched, setResumeLatched] = useState(false)
-  if (resumeFor !== null && !resumeLatched) setResumeLatched(true)
-  const resumeRun = resumeLatched || resumeFor !== null
+  const [resumeLatched, setResumeLatched] = useState<ipc.ResumeAction | null>(null)
+  if (resumeFor !== null && resumeLatched === null) setResumeLatched(resumeFor.action)
+  const resuming = resumeLatched ?? resumeFor?.action ?? null
+  const resumeRun = resuming !== null
 
-  const [setup, setSetup] = useState<'undecided' | 'open' | 'closed'>(setupAtStart === 'closed' ? 'closed' : 'undecided')
+  const [setup, setSetup] = useState<'undecided' | 'closed' | SetupStep>(setupAtStart === 'closed' ? 'closed' : 'undecided')
   if (setup === 'undecided' && probed && prefsReady) {
-    setSetup(setupNeeded(state, prefs, { elevated: elevated || resumeRun }) ? 'open' : 'closed')
+    const step = resuming === 'install' || (failure?.action === 'install' && state.is_game_dir) ? 'install' : 'folder'
+    setSetup(setupNeeded(state, prefs, { elevated: elevated || resumeRun }) ? step : 'closed')
   }
-  const [leftSetup, setLeftSetup] = useState(false)
   const leaveSetup = () => {
     flushSync(() => {
       setSetup('closed')
       setTab('basic')
-      setLeftSetup(true)
     })
     refocus()
   }
   const runSetup = () => {
-    flushSync(() => setSetup('open'))
+    flushSync(() => setSetup('folder'))
     refocus()
   }
-  const updates = useUpdateCheck({ info, log, prefs, paused: setup !== 'closed', onSeen: (tag) => setPref('lastseentag', tag) })
+  const updates = useUpdateCheck({ info, prefs, paused: setup !== 'closed' })
   const [autoLaunchChosen, setAutoLaunchChosen] = useState(false)
   const setAutoLaunch = (on: boolean) => {
     if (on) setAutoLaunchChosen(true)
@@ -149,21 +178,16 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
       !elevated &&
       setup === 'closed' &&
       autoLaunchAllowed({ level: prot.level, isLinux: launchOption !== null, launchOptionConfirmed: confirmed, otherCopy }),
-    late: used,
-    launch: launchChecked,
-    log,
+    late: used || prefsUnread,
+    launch: () => launch(prot),
   })
 
   useEffect(() => {
-    if (!resumeFor || !probed || busy !== null || dir !== resumeFor.dir || !(loadFailed || loaded)) return
+    if (!resumeFor || !probed || busy !== null || dir !== resumeFor.dir || !(unread || loaded)) return
     resumed()
     if (resumeFor.action === 'uninstall') uninstall({ confirmFolder: true })
-    else install(formValues, { confirmFolder: true })
+    else install({ confirmFolder: true, unsaved: resumeFor.unsaved })
   })
-
-  useEffect(() => {
-    setLocale(prefs.locale ?? null)
-  }, [prefs.locale])
 
   const { setColorScheme } = useMantineColorScheme()
   useEffect(() => setColorScheme(colorSchemeOf(prefs.theme)), [prefs.theme, setColorScheme])
@@ -174,142 +198,127 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
     ipc.setWindowTitle(t('app.title')).catch((e: unknown) => console.warn('could not set the window title', e))
   }, [t])
 
-  const closing = useEffectEvent(() => flushAll())
-  useEffect(() => {
-    const listening = ipc.beforeWindowClose(() => closing())
-    listening.catch((e: unknown) => console.warn('could not listen for the window closing', e))
-    return () => {
-      listening.then(
-        (stop) => stop(),
-        () => {},
-      )
-    }
-  }, [])
-
-  useEffect(() => {
-    if (logOpen && unreadErrors > 0) markSeen()
-  }, [logOpen, unreadErrors, markSeen])
-
-  const showLog = () => {
-    setLogOpen(true)
-    logRef.current?.focus()
-  }
+  const finishSaves = () => Promise.all([flushAll(), flushPrefs()])
+  useWindowListener(ipc.beforeWindowClose, finishSaves, 'the window closing')
 
   const selectTab = (id: string | null) => {
     const known = TAB_IDS.find((x) => x === id)
     if (known) setTab(known)
   }
 
+  const openRelease = elevated ? undefined : updates.openRelease
   const panes: Record<TabId, ReactNode> = {
     basic: (
       <BasicPane
-        prot={prot}
         status={status}
+        hint={prot.hint}
         primary={primary}
-        busy={busy !== null || launching}
+        busy={busy}
         launching={launching}
         onPrimary={onPrimary}
-        dir={dir}
+        onBrowse={browse}
         build={state.game_build}
         elevated={elevated}
-        autoLaunchRemaining={autoLaunch.remaining}
-        onCancelAutoLaunch={autoLaunch.cancel}
+        countdown={autoLaunch.remaining}
+        countdownCancelled={autoLaunch.cancelled}
+        onCancelCountdown={autoLaunch.cancel}
         autoLaunch={prefs.autolaunchgame === true}
         onAutoLaunch={setAutoLaunch}
         autoLaunchNeedsConfirm={launchOption !== null && !confirmed}
-        celebrate={leftSetup}
-        onCopyBuildReport={copyBuildReport}
-        cfg={cfg}
-        edit={edit}
-        trimField={trimField}
-        onCopyPassword={copyPassword}
-        lock={formLock}
-        limits={info}
+        failure={failure}
+        update={updates}
+        version={info?.version}
+        onCheckUpdate={info?.update_repo ? updates.check : undefined}
+        onOpenRelease={openRelease}
+        form={form}
       />
     ),
     advanced: (
       <AdvancedPane
+        info={info}
         install={{
           dir,
           candidates,
           state,
+          checking: !probed,
           launchOption,
           names,
           busy,
+          failure,
           elevated,
           onBrowse: browse,
           onChoose: choose,
-          onInstall: installWithSettings,
+          onInstall: () => install(),
           onUninstall: () => uninstall(),
           onRunSetup: runSetup,
         }}
-        debugging={{ info, dir, state, lastSession, cfg, edit, lock: formLock }}
-        mods={{
-          answers: modAnswers.entries,
-          modifiedMs: modAnswers.modifiedMs,
-          busy,
-          onClear: clearModAnswer,
-          onClearAll: clearModAnswers,
-          onCopyHash: copyModHash,
-          confirm: (text: string) => ipc.confirmUser(text),
-        }}
-        tool={{
-          prefs,
-          setPref,
-          cfg,
-          edit,
-          lock: formLock,
-          info,
-          onCheckUpdate: updates.check,
-          update: updates,
-          onOpenRelease: updates.openRelease,
-        }}
+        debugging={{ dir, state, checking, lastSession, sessionUnread, form }}
+        mods={{ answers: modAnswers.entries, error: modAnswers.error, onRetry: readModAnswers, failure, busy, onClear: clearModAnswer, onClearAll: clearModAnswers }}
+        tool={{ prefs, setPref, onCheckUpdate: updates.check, update: updates, onOpenRelease: openRelease }}
       />
     ),
-    labs: <LabsPane dir={dir} lock={lock} reloadKey={adoptions} lastSession={lastSession} beforeWrite={flush} log={log} />,
+    labs: (
+      <LabsPane
+        dir={dir}
+        lock={lock}
+        reloadKey={`${adoptions}:${labsReads}`}
+        writeConf={writeLabs}
+        busy={busy}
+        failure={failure}
+        onBrowse={hasGame(state) || checking ? undefined : browse}
+      />
+    ),
   }
+  const version = info?.version
 
   if (!prefsReady) return <div className="app" />
+  const mayNeedSetup = setup === 'undecided' && typeof prefs.checkupdatesonlaunch !== 'boolean'
 
   return (
     <div className="app">
       <main className="app-main">
-        {setup === 'open' ? (
+        {setup !== 'undecided' && setup !== 'closed' ? (
           <SetupStepper
+            startAt={setup}
             dir={dir}
             candidates={candidates}
             state={state}
+            checking={checking}
             prefs={prefs}
-            cfg={cfg}
-            edit={edit}
-            trimField={trimField}
-            limits={info}
-            lock={formLock}
+            form={form}
             launchOption={launchOption}
+            launchConfirmed={confirmed}
             proxy={names.proxy}
             busy={busy}
+            failure={failure}
+            version={version}
             onBrowse={browse}
             onChoose={choose}
-            onInstall={installWithSettings}
+            onInstall={() => install()}
             onAnswerUpdates={(on: boolean) => setPref('checkupdatesonlaunch', on)}
-            onCopyPassword={copyPassword}
-            onCopyBuildReport={copyBuildReport}
             onDone={leaveSetup}
-            onQuit={() => ipc.exitAppAfter(flushAll)}
+            onQuit={() => ipc.exitAppAfter(finishSaves)}
           />
+        ) : mayNeedSetup ? (
+          <Text className="first-check" role="status" m="auto" c="var(--text-2)">
+            {t('status.checking')}
+          </Text>
         ) : (
           <>
             <VisuallyHidden component="h1">{t('app.title')}</VisuallyHidden>
             <Tabs value={tab} onChange={selectTab} keepMountedMode="display-none" className="tabs-root">
-              <Tabs.List aria-label={t('tab.list')} className="tabs">
-                {TAB_IDS.map((id) => (
-                  <Tabs.Tab key={id} value={id} {...(id === 'labs' && { ms: 'auto', leftSection: <IconFlask size={16} aria-hidden /> })}>
-                    {t(`tab.${id}`)}
-                  </Tabs.Tab>
-                ))}
-              </Tabs.List>
+              <div className="tabbar">
+                <Tabs.List aria-label={t('tab.list')} className="tabs">
+                  {TAB_IDS.map((id) => (
+                    <Tabs.Tab key={id} value={id} {...(id === 'labs' && { ms: 'auto', leftSection: <IconFlask size={16} aria-hidden /> })}>
+                      {t(`tab.${id}`)}
+                    </Tabs.Tab>
+                  ))}
+                </Tabs.List>
+                {version && <span className="app-version">{t('app.version', { version })}</span>}
+              </div>
               {TAB_IDS.map((id) => (
-                <Tabs.Panel key={id} value={id} className="tabpanel">
+                <Tabs.Panel key={id} value={id} className="scroll-frame tabpanel">
                   {panes[id]}
                 </Tabs.Panel>
               ))}
@@ -318,21 +327,7 @@ export default function App({ setupAtStart = 'auto' }: { setupAtStart?: 'auto' |
         )}
       </main>
 
-      <footer className="footbar">
-        <span className="foot-status" data-tone={status.tone}>
-          {status.fix ? <IconAlertTriangle className="foot-icon" size={14} aria-hidden /> : <span className="foot-dot" aria-hidden="true" />}
-          {t.say(status.word)}
-        </span>
-        {status.fix === 'chooseFolder' && (
-          <Button className="foot-fix" variant="default" size="compact-xs" loading={busy === 'browse'} disabled={busy !== null && busy !== 'browse'} onClick={browse}>
-            {t('action.chooseFolder')}
-          </Button>
-        )}
-        <StatusLog ref={logRef} open={logOpen} entries={entries} unread={unreadErrors} onOpenChange={setLogOpen} onClear={clear} />
-        {info && <span className="foot-version">{t('app.version', { version: info.version })}</span>}
-      </footer>
-
-      <ActivityNotifications toasts={toasts} onDismiss={dismiss} onShowLog={showLog} />
+      <Notices notices={notices} onDismiss={dismiss} />
     </div>
   )
 }

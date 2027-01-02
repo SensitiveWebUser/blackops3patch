@@ -9,12 +9,15 @@ const LABS_NAME = 'labs.name.'
 const BETA_IDS = Object.keys(en)
   .filter((k) => k.startsWith(LABS_NAME))
   .map((k) => k.slice(LABS_NAME.length))
-const BETA_COUNTS: Partial<Record<string, ipc.BetaCounts>> = { 'CFG-017': 'none', 'STEAM-035': 'records', 'STEAM-037': 'records', 'STEAM-040': 'records' }
+const RECORD_ONLY_BETAS = ['STEAM-035', 'STEAM-037', 'STEAM-040']
 const ENFORCED_BETAS = ['NET-057']
 
 export type Args = Record<string, any>
 export type Handler = (args: any) => unknown
 export type DeepPartial<T> = T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T
+export const fails = (code: string) => (): never => {
+  throw code
+}
 type Transport = (cmd: string, args?: unknown) => Promise<unknown>
 
 export type FakeOptions = {
@@ -24,7 +27,6 @@ export type FakeOptions = {
   located?: string | null
   launchOption?: string | null
   modAnswers?: ipc.ModAnswer[]
-  modAnswersModified?: number | null
   candidates?: string[]
   picked?: string | null
   prefs?: ipc.Prefs
@@ -49,13 +51,12 @@ export function fakeBackend({
   located = '/game',
   launchOption = null,
   modAnswers = [],
-  modAnswersModified = null,
   candidates = undefined,
   picked = null,
   prefs = PREFS,
   overrides = {},
   confirms = [],
-  lastSession = { session: { kind: 'no_log' }, beta_activity: [], activity_counted: true, launch_option_confirmed: false, last_start: { outcome: 'active', secs: 1 } },
+  lastSession = { session: { kind: 'no_log' }, launch_option_confirmed: false, last_start: { outcome: 'active', secs: 1 } },
   crashLog = { entries: [], more: false },
   plugins = false,
 }: FakeOptions = {}) {
@@ -74,7 +75,7 @@ export function fakeBackend({
     load_config: () => ({ ...cfg }),
     install_state: () => state,
     linux_launch_option: () => launchOption,
-    list_mod_answers: () => ({ entries: modAnswers, modified_secs: modAnswersModified }),
+    list_mod_answers: () => modAnswers,
     last_session: () => lastSession,
     crash_log: () => crashLog,
     save_config: () => null,
@@ -83,10 +84,9 @@ export function fakeBackend({
     open_release_page: () => null,
     open_target: () => null,
     read_log_tail: () => 'log line\n',
-    beta_states: () =>
-      BETA_IDS.map((id) => ({ id, mode: ENFORCED_BETAS.includes(id) ? 'enforce' : 'observe', from: 'default', locked: false, counts: BETA_COUNTS[id] ?? 'blocks' })),
+    beta_states: () => BETA_IDS.map((id) => ({ id, mode: ENFORCED_BETAS.includes(id) ? 'enforce' : 'observe', locked: false, records_only: RECORD_ONLY_BETAS.includes(id) })),
     set_beta_choice: () => true,
-    startup_args: () => ({ dir: null, resume: null, wait_pid: null, refused: null }),
+    startup_args: () => ({ dir: null, resume: null, settings_unsaved: false, refused: null }),
   }
 
   const transport = async (cmd: string, payload?: unknown) => {
@@ -147,6 +147,7 @@ export function fakeBackend({
     focusWindow: (...changes: boolean[]) => {
       for (const f of changes) for (const changed of focusHandlers) changed(f)
     },
+    order: (...cmds: string[]) => calls.map((c) => c.cmd).filter((cmd) => cmds.includes(cmd)),
     callsOf: (cmd: string) => calls.filter((c) => c.cmd === cmd).map((c) => c.args),
     on: (cmd: string, fn: Handler) => {
       handlers[cmd] = fn

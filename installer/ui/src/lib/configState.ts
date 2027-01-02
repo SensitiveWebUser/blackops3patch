@@ -2,8 +2,7 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { useRef, useState } from 'react'
 
-// Edits can run twice in one tick (trimField, then edit), so merging into a render's `cfg` would drop
-// the earlier change. Both setters return the new config.
+// Both setters return the new config, and each sees the changes made earlier in the same tick.
 export function useConfigState<T extends object>(initial: T): [T, (next: T | ((prev: T) => T)) => T, (patch: Partial<T>) => T] {
   const [cfg, setState] = useState(initial)
   const latest = useRef(cfg)

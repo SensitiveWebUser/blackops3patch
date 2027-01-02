@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { test, expect, afterEach } from 'bun:test'
+import { Fragment, type ReactElement } from 'react'
 import { render as rtlRender } from '@testing-library/react'
 import {
   Accordion,
   ActionIcon,
   Alert,
-  Badge,
   Button,
   Code,
   Group,
@@ -21,16 +21,15 @@ import {
   SegmentedControl,
   Stack,
   Switch,
-  Table,
   Tabs,
   Text,
   TextInput,
   ThemeIcon,
-  Title,
   UnstyledButton,
   VisuallyHidden,
 } from '@mantine/core'
 import en from '../i18n/en'
+import { shippedSources } from '../testing/sources'
 import { ACCENT, colorSchemeOf, providerProps, theme } from './theme'
 import { contrastRatio } from '../testing/contrast'
 import { readCss, readTokens, rule } from '../testing/css'
@@ -149,7 +148,6 @@ test('the theme names the parts bridge.css and base.css style, in the shape thei
       </Accordion>
       <Radio label="R" value="r" />
       <Notification data-tone="error">N</Notification>
-      <Paper>P</Paper>
       <Loader />
       <Button>B</Button>
       <SegmentedControl data={['a', 'b']} />
@@ -166,11 +164,11 @@ test('the theme names the parts bridge.css and base.css style, in the shape thei
   expect(one('.ui-input[data-variant="default"] > input[readonly]')).toBeTruthy()
   expect(one('.ui-secret-box input[type="password"]')).toBeTruthy()
   one('.ui-switch-input + .ui-switch-track > .ui-switch-thumb')
+  one('.ui-switch-label')
   expect(one('.ui-tabs .ui-tab[data-active][aria-selected="true"]')).toBeTruthy()
   for (const part of ['.ui-disclosure', '.ui-disclosure-control', '.ui-disclosure-chevron', '.ui-disclosure-label', '.ui-disclosure-content']) one(part)
   one('input.ui-radio')
   one('.ui-notification[data-tone="error"] .ui-notification-description')
-  one('.ui-paper')
   one('.ui-loader')
   one('button.ui-button')
   one('.ui-segments')
@@ -182,6 +180,7 @@ test('an alert takes its colours from its tone', () => {
   const { container } = rtlRender(
     <MantineProvider {...providerProps} env="test">
       <Alert color="warn">W</Alert>
+      <Alert color="danger">D</Alert>
       <Alert color="note">N</Alert>
     </MantineProvider>,
   )
@@ -190,17 +189,13 @@ test('an alert takes its colours from its tone', () => {
   )
   expect(colours).toEqual([
     ['var(--warn-soft)', '1px solid var(--warn-line)', 'var(--warn-text)'],
+    ['var(--danger-soft)', '1px solid var(--danger-line)', 'var(--danger-text)'],
     ['var(--surface-2)', '1px solid var(--line)', 'var(--text)'],
   ])
 })
 
 test('our stylesheets reach Mantine only through those class names, never its generated .mantine-* ones', async () => {
-  const root = new URL('../', import.meta.url).pathname
-  const PENDING = ['features/basic/BasicPane.css']
-  const offenders = []
-  for (const f of new Bun.Glob('**/*.css').scanSync({ cwd: root })) {
-    if (/\.mantine-[A-Z]/.test(await readCss(f)) && !PENDING.includes(f)) offenders.push(f)
-  }
+  const offenders = (await shippedSources('**/*.css')).filter(({ text }) => /\.mantine-[A-Z]/.test(text)).map(({ file }) => file)
   expect(offenders).toEqual([])
 })
 
@@ -213,76 +208,67 @@ test("an input's focus border wins: the bridge sets the resting border on the wr
   expect(rule(bridge, '.ui-secret-box:has(:focus-visible)')).toMatch(/outline:\s*2px solid var\(--focus\)/)
 })
 
-test('every input puts its hint under the control, from the theme rather than per field', () => {
-  const { container } = rtlRender(
-    <MantineProvider {...providerProps} env="test">
-      <TextInput label="Name" description="Hint" />
-    </MantineProvider>,
-  )
-  const input = container.querySelector('input')!
-  const hint = container.querySelector(`#${input.getAttribute('aria-describedby')}`)!
-  expect(input.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-})
+const USED: Record<string, ReactElement> = {
+  NativeSelect: <NativeSelect aria-label="Theme" data={['Light']} />,
+  TextInput: <TextInput label="Name" description="Hint" />,
+  PasswordInput: <PasswordInput label="Secret" />,
+  Switch: <Switch label="On" />,
+  Radio: <Radio label="R" value="r" />,
+  SegmentedControl: <SegmentedControl data={['a', 'b']} />,
+  Tabs: (
+    <Tabs value="a">
+      <Tabs.List>
+        <Tabs.Tab value="a">A</Tabs.Tab>
+      </Tabs.List>
+      <Tabs.Panel value="a">P</Tabs.Panel>
+    </Tabs>
+  ),
+  Accordion: (
+    <Accordion value="x">
+      <Accordion.Item value="x">
+        <Accordion.Control>X</Accordion.Control>
+        <Accordion.Panel>Y</Accordion.Panel>
+      </Accordion.Item>
+    </Accordion>
+  ),
+  HoverCard: (
+    <HoverCard initiallyOpened withinPortal={false}>
+      <HoverCard.Target>
+        <button>H</button>
+      </HoverCard.Target>
+      <HoverCard.Dropdown>D</HoverCard.Dropdown>
+    </HoverCard>
+  ),
+  Alert: <Alert title="T">A</Alert>,
+  Notification: <Notification>N</Notification>,
+  Button: <Button>B</Button>,
+  ActionIcon: <ActionIcon>I</ActionIcon>,
+  UnstyledButton: <UnstyledButton>U</UnstyledButton>,
+  Text: <Text>T</Text>,
+  Code: <Code block>C</Code>,
+  ThemeIcon: <ThemeIcon>I</ThemeIcon>,
+  Loader: <Loader />,
+  Group: <Group>G</Group>,
+  Stack: <Stack>S</Stack>,
+  Paper: <Paper>P</Paper>,
+  VisuallyHidden: <VisuallyHidden>V</VisuallyHidden>,
+}
+const NOT_RENDERED_ALONE = ['Box', 'Input', 'InputWrapper', 'MantineProvider', 'createTheme', 'useMantineColorScheme']
 
 test('the Mantine components the app uses find every class they render in a stylesheet mantine.css imports', async () => {
+  const names = (await shippedSources()).flatMap(({ text }) =>
+    [...text.matchAll(/^import \{([^}]*)\} from '@mantine\/core'/gm)].flatMap(([, list = '']) => list.split(',').map((name) => name.trim())),
+  )
+  expect(names).toContain('Button')
+  expect([...new Set(names)].filter((name) => name && !name.startsWith('type ') && !(name in USED) && !NOT_RENDERED_ALONE.includes(name))).toEqual([])
   const css = await readCss('mantine/mantine.css')
   const layers = [...css.matchAll(/@import ["'](@mantine\/[^"']+)["'];/g)].map(([, path = '']) => path)
   const imported = (await Promise.all(layers.map((path) => Bun.file(new URL(`../../node_modules/${path}`, import.meta.url)).text()))).join('\n')
   const { container } = rtlRender(
     <MantineProvider {...providerProps} env="test">
-      <NativeSelect aria-label="Theme" data={['Light']} />
-      <TextInput label="Name" description="Hint" />
-      <PasswordInput label="Secret" />
-      <Switch label="On" />
-      <Radio label="R" value="r" />
-      <SegmentedControl data={['a', 'b']} />
-      <Tabs value="a">
-        <Tabs.List>
-          <Tabs.Tab value="a">A</Tabs.Tab>
-        </Tabs.List>
-        <Tabs.Panel value="a">P</Tabs.Panel>
-      </Tabs>
-      <Accordion value="x">
-        <Accordion.Item value="x">
-          <Accordion.Control>X</Accordion.Control>
-          <Accordion.Panel>Y</Accordion.Panel>
-        </Accordion.Item>
-      </Accordion>
-      <HoverCard initiallyOpened withinPortal={false}>
-        <HoverCard.Target>
-          <button>H</button>
-        </HoverCard.Target>
-        <HoverCard.Dropdown>D</HoverCard.Dropdown>
-      </HoverCard>
-      <Table>
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th>H</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          <Table.Tr>
-            <Table.Td>D</Table.Td>
-          </Table.Tr>
-        </Table.Tbody>
-      </Table>
-      <Alert title="T">A</Alert>
-      <Notification>N</Notification>
-      <Button>B</Button>
-      <ActionIcon>I</ActionIcon>
-      <UnstyledButton>U</UnstyledButton>
-      <Title>T</Title>
-      <Text>T</Text>
-      <Code block>C</Code>
-      <Badge>B</Badge>
-      <ThemeIcon>I</ThemeIcon>
-      <Loader />
-      <Group>
-        <Stack>
-          <Paper>P</Paper>
-        </Stack>
-      </Group>
-      <VisuallyHidden>V</VisuallyHidden>
+      {Object.entries(USED).map(([name, element]) => (
+        <Fragment key={name}>{element}</Fragment>
+      ))}
     </MantineProvider>,
   )
   await settle()

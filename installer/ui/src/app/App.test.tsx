@@ -3,12 +3,13 @@
 import { test, expect, afterEach } from 'bun:test'
 import en from '../i18n/en'
 import { t, __setCataloguesForTest, setSystemLocaleSource, setLocale, type MessageKey } from '../i18n'
-import type { InstallState } from '../lib/ipc'
+import { setDialogApi, type InstallState } from '../lib/ipc'
 import { pseudoCatalogue } from '../testing/pseudo'
 import { act } from 'react'
 import { fireEvent, within } from '../testing/render'
-import { useDom, expectAbsent, expectSame, openTab, asFetch, nth } from '../testing/dom'
-import { CFG, INFO, PREFS, STATES, ANSWERED } from '../testing/fixtures'
+import { useDom, expectAbsent, expectSame, openTab, panelNamed, panelOf, spyFetch, nth, comeBack, statusCard, field, describedTexts } from '../testing/dom'
+import { fails } from '../testing/fakeBackend'
+import { CFG, INFO, PREFS, STATES, ANSWERED, checkedReport } from '../testing/fixtures'
 import type { Args } from '../testing/fakeBackend'
 import { latestReply } from '../testing/releases'
 
@@ -19,8 +20,6 @@ const UNTRIMMED = {
   playername: ' Bob\t',
   networkpassword: '\t pass word  ',
 }
-
-const field = (host: HTMLElement, label: string) => within(host).getByLabelText<HTMLInputElement>(label)
 
 test('blurring the name and password fields trims them, and the debounced save sends the trimmed values', async () => {
   const { host, backend: fake } = await mountApp({ cfg: UNTRIMMED })
@@ -53,6 +52,29 @@ test('closing the window saves a name still waiting for the debounce, trimmed, b
   expect(fake.saves).toEqual([])
   await act(() => fake.closeWindow())
   expect(fake.saves.map((s) => s.cfg.playername)).toEqual(['Late'])
+})
+
+test('closing the window waits for a preference still being written', async () => {
+  const written = Promise.withResolvers<null>()
+  const { host, backend: fake } = await mountApp({
+    overrides: {
+      save_prefs: () => written.promise,
+    },
+  })
+  await openTab(user, host, 'advanced')
+  await user.click(within(host).getByLabelText(en['settings.checkOnLaunch']))
+  expect(fake.prefSaves).toHaveLength(1)
+  let closed = false
+  act(() => {
+    void fake.closeWindow().then(() => {
+      closed = true
+    })
+  })
+  await settle()
+  expect(closed).toBe(false)
+  written.resolve(null)
+  await settle()
+  expect(closed).toBe(true)
 })
 
 test('an unmounted app no longer holds the close', async () => {
@@ -109,7 +131,7 @@ test('typing keeps the outer space in the field but the debounced save sends it 
 })
 
 test('installing into a folder without a conf sends trimmed values without any blur', async () => {
-  const { host, backend: fake } = await mountApp({ state: STATES.notInstalled, cfg: UNTRIMMED, overrides: { install: () => ({ exports_verified: 2 }) } })
+  const { host, backend: fake } = await mountApp({ state: STATES.notInstalled, cfg: UNTRIMMED, overrides: { install: () => ({}) } })
   await openTab(user, host, 'advanced')
   await user.click(within(within(host).getByRole('tabpanel')).getByRole('button', { name: t('action.install') }))
   expect(fake.saves.length).toBe(1)
@@ -137,47 +159,13 @@ test('moving focus from the password to its own Show button does not trim the fi
   expect(fake.saves.at(-1)?.cfg.networkpassword).toBe('correct horse battery')
 })
 
-test('focus leaving the password control from one of its buttons does trim the field', async () => {
-  const { host } = await mountApp({ cfg: UNTRIMMED })
-  await openTab(user, host, 'basic')
-  const password = field(host, t('online.password'))
-  const show = showButton(host)
-  await user.click(password)
-  await user.tab()
-  expectSame(document.activeElement, show)
-  expect(password.value).toBe('\t pass word  ')
-  await user.click(field(host, t('online.playerName')))
-  expect(password.value).toBe('pass word')
-})
-
-test('the window losing focus does not trim the name or the password', async () => {
-  const { host } = await mountApp({ cfg: UNTRIMMED })
-  await openTab(user, host, 'basic')
-  const doc = host.ownerDocument
-  const name = field(host, t('online.playerName'))
-  const password = field(host, t('online.password'))
-  doc.hasFocus = () => false
-  try {
-    await act(async () => {
-      fireEvent.focusOut(name, { relatedTarget: null })
-    })
-    await act(async () => {
-      fireEvent.focusOut(password, { relatedTarget: null })
-    })
-  } finally {
-    delete (doc as Partial<Document>).hasFocus
-  }
-  expect(name.value).toBe(' Bob\t')
-  expect(password.value).toBe('\t pass word  ')
-})
-
 const openOnline = (host: HTMLElement) => openTab(user, host, 'basic')
 const openDedicated = (host: HTMLElement) => openTab(user, host, 'advanced')
 
 async function tipText(host: HTMLElement, label: string) {
   const button = within(host).getByRole('button', { name: t('info.more', { topic: label }) })
   await user.hover(button)
-  return host.ownerDocument.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent
+  return describedTexts(button).join()
 }
 
 test('advanced_section_shows_dedicated_toggle_on_by_default', async () => {
@@ -186,7 +174,6 @@ test('advanced_section_shows_dedicated_toggle_on_by_default', async () => {
   const box = field(host, t('online.allowDedicated'))
   expect(box.type).toBe('checkbox')
   expect(box.checked).toBe(true)
-  expect(box.hasAttribute('aria-describedby')).toBe(false)
   expect(await tipText(host, t('online.allowDedicated'))).toBe(t('online.allowDedicatedInfo'))
 })
 
@@ -199,14 +186,47 @@ test('toggle_writes_conf', async () => {
   expect(nth(fake.saves, 0).cfg).toEqual({ ...CFG, allowdedicatedservers: false })
 })
 
-test('a file with the exemption off shows it off and keeps it off', async () => {
+test.each([
+  [true, 0],
+  [false, 1],
+])('a save looks at the folder again only when it may have made the conf: conf_exists %p', async (conf_exists, looks) => {
+  const { host, backend: fake } = await mountApp({ state: { ...STATES.full, conf_exists } })
+  fake.calls.length = 0
+  await user.click(within(host).getByRole('switch', { name: en['online.friendsOnly'] }))
+  await settle()
+  expect(fake.callsOf('save_config')).toHaveLength(1)
+  expect([fake.callsOf('install_state').length, fake.callsOf('last_session').length]).toEqual([looks, looks])
+})
+
+test('outside Windows the first save over a conf looks at the folder again, since the file may change hands', async () => {
+  const { host, backend: fake } = await mountApp({
+    state: STATES.full,
+    info: { ...INFO, os: 'linux' },
+    overrides: { linux_launch_option: () => 'X %command%' },
+  })
+  fake.on('install_state', () => ({ ...STATES.full, conf_hidden_from_owner: fake.saves.length > 0 }))
+  fake.calls.length = 0
+  await user.click(within(host).getByRole('switch', { name: en['online.friendsOnly'] }))
+  await settle()
+  expect(fake.callsOf('install_state')).toHaveLength(1)
+  expect(host.textContent).toContain(en['state.confHidden'])
+  await user.click(within(host).getByRole('switch', { name: en['online.friendsOnly'] }))
+  await settle()
+  expect(fake.callsOf('save_config')).toHaveLength(2)
+  expect(fake.callsOf('install_state')).toHaveLength(1)
+})
+
+test('a file with the exemption off shows it off, keeps it off on other saves, and can turn it on', async () => {
   const { host, backend: fake } = await mountApp({ cfg: { ...CFG, allowdedicatedservers: false } })
   await openDedicated(host)
   const box = field(host, t('online.allowDedicated'))
   expect(box.checked).toBe(false)
+  await user.click(field(host, t('online.incomingVoice')))
+  await advance(750)
+  expect(fake.saves.map((s) => s.cfg.allowdedicatedservers)).toEqual([false])
   await user.click(box)
   await advance(750)
-  expect(nth(fake.saves, 0).cfg.allowdedicatedservers).toBe(true)
+  expect(fake.saves.at(-1)?.cfg.allowdedicatedservers).toBe(true)
 })
 
 test('the voice switch is off by default, explains itself and saves allowincomingvoice', async () => {
@@ -236,29 +256,6 @@ test('the privacy mode box explains itself in its tip and saves privacymode', as
   expect(nth(fake.saves, 0).cfg).toEqual({ ...CFG, privacymode: true })
 })
 
-test('privacy mode shows what the file says and forces the Friends only box on', async () => {
-  const { host } = await mountApp({ cfg: { ...UNTRIMMED, isfriendsonly: false, privacymode: true } })
-  await openOnline(host)
-  expect(field(host, t('online.privacyMode')).checked).toBe(true)
-  const friends = field(host, t('online.friendsOnly'))
-  expect(friends.checked).toBe(true)
-  expect(friends.disabled).toBe(true)
-  const note = host.ownerDocument.getElementById(friends.getAttribute('aria-describedby') ?? '')
-  expect(note?.textContent).toBe(t('online.friendsOnlyForced'))
-})
-
-test("with privacy mode off the Friends only box is the file's value and can be changed", async () => {
-  const { host, backend: fake } = await mountApp({ cfg: { ...CFG, isfriendsonly: false } })
-  await openOnline(host)
-  const friends = field(host, t('online.friendsOnly'))
-  expect(friends.checked).toBe(false)
-  expect(friends.disabled).toBe(false)
-  await user.click(friends)
-  await advance(750)
-  expect(fake.saves.length).toBe(1)
-  expect(nth(fake.saves, 0).cfg.isfriendsonly).toBe(true)
-})
-
 test('the Advanced tab lists mod library answers and Forget clears that one, then re-reads', async () => {
   const A = 'ab'.repeat(32)
   const B = 'cd'.repeat(32)
@@ -269,7 +266,7 @@ test('the Advanced tab lists mod library answers and Forget clears that one, the
   const { host, backend: fake } = await mountApp({
     cfg: UNTRIMMED,
     overrides: {
-      list_mod_answers: () => ({ entries: answers, modified_secs: null }),
+      list_mod_answers: () => answers,
       clear_mod_answer: ({ sha256 }) => {
         answers = answers.filter((a) => a.sha256 !== sha256)
         return true
@@ -287,23 +284,27 @@ test('the Advanced tab lists mod library answers and Forget clears that one, the
   expect(names()).toEqual(['other.dll'])
 })
 
+test('mod answers that could not be read say so, never that there are none, and Try again reads them', async () => {
+  const { host, backend: fake } = await mountApp({ state: STATES.full, overrides: { list_mod_answers: fails('ACCESS_DENIED') } })
+  await openTab(user, host, 'advanced')
+  const panel = within(panelNamed(host, t('mods.title')))
+  expect(panel.getByRole('alert').textContent).toContain(t('mods.loadFailed', { reason: en['error.ACCESS_DENIED'] }))
+  expect(panel.queryByText(t('mods.empty'))).toBeNull()
+  fake.on('list_mod_answers', () => [])
+  await user.click(panel.getByRole('button', { name: t('action.retry') }))
+  await settle()
+  expect(panel.queryByRole('alert')).toBeNull()
+  expect(panel.getByText(t('mods.empty'))).toBeTruthy()
+})
+
 test("Check now compares the latest release with this tool's own version and asks the configured repo", async () => {
-  const urls: string[] = []
-  const realFetch = globalThis.fetch
-  globalThis.fetch = asFetch(async (url) => {
-    urls.push(String(url))
-    return latestReply('v1.0.0')
-  })
-  try {
-    const { host } = await mountApp({ cfg: UNTRIMMED, info: { ...INFO, update_repo: 'acme/proj' } })
-    await openTab(user, host, 'advanced')
-    await user.click(within(host).getByRole('button', { name: t('action.checkNow') }))
-    await settle()
-    expect(urls).toEqual(['https://api.github.com/repos/acme/proj/releases/latest'])
-    expect(host.textContent).toContain(t('update.available', { tag: 'v1.0.0' }))
-  } finally {
-    globalThis.fetch = realFetch
-  }
+  const urls = spyFetch(async () => latestReply('v1.0.0'))
+  const { host } = await mountApp({ cfg: UNTRIMMED, info: { ...INFO, update_repo: 'acme/proj' } })
+  await openTab(user, host, 'advanced')
+  await user.click(within(host).getByRole('button', { name: t('action.checkNow') }))
+  await settle()
+  expect(urls).toEqual(['https://api.github.com/repos/acme/proj/releases/latest'])
+  expect(host.textContent).toContain(t('update.available', { tag: 'v1.0.0' }))
 })
 
 test('the Advanced tab shows the licence and the source address from app_info', async () => {
@@ -319,14 +320,12 @@ test('App shows the version and the default player name that app_info sends', as
     state: STATES.full,
     info: { ...INFO, version: '9.9.9' },
     overrides: {
-      load_config: () => {
-        throw 'unreadable'
-      },
+      load_config: fails('unreadable'),
     },
   })
   await openOnline(host)
   expect(host.textContent).toContain(t('app.version', { version: '9.9.9' }))
-  expect(within(host).getByLabelText<HTMLInputElement>(t('online.playerName')).value).toBe(INFO.default_playername)
+  expect(field(host, t('online.playerName')).value).toBe(INFO.default_playername)
 })
 
 test('App names the missing file with the name app_info sends', async () => {
@@ -338,28 +337,33 @@ test('Generate fills the password and saves it at once', async () => {
   const { host, backend: fake } = await mountApp({ cfg: { ...CFG, networkpassword: '' } })
   await openOnline(host)
   await user.click(within(host).getByRole('button', { name: t('action.generate') }))
-  const value = within(host).getByLabelText<HTMLInputElement>(t('online.password')).value
+  const value = field(host, t('online.password')).value
   expect(value).toHaveLength(32)
   await settle()
   expect(fake.saves.at(-1)?.cfg.networkpassword).toBe(value)
 })
 
 const CARD: [InstallState, string | null, string, MessageKey, string, string, string | null][] = [
-  [STATES.noFolder, null, 'neutral', 'footer.notInstalled', t('state.noFolder'), t('protection.actionBrowse'), t('action.chooseFolder')],
-  [STATES.notGameDir, '/x', 'warn', 'footer.notGameDir', t('state.notGameDir'), t('protection.actionBrowse'), t('action.chooseFolder')],
-  [STATES.notInstalled, '/game', 'neutral', 'footer.notInstalled', t('state.notInstalled'), t('protection.actionInstall'), t('action.install')],
-  [STATES.wrongFolder, '/x', 'danger', 'footer.notProtected', t('protection.wrongFolder'), t('protection.actionBrowse'), t('action.chooseFolder')],
-  [STATES.foreign, '/game', 'warn', 'footer.needsAttention', t('protection.foreignBlocked'), t('protection.actionMoveAside'), t('action.repair')],
-  [STATES.proxyOnly, '/game', 'warn', 'footer.needsAttention', t('protection.halfInstalled', { file: 'blackops3patch.dll' }), t('protection.actionRepair'), t('action.repair')],
-  [STATES.patchOnly, '/game', 'warn', 'footer.needsAttention', t('protection.halfInstalled', { file: 'dsound.dll' }), t('protection.actionRepair'), t('action.repair')],
-  [STATES.unsupported, '/game', 'danger', 'footer.notProtected', t('build.unsupportedBadge'), '', null],
-  [STATES.full, '/game', 'ok', 'footer.protected', t('basic.installedInSupported', { folder: '/game' }), '', t('action.play')],
-  [{ ...STATES.full, patch_matches_payload: false }, '/game', 'warn', 'footer.needsAttention', t('state.detailStale'), '', t('action.repair')],
+  [STATES.noFolder, null, 'neutral', 'status.notInstalled', t('state.noFolder'), t('protection.actionBrowse'), t('action.chooseFolder')],
+  [STATES.notGameDir, '/x', 'warn', 'status.notGameDir', t('state.notGameDir'), t('protection.actionBrowse'), t('action.chooseFolder')],
+  [STATES.notInstalled, '/game', 'neutral', 'status.notInstalled', t('state.notInstalled'), t('protection.actionInstall'), t('action.install')],
+  [STATES.wrongFolder, '/x', 'danger', 'status.notProtected', t('protection.wrongFolder'), t('protection.actionBrowse'), t('action.chooseFolder')],
+  [STATES.foreign, '/game', 'warn', 'status.needsAttention', t('protection.foreignBlocked'), t('protection.actionMoveAside'), t('action.repair')],
+  [STATES.proxyOnly, '/game', 'warn', 'status.needsAttention', t('protection.halfInstalled', { file: 'blackops3patch.dll' }), t('protection.actionRepair'), t('action.repair')],
+  [STATES.patchOnly, '/game', 'warn', 'status.needsAttention', t('protection.halfInstalled', { file: 'dsound.dll' }), t('protection.actionRepair'), t('action.repair')],
+  [STATES.unsupported, '/game', 'danger', 'status.notProtected', t('build.unsupportedTitle'), '', null],
+  [STATES.full, '/game', 'ok', 'status.protected', t('state.detailActive'), '', t('action.play')],
+  [{ ...STATES.full, patch_matches_payload: false }, '/game', 'warn', 'status.needsAttention', t('protection.stale'), '', t('action.repair')],
 ]
 for (const [s, located, tone, word, text, hint, button] of CARD) {
   test(`status panel for ${text}`, async () => {
     const { host } = await mountApp({ state: s, located })
-    const card = host.querySelector<HTMLElement>('.basic-status')!
+    expect(
+      within(host)
+        .getByRole('tab', { name: t('tab.basic') })
+        .getAttribute('aria-selected'),
+    ).toBe('true')
+    const card = statusCard(host)
     expect(card.dataset.tone).toBe(tone)
     const live = card.querySelector<HTMLElement>('[role="status"]')!
     expect(live.querySelector<HTMLElement>('.basic-status-title')!.textContent).toBe(t(word))
@@ -367,81 +371,60 @@ for (const [s, located, tone, word, text, hint, button] of CARD) {
     expect(live.querySelector<HTMLElement>('.basic-status-detail')!.textContent.trim()).toBe([text, hint].filter(Boolean).join(' '))
     const buttons = [...card.querySelectorAll('.basic-status-main button:not(.infotip-btn)')].map((b) => b.textContent)
     expect(buttons).toEqual(button ? [button] : [])
-    expect(host.querySelector<HTMLElement>('.foot-status')!.textContent).toBe(t(word))
   })
 }
 
 test('before the first probe resolves, the panel says it is checking and offers no button', async () => {
   const { host } = await mountApp({ overrides: { install_state: () => new Promise(() => {}) } })
-  const card = host.querySelector<HTMLElement>('.basic-status')!
+  const card = statusCard(host)
   expect(card.dataset.tone).toBe('checking')
   expect(card.textContent).toContain(t('status.checking'))
   expectAbsent(card.querySelector<HTMLElement>('button')!)
   expectAbsent(card.querySelector<HTMLElement>('.basic-status-detail')!)
 })
 
-test('a fully protected folder says so, where it is installed, and offers a Play button that launches the game', async () => {
-  const { host, backend: fake } = await mountApp({ state: STATES.full })
-  const card = host.querySelector<HTMLElement>('.basic-status')!
-  expect(card.textContent).toContain(t('footer.protected'))
-  expect(card.textContent).toContain(t('basic.installedInSupported', { folder: '/game' }))
-  await user.click(within(card).getByRole('button', { name: 'Play' }))
-  expect(fake.callsOf('launch_game')).toHaveLength(1)
-})
-
 test('a Linux full install is not green while the platform is unknown', async () => {
   const linux = { ...INFO, os: 'linux' }
-  for (const linux_launch_option of [
-    () => new Promise(() => {}),
-    () => {
-      throw 'IO_OTHER'
-    },
-  ]) {
+  for (const linux_launch_option of [() => new Promise(() => {}), fails('IO_OTHER')]) {
     const { host } = await mountApp({ state: STATES.full, info: linux, overrides: { linux_launch_option } })
     await settle()
-    const card = host.querySelector<HTMLElement>('.basic-status')!
+    const card = statusCard(host)
     expect(card.dataset.tone).not.toBe('ok')
-    expect(host.textContent).not.toContain(t('footer.protected'))
+    expect(host.textContent).not.toContain(t('status.protected'))
   }
 })
 
 test('a full install that Steam does not start is a warning, never Protected', async () => {
   const { host } = await mountApp({ state: STATES.full, candidates: ['/a/BO3', '/b/BO3'] })
-  expect(host.querySelector<HTMLElement>('.basic-status')!.dataset.tone).toBe('ok')
+  expect(statusCard(host).dataset.tone).toBe('ok')
   await openTab(user, host, 'advanced')
   await user.click(within(host).getByRole('radio', { name: '/b/BO3' }))
   await settle()
-  const card = host.querySelector<HTMLElement>('.basic-status')!
+  const card = statusCard(host)
   expect(card.dataset.tone).toBe('warn')
-  expect(card.textContent).toContain(t('footer.needsAttention'))
+  expect(card.textContent).toContain(t('status.needsAttention'))
   expect(card.textContent).toContain(t('state.detailOtherCopy', { steam: '/a/BO3' }))
   expect(card.textContent).toContain(t('protection.otherCopyTip'))
-  expect(host.textContent).not.toContain(t('footer.protected'))
+  expect(host.textContent).not.toContain(t('status.protected'))
   await openTab(user, host, 'basic')
   expect(within(card).getByRole('button', { name: t('action.play') })).toBeTruthy()
 })
 
 test('a confirmed last session with protections not active is a warning with the count', async () => {
-  const lastSession = {
-    session: { kind: 'checked' as const, at: null, counted: 20, off: 0, not_active_count: 2, not_active: [], online_refused: false, rows_missing: false },
-    log_modified_secs: null,
-    installed_secs: null,
-    launch_option_confirmed: true,
-  }
+  const lastSession = checkedReport({ not_active_count: 2 })
   const { host } = await mountApp({ state: STATES.full, lastSession })
-  const card = host.querySelector<HTMLElement>('.basic-status')!
+  const card = statusCard(host)
   expect(card.dataset.tone).toBe('warn')
-  expect(card.textContent).toContain(t('footer.needsAttention'))
+  expect(card.textContent).toContain(t('status.needsAttention'))
   expect(card.textContent).toContain(t('state.detailNotActive', { count: 2 }))
-  expect(host.textContent).not.toContain(t('footer.protected'))
-  const ok = { ...lastSession, session: { ...lastSession.session, not_active_count: 0 } }
-  const { host: green } = await mountApp({ state: STATES.full, lastSession: ok })
-  expect(green.querySelector<HTMLElement>('.basic-status')!.dataset.tone).toBe('ok')
+  expect(host.textContent).not.toContain(t('status.protected'))
+  const { host: green } = await mountApp({ state: STATES.full, lastSession: checkedReport() })
+  expect(statusCard(green).dataset.tone).toBe('ok')
 })
 
 test('an elevated copy offers no Play, and says to play from the normal window', async () => {
   const { host, backend: fake } = await mountApp({ state: STATES.full, info: { ...INFO, elevated: true } })
-  const card = host.querySelector<HTMLElement>('.basic-status')!
+  const card = statusCard(host)
   expect(card.textContent).toContain(t('play.elevated'))
   expectAbsent(within(card).queryByRole('button', { name: t('action.play') }))
   expectAbsent(within(host).queryByRole('button', { name: t('action.play') }))
@@ -449,44 +432,21 @@ test('an elevated copy offers no Play, and says to play from the normal window',
 })
 
 test('the status panel Install button installs', async () => {
-  const { host, backend: fake } = await mountApp({ state: STATES.notInstalled, overrides: { install: () => ({ exports_verified: 7 }) } })
-  await user.click(within(host.querySelector<HTMLElement>('.basic-status')!).getByRole('button', { name: t('action.install') }))
+  const { host, backend: fake } = await mountApp({ state: STATES.notInstalled, overrides: { install: () => ({}) } })
+  await user.click(within(statusCard(host)).getByRole('button', { name: t('action.install') }))
   expect(fake.callsOf('install')).toEqual([{ dir: '/game' }])
 })
 
 test('the status panel Repair button installs', async () => {
-  const { host, backend: fake } = await mountApp({ state: STATES.proxyOnly, overrides: { install: () => ({ exports_verified: 7 }) } })
-  await user.click(within(host.querySelector<HTMLElement>('.basic-status')!).getByRole('button', { name: t('action.repair') }))
+  const { host, backend: fake } = await mountApp({ state: STATES.proxyOnly, overrides: { install: () => ({}) } })
+  await user.click(within(statusCard(host)).getByRole('button', { name: t('action.repair') }))
   expect(fake.callsOf('install')).toEqual([{ dir: '/game' }])
 })
 
 test('the status panel Choose folder button opens the folder picker', async () => {
   const { host, backend: fake } = await mountApp({ located: null, picked: '/picked' })
-  await user.click(within(host.querySelector<HTMLElement>('.basic-status')!).getByRole('button', { name: t('action.chooseFolder') }))
+  await user.click(within(statusCard(host)).getByRole('button', { name: t('action.chooseFolder') }))
   expect(fake.callsOf('install_state')).toContainEqual({ dir: '/picked' })
-})
-
-const selectedTabId = (host: HTMLElement) =>
-  within(host)
-    .getAllByRole('tab')
-    .find((e) => e.getAttribute('aria-selected') === 'true')?.id
-
-test('a set-up folder opens on the Basic tab', async () => {
-  const { host } = await mountApp({ state: STATES.full })
-  expect(selectedTabId(host)).toMatch(/-tab-basic$/)
-})
-
-test('an unfinished folder still lets the user edit the player name on Basic', async () => {
-  const { host } = await mountApp({ state: STATES.notInstalled })
-  expect(selectedTabId(host)).toMatch(/-tab-basic$/)
-  await openOnline(host)
-  expect(field(host, t('online.playerName')).disabled).toBe(false)
-})
-
-test('no folder found opens on Basic and says where to choose one', async () => {
-  const { host } = await mountApp({ located: null })
-  expect(selectedTabId(host)).toMatch(/-tab-basic$/)
-  expect(host.textContent).toContain(t('log.gameFolderNotFound'))
 })
 
 test('an edit still waiting when Uninstall runs is dropped, so it cannot write the conf back', async () => {
@@ -503,15 +463,12 @@ test('an edit still waiting when Uninstall runs is dropped, so it cannot write t
 })
 
 test('Uninstall waits for a save already on its way', async () => {
-  let finish: (v: null) => void = () => {}
+  const finish = Promise.withResolvers<null>()
   const { host, backend: fake } = await mountApp({
     state: STATES.full,
     confirms: [true],
     overrides: {
-      save_config: () =>
-        new Promise((resolve) => {
-          finish = resolve
-        }),
+      save_config: () => finish.promise,
       uninstall: () => ({}),
     },
   })
@@ -521,7 +478,7 @@ test('Uninstall waits for a save already on its way', async () => {
   await user.click(within(host).getByRole('button', { name: t('install.uninstall') }))
   expect(fake.lastConfirmText()).toBe(t('uninstall.confirmBody', { folder: '/game' }))
   expect(fake.callsOf('uninstall')).toEqual([])
-  finish(null)
+  finish.resolve(null)
   await settle()
   expect(fake.callsOf('uninstall')).toEqual([{ dir: '/game' }])
 })
@@ -559,21 +516,6 @@ test('without a game folder the debug-log row is disabled and the preference row
   await openTab(user, host, 'advanced')
   expect(field(host, t('settings.debugLog')).disabled).toBe(true)
   expect(field(host, t('settings.checkOnLaunch')).disabled).toBe(false)
-})
-
-test('a newer release is remembered in the preferences file, not the conf', async () => {
-  const realFetch = globalThis.fetch
-  globalThis.fetch = asFetch(async () => latestReply('v1.0.0'))
-  try {
-    const { host, backend: fake } = await mountApp({ info: { ...INFO, update_repo: 'acme/proj' } })
-    await openTab(user, host, 'advanced')
-    await user.click(within(host).getByRole('button', { name: t('action.checkNow') }))
-    await advance(750)
-    expect(fake.prefSaves).toEqual([{ ...PREFS, lastseentag: 'v1.0.0' }])
-    expect(fake.saves).toEqual([])
-  } finally {
-    globalThis.fetch = realFetch
-  }
 })
 
 const confFor = ({ dir }: Args) => ({ ...CFG, playername: dir === '/b' ? 'Bea' : 'Bob' })
@@ -620,23 +562,19 @@ test('choosing a language saves it and re-renders without a reload', async () =>
   expect(fake.prefSaves.at(-1)?.locale).toBe('xx')
   expect(document.documentElement.lang).toBe('xx')
   for (const tab of within(host).getAllByRole('tab')) expect(tab.textContent).toMatch(/^⟦.*⟧$/)
-  expect(within(host).queryByText(`⟦${en['status.title']}⟧`)).toBeTruthy()
 })
 
 test('a saved locale applies before the first paint', async () => {
   __setCataloguesForTest(XX())
-  let release = () => {}
+  const release = Promise.withResolvers<unknown>()
   const { host } = await mountApp({
     prefs: { ...PREFS, locale: 'xx' },
     overrides: {
-      load_prefs: () =>
-        new Promise((r) => {
-          release = () => r({ ...PREFS, locale: 'xx' })
-        }),
+      load_prefs: () => release.promise,
     },
   })
   expectAbsent(within(host).queryByRole('tab', { name: en['tab.basic'] }))
-  release()
+  release.resolve({ ...PREFS, locale: 'xx' })
   await settle()
   expect(within(host).getByRole('tab', { name: `⟦${en['tab.basic']}⟧` })).toBeTruthy()
 })
@@ -644,9 +582,7 @@ test('a saved locale applies before the first paint', async () => {
 test('a preferences load failure still renders, in the system language', async () => {
   const { host } = await mountApp({
     overrides: {
-      load_prefs: () => {
-        throw 'PREFS_DIR_UNAVAILABLE'
-      },
+      load_prefs: fails('PREFS_DIR_UNAVAILABLE'),
     },
   })
   expect(within(host).getByRole('tab', { name: en['tab.basic'] })).toBeTruthy()
@@ -656,9 +592,7 @@ test('the preferences failure line re-words with the language, reason included',
   __setCataloguesForTest(XX())
   const { host } = await mountApp({
     overrides: {
-      load_prefs: () => {
-        throw 'PREFS_DIR_UNAVAILABLE'
-      },
+      load_prefs: fails('PREFS_DIR_UNAVAILABLE'),
     },
   })
   const line = () => t('prefs.loadFailed', { reason: t('error.PREFS_DIR_UNAVAILABLE') })
@@ -670,142 +604,302 @@ test('the preferences failure line re-words with the language, reason included',
   expect(host.textContent).toContain(line())
 })
 
-const footer = (host: HTMLElement) => host.querySelector<HTMLElement>('footer.footbar')!
-const logToggle = (host: HTMLElement) => footer(host).querySelector<HTMLElement>('.log > [aria-expanded]')!
-
-test('the footer shows the status word, the log toggle and BlackOps3Patch v0.0.1', async () => {
-  const { host } = await mountApp({ state: STATES.full })
-  const bar = footer(host)
-  expect(bar).not.toBe(null)
-  expect(bar.querySelector<HTMLElement>('.foot-status')!.textContent).toBe(en['footer.protected'])
-  expect(bar.querySelector<HTMLElement>('.foot-status')!.dataset.tone).toBe('ok')
-  expect(logToggle(host).tagName).toBe('BUTTON')
-  expect(bar.querySelector<HTMLElement>('.foot-version')!.textContent).toBe('BlackOps3Patch v0.0.1')
-})
-
-test('the footer word follows the folder: grey Not installed yet, red Not protected', async () => {
-  const { host } = await mountApp({ state: STATES.notInstalled })
-  const word = footer(host).querySelector<HTMLElement>('.foot-status')!
-  expect(word.textContent).toBe(en['footer.notInstalled'])
-  expect(word.dataset.tone).toBe('neutral')
-  const { host: wrong } = await mountApp({ state: STATES.wrongFolder, located: '/x' })
-  expect(footer(wrong).querySelector<HTMLElement>('.foot-status')!.dataset.tone).toBe('danger')
-  expect(footer(wrong).querySelector<HTMLElement>('.foot-status')!.textContent).toBe(en['footer.notProtected'])
-})
-
-test('a folder that is not the game shows an orange "Not a game folder" in the footer, with Choose folder', async () => {
-  const { host, backend: fake } = await mountApp({ state: STATES.notGameDir, located: '/x', picked: '/game', overrides: { steam_starts: () => true } })
-  const word = footer(host).querySelector<HTMLElement>('.foot-status')!
-  expect(word.textContent).toBe(en['footer.notGameDir'])
-  expect(word.dataset.tone).toBe('warn')
-  expect(word.querySelector('svg.foot-icon')).not.toBeNull()
-  expectAbsent(word.querySelector('.foot-dot'))
-  fake.on('install_state', () => STATES.full)
-  await user.click(within(footer(host)).getByRole('button', { name: en['action.chooseFolder'] }))
+test('a Linux install no session has confirmed reads Installed, in grey, and names the launch option', async () => {
+  const { host } = await mountApp({ state: STATES.full, info: { ...INFO, os: 'linux' }, overrides: { linux_launch_option: () => 'X %command%' } })
   await settle()
-  expect(fake.callsOf('install_state').at(-1)).toEqual({ dir: '/game' })
-  expect(footer(host).querySelector<HTMLElement>('.foot-status')!.textContent).toBe(en['footer.protected'])
-  expectAbsent(within(footer(host)).queryByRole('button', { name: en['action.chooseFolder'] }))
+  const card = statusCard(host)
+  expect(card.dataset.tone).toBe('neutral')
+  expect(card.querySelector<HTMLElement>('.basic-status-title')!.textContent).toBe(en['status.installed'])
+  expect(card.querySelector<HTMLElement>('.basic-status-detail')!.textContent).toBe(en['state.detailLaunchOption'])
 })
 
-test('no folder yet stays a grey "Not installed yet" with no footer action', async () => {
-  const { host } = await mountApp({ state: STATES.noFolder, located: null })
-  const word = footer(host).querySelector<HTMLElement>('.foot-status')!
-  expect(word.textContent).toBe(en['footer.notInstalled'])
-  expect(word.dataset.tone).toBe('neutral')
-  expectAbsent(within(footer(host)).queryByRole('button', { name: en['action.chooseFolder'] }))
+const alerts = (host: HTMLElement) => within(host).queryAllByRole('alert')
+
+test('the version sits beside the tabs, outside the tab list, once app_info has answered', async () => {
+  const { host } = await mountApp({ state: STATES.full })
+  const version = host.querySelector('.tabbar > .app-version')!
+  expect(version.textContent).toBe('v0.0.1')
+  expectAbsent(version.closest('[role="tablist"]'))
+  const { host: early } = await mountApp({ overrides: { app_info: () => new Promise(() => {}) } })
+  expectAbsent(early.querySelector('.app-version'))
 })
 
-test('picking a folder that is not the game is announced in the polite live region, outside any tab', async () => {
-  const { host, backend: fake } = await mountApp({ state: STATES.full, picked: '/x' })
+test('the version shows in setup too', async () => {
+  const { host } = await mountApp({ setup: 'auto', state: STATES.noFolder, located: null })
+  expect(host.querySelector('.setup .app-version')?.textContent).toBe('v0.0.1')
+})
+
+test('a picked folder that is not the game is said in the status, with Choose folder on every tab', async () => {
+  const { host, backend: fake } = await mountApp({ state: STATES.full, picked: '/x', overrides: { steam_starts: () => true } })
   await openTab(user, host, 'advanced')
   fake.on('install_state', () => STATES.notGameDir)
   await user.click(within(host).getByRole('button', { name: en['action.browse'] }))
   await settle()
-  const live = [...host.ownerDocument.querySelectorAll<HTMLElement>('[aria-live="polite"]')].filter((n) => !n.closest('[role="tabpanel"]'))
-  expect(live.map((n) => n.textContent)).toContain(en['state.notGameDir'])
-  expect(footer(host).querySelector<HTMLElement>('.foot-status')!.textContent).toBe(en['footer.notGameDir'])
-})
-
-test('the footer says it is checking until the first probe answers, and shows no version before app_info', async () => {
-  const { host } = await mountApp({ overrides: { install_state: () => new Promise(() => {}), app_info: () => new Promise(() => {}) } })
-  expect(footer(host).querySelector<HTMLElement>('.foot-status')!.textContent).toBe(en['footer.checking'])
-  expectAbsent(footer(host).querySelector<HTMLElement>('.foot-version')!)
-})
-
-test('a Linux install no session has confirmed reads Installed, in grey and with no instruction', async () => {
-  const { host } = await mountApp({ state: STATES.full, info: { ...INFO, os: 'linux' }, overrides: { linux_launch_option: () => 'X %command%' } })
+  within(host).getByRole('button', { name: en['action.browse'] })
+  await openTab(user, host, 'labs')
+  within(host).getByRole('button', { name: en['action.chooseFolder'] })
+  await openTab(user, host, 'basic')
+  expect(host.querySelector('.basic-status [role="status"]')?.textContent).toContain(en['status.notGameDir'])
+  fake.on('install_state', () => STATES.full)
+  await user.click(within(host).getByRole('button', { name: en['action.chooseFolder'] }))
   await settle()
-  const word = footer(host).querySelector<HTMLElement>('.foot-status')!
-  expect(word.textContent).toBe(en['footer.installed'])
-  expect(word.dataset.tone).toBe('neutral')
-  const card = host.querySelector<HTMLElement>('.basic-status')!
-  expect(card.dataset.tone).toBe('neutral')
-  expect(card.querySelector<HTMLElement>('.basic-status-title')!.textContent).toBe(en['footer.installed'])
-  expect(card.querySelector<HTMLElement>('.basic-status-detail')!.textContent.trim()).toBe(t('basic.installedInSupported', { folder: '/game' }))
+  expect(statusCard(host).dataset.tone).toBe('ok')
 })
 
-const headerInstall = (host: HTMLElement) => within(host.querySelector<HTMLElement>('.basic-status')!).getByRole('button', { name: t('action.install') })
-const alerts = (host: HTMLElement) => within(host).queryAllByRole('alert')
-
-test('a failed install opens one error notification and counts one unread error; Details opens the log and clears the count', async () => {
-  const { host } = await mountApp({
-    state: STATES.notInstalled,
-    overrides: {
-      install: () => {
-        throw 'ACCESS_DENIED'
-      },
-    },
-  })
-  await user.click(headerInstall(host))
-  await settle()
-  const toasts = alerts(host)
-  expect(toasts.length).toBe(1)
-  expect(nth(toasts, 0).textContent).toContain(en['error.ACCESS_DENIED'])
-  const summary = logToggle(host)
-  expect(summary.textContent).toContain('1 new error')
-  await user.click(within(nth(toasts, 0)).getByRole('button', { name: en['toast.showLog'] }))
-  expect(summary.getAttribute('aria-expanded')).toBe('true')
-  expect(summary.textContent).not.toContain('new error')
-  expectSame(host.ownerDocument.activeElement, summary)
-  await advance(1000)
-  expect(alerts(host).length).toBe(0)
-})
-
-test('three failed installs in a row are three log lines, one notification with ×3 and one unread error', async () => {
+test('a failed install stays beside its button on Basic and Advanced, with no notice, until one works', async () => {
   const { host, backend: fake } = await mountApp({
     state: STATES.notInstalled,
     overrides: {
-      install: () => {
-        throw 'ACCESS_DENIED'
-      },
+      install: fails('ACCESS_DENIED'),
     },
   })
-  for (let i = 0; i < 3; i++) {
-    await user.click(headerInstall(host))
-    await settle()
-  }
-  expect(fake.callsOf('install').length).toBe(3)
-  const failed = t('install.failed', { reason: en['error.ACCESS_DENIED'] })
-  expect([...host.querySelectorAll('.log-text')].filter((el) => el.textContent === failed).length).toBe(3)
-  const toasts = alerts(host)
-  expect(toasts.length).toBe(1)
-  expect(nth(toasts, 0).textContent).toContain('×3')
-  expect(logToggle(host).textContent).toContain('1 new error')
+  const install = () => user.click(within(statusCard(host)).getByRole('button', { name: en['action.install'] }))
+  await install()
+  await advance(60_000)
+  expect(alerts(host).map((a) => a.textContent)).toEqual([`${en['failed.install']} ${en['error.ACCESS_DENIED']}`])
+  expect(nth(alerts(host), 0).closest('.basic-status')).not.toBeNull()
+  await openTab(user, host, 'advanced')
+  expect(alerts(host)).toHaveLength(1)
+  await openTab(user, host, 'basic')
+  fake.on('install', () => ({}))
+  await install()
+  expect(alerts(host).map((a) => a.textContent)).toEqual([en['install.succeeded']])
 })
 
-test('an error that arrives while the log is open is not counted as unread', async () => {
-  const { host } = await mountApp({
-    state: STATES.notInstalled,
+test('an uninstall that left something behind is one lasting notice', async () => {
+  const { host } = await mountApp({ state: STATES.full, confirms: [true], overrides: { uninstall: () => ({ foreign_dsound_left: true }) } })
+  await openTab(user, host, 'advanced')
+  await user.click(within(host).getByRole('button', { name: t('install.uninstall') }))
+  await advance(20_000)
+  expect(within(host).getByRole('alert').textContent).toBe(`${t('uninstall.succeeded', { folder: '/game' })} ${t('uninstall.foreignDsoundLeft')}`)
+})
+
+test('a newly picked folder is being checked, not Protected, until it answers', async () => {
+  const answer = Promise.withResolvers<InstallState>()
+  const { host, backend: fake } = await mountApp({ state: STATES.full, picked: '/b' })
+  expect(statusCard(host).dataset.tone).toBe('ok')
+  fake.on('install_state', () => answer.promise)
+  await openTab(user, host, 'advanced')
+  await user.click(within(host).getByRole('button', { name: en['action.browse'] }))
+  await settle()
+  const row = (name: string) => within(host).getByRole('group', { name })
+  expect(row(en['install.gameFolder']).querySelector('.field-hint')?.textContent).toBe(`/b${en['status.checking']}`)
+  expect(row(en['install.filesTitle']).querySelector('.files-state')?.textContent).toBe(en['status.checking'])
+  const acting = [within(row(en['install.filesTitle'])).getByRole('button', { name: en['action.install'] }), within(host).getByRole('button', { name: en['install.uninstall'] })]
+  for (const button of acting) {
+    expect((button as HTMLButtonElement).disabled).toBe(true)
+    await user.click(button)
+  }
+  expect([fake.callsOf('install'), fake.callsOf('uninstall')]).toEqual([[], []])
+  expect([statusCard(host).dataset.tone, statusCard(host).querySelector('.basic-status-title')?.textContent]).toEqual(['checking', en['status.checking']])
+  expect(host.textContent).not.toContain(en['settings.notGameFolder'])
+  expect(host.textContent).not.toContain(en['state.notGameDir'])
+  await act(async () => answer.resolve(STATES.unsupported))
+  await settle()
+  expect(statusCard(host).dataset.tone).toBe('danger')
+})
+
+test('after an uninstall the form shows what is on disk, and the next switch does not write the old password back', async () => {
+  const secret = { ...CFG, networkpassword: 'secret' }
+  let onDisk = secret
+  const { host, backend: fake } = await mountApp({
+    state: STATES.full,
+    confirms: [true],
     overrides: {
-      install: () => {
-        throw 'ACCESS_DENIED'
+      load_config: () => onDisk,
+      uninstall: () => {
+        onDisk = { ...CFG, networkpassword: '' }
+        return {}
       },
     },
   })
-  await user.click(logToggle(host))
-  await user.click(headerInstall(host))
+  expect(field(host, t('online.password')).value).toBe('secret')
+  fake.on('install_state', () => STATES.notInstalled)
+  await openTab(user, host, 'advanced')
+  await user.click(within(host).getByRole('button', { name: t('install.uninstall') }))
   await settle()
-  expect(alerts(host).length).toBe(1)
-  expect(logToggle(host).textContent).not.toContain('new error')
+  await openTab(user, host, 'basic')
+  expect(field(host, t('online.password')).value).toBe('')
+  await user.click(field(host, t('online.privacyMode')))
+  await settle()
+  expect(fake.saves.map((s) => s.cfg.networkpassword)).toEqual([''])
+})
+
+test('after an uninstall the form stays locked until the file has been read again', async () => {
+  const { host, backend: fake } = await mountApp({ state: STATES.full, confirms: [true], cfg: { ...CFG, networkpassword: 'secret' }, overrides: { uninstall: () => ({}) } })
+  fake.on('load_config', () => new Promise(() => {}))
+  await openTab(user, host, 'advanced')
+  await user.click(within(host).getByRole('button', { name: t('install.uninstall') }))
+  await settle()
+  expect(field(host, t('online.privacyMode')).disabled).toBe(true)
+  expect(host.textContent).toContain(t('settings.loading'))
+})
+
+test('coming back to the window shows an edit made in the file, and the next switch keeps it', async () => {
+  let onDisk = CFG
+  let mode = 'observe'
+  const { host, backend: fake } = await mountApp({
+    state: STATES.full,
+    overrides: { load_config: () => onDisk, beta_states: () => [{ id: 'NET-042', mode, locked: false, records_only: false }] },
+  })
+  onDisk = { ...CFG, playername: 'Edited' }
+  mode = 'enforce'
+  await comeBack(fake)
+  expect(field(host, t('online.playerName')).value).toBe('Edited')
+  expect(within(panelOf(host, 'labs')).getByRole<HTMLInputElement>('radio', { name: en['labs.enforce'], hidden: true }).checked).toBe(true)
+  await user.click(field(host, t('online.privacyMode')))
+  await settle()
+  expect(fake.saves.map((s) => s.cfg.playername)).toEqual(['Edited'])
+})
+
+test('a save that failed says Not saved until one works, and Try again saves what the form shows', async () => {
+  const { host, backend: fake } = await mountApp({
+    state: STATES.full,
+    overrides: {
+      save_config: fails('DISK_FULL'),
+    },
+  })
+  const basic = panelOf(host, 'basic')
+  const said = t('settings.notSaved', { reason: en['error.DISK_FULL'] })
+  await user.click(field(host, t('online.privacyMode')))
+  await user.click(field(host, t('mods.autoInstall')))
+  await settle()
+  expect(alerts(host).map((a) => a.classList.contains('pane-lock'))).toEqual([true])
+  expect(basic.textContent).toContain(said)
+  expect(panelOf(host, 'advanced').textContent).toContain(said)
+  expect(field(host, t('online.privacyMode')).disabled).toBe(false)
+  await user.click(within(basic).getByRole('button', { name: en['action.retry'] }))
+  await settle()
+  expect(alerts(host)).toHaveLength(1)
+  expect(basic.textContent).toContain(said)
+  fake.on('save_config', () => null)
+  await user.click(within(basic).getByRole('button', { name: en['action.retry'] }))
+  await settle()
+  await advance(1000)
+  expect(fake.saves.at(-1)!.cfg).toEqual({ ...CFG, privacymode: true, autoinstallmods: true })
+  expect(host.querySelector('.pane-lock')).toBeNull()
+  expect(alerts(host)).toHaveLength(0)
+})
+
+test('an edit made in the file while the uninstall question is open is kept by the next switch', async () => {
+  let onDisk = CFG
+  const { host, backend: fake } = await mountApp({ state: STATES.full, overrides: { load_config: () => onDisk } })
+  const answer = Promise.withResolvers<boolean>()
+  setDialogApi({ open: async () => null, confirm: () => answer.promise })
+  await openTab(user, host, 'advanced')
+  await user.click(within(host).getByRole('button', { name: t('install.uninstall') }))
+  onDisk = { ...CFG, playername: 'Edited', networkpassword: 'new' }
+  await comeBack(fake)
+  answer.resolve(false)
+  await settle()
+  await user.click(field(host, t('online.privacyMode')))
+  await settle()
+  expect(fake.saves.map((s) => s.cfg)).toEqual([{ ...onDisk, privacymode: true }])
+})
+
+test('an install that saves the settings at last takes back Not saved, and the file is read again on return', async () => {
+  let onDisk = CFG
+  const { host, backend: fake } = await mountApp({
+    state: STATES.notInstalled,
+    overrides: { load_config: () => onDisk, save_config: fails('DISK_FULL'), install: () => ({}) },
+  })
+  await user.click(field(host, t('online.privacyMode')))
+  await settle()
+  expect(host.querySelector('.pane-lock')?.textContent).toContain(t('settings.notSaved', { reason: en['error.DISK_FULL'] }))
+  fake.on('save_config', () => null)
+  await user.click(within(panelOf(host, 'basic')).getByRole('button', { name: t('action.install') }))
+  await settle()
+  expect(fake.saves.at(-1)?.cfg).toEqual({ ...CFG, privacymode: true })
+  expect(host.querySelector('.pane-lock')).toBeNull()
+  expect(host.textContent).not.toContain(en['error.DISK_FULL'])
+  onDisk = { ...CFG, playername: 'Edited' }
+  await comeBack(fake)
+  expect(field(host, t('online.playerName')).value).toBe('Edited')
+})
+
+test('a restart as administrator tells the new copy when settings are still not saved', async () => {
+  for (const [save, unsaved] of [
+    [fails('ACCESS_DENIED'), true],
+    [() => null, false],
+  ] as const) {
+    const { host, backend: fake } = await mountApp({
+      state: STATES.proxyOnly,
+      overrides: { save_config: save, install: fails('NEEDS_ELEVATION'), elevate: () => false },
+    })
+    fireEvent.change(field(host, t('online.playerName')), { target: { value: 'Typed' } })
+    await user.click(within(panelOf(host, 'basic')).getByRole('button', { name: t('action.repair') }))
+    await settle()
+    expect(fake.saves.map((s) => s.cfg.playername)).toEqual(['Typed'])
+    expect(fake.callsOf('elevate')).toEqual([{ dir: '/game', resume: 'install', settingsUnsaved: unsaved }])
+  }
+})
+
+test('the password goes to the clipboard as a secret, and never as plain text when that fails', async () => {
+  const secret = 'plugin:clipboard-manager|write_secret'
+  const { host, backend: fake } = await mountApp({ state: STATES.full, cfg: { ...CFG, networkpassword: 'hunter2' }, plugins: true })
+  const copy = () => within(field(host, t('online.password')).closest<HTMLElement>('.panel-row')!).getByRole('button', { name: /^Cop/ })
+  await user.click(copy())
+  expect(fake.callsOf(secret)).toEqual([{ text: 'hunter2' }])
+  expect(copy().textContent).toBe(t('action.copied'))
+  fake.on(secret, fails('no clipboard'))
+  await user.click(copy())
+  expect(copy().textContent).toBe(t('action.copyFailed'))
+  expect(fake.callsOf('plugin:clipboard-manager|write_text')).toEqual([])
+})
+
+test('while the uninstall question is open nothing says it runs, and no save starts behind it', async () => {
+  const answer = Promise.withResolvers<boolean>()
+  const { host, backend: fake } = await mountApp({ state: STATES.full, overrides: { uninstall: () => new Promise(() => {}) } })
+  setDialogApi({
+    open: async () => null,
+    confirm: () => answer.promise,
+  })
+  await openTab(user, host, 'advanced')
+  const uninstall = within(panelOf(host, 'advanced')).getByRole<HTMLButtonElement>('button', { name: t('install.uninstall') })
+  await user.click(uninstall)
+  expect(host.textContent).toContain(t('settings.asking'))
+  expect(host.textContent).not.toContain(t('settings.uninstalling'))
+  expect(host.querySelectorAll('button[data-loading]')).toHaveLength(0)
+  expect([uninstall.disabled, field(host, t('settings.debugLog')).disabled]).toEqual([true, true])
+  await act(async () => answer.resolve(true))
+  await settle()
+  expect(host.textContent).toContain(t('settings.uninstalling'))
+  expect([...host.querySelectorAll('button[data-loading]')].map((b) => b.textContent)).toEqual([t('install.uninstall')])
+  expect(fake.callsOf('uninstall')).toHaveLength(1)
+})
+
+test('a debug log choice that was not saved says so on its own row too', async () => {
+  const { host } = await mountApp({
+    state: STATES.full,
+    overrides: {
+      save_config: fails('DISK_FULL'),
+    },
+  })
+  await openTab(user, host, 'advanced')
+  await user.click(field(host, t('settings.debugLog')))
+  await settle()
+  const box = field(host, t('settings.debugLog'))
+  expect(describedTexts(box)).toEqual([en['settings.unsavedAbove']])
+})
+
+test('settings the owner of the folder cannot read are a lasting note, also after a Labs choice wrote the file', async () => {
+  let state: InstallState = STATES.full
+  const { host, backend: fake } = await mountApp({
+    info: { ...INFO, os: 'linux' },
+    overrides: {
+      install_state: () => state,
+      set_beta_choice: () => {
+        state = { ...STATES.full, conf_hidden_from_owner: true }
+        return true
+      },
+    },
+  })
+  expect(host.textContent).not.toContain(t('state.confHidden'))
+  await openTab(user, host, 'labs')
+  await user.click(within(within(host).getByRole('radiogroup', { name: en['labs.name.NET-042'] })).getByRole('radio', { name: en['labs.enforce'] }))
+  await settle()
+  await advance(60_000)
+  expect(fake.callsOf('set_beta_choice')).toHaveLength(1)
+  for (const id of ['basic', 'advanced'] as const) expect(panelOf(host, id).querySelector('.pane-lock')?.textContent).toBe(t('state.confHidden'))
+  expect(field(host, t('online.privacyMode')).disabled).toBe(false)
 })

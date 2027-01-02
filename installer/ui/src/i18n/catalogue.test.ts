@@ -1,23 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { test, expect } from 'bun:test'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import en from './en'
 import { catalogues, type Plural } from './index'
 import { catalogueProblems, holesOf } from './catalogue'
 import { DYNAMIC_KEYS } from './dynamicKeys'
-
-const SRC = join(dirname(fileURLToPath(import.meta.url)), '..')
-
-function sources(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name)
-    if (statSync(path).isDirectory()) return name === 'testing' ? [] : sources(path)
-    return /\.[jt]sx?$/.test(name) && !/\.test\./.test(name) ? [path] : []
-  })
-}
+import { shippedSources } from '../testing/sources'
 
 test('catalogueProblems names each kind of mismatch', () => {
   const e = { a: 'A {x}', b: { one: '{count} b', other: '{count} bs' }, c: 'C' }
@@ -40,23 +28,13 @@ test('the shipped catalogues agree with English', () => {
   expect(catalogueProblems(catalogues, en)).toEqual([])
 })
 
-test('no key is unused', () => {
+test('no key is unused', async () => {
   const used = new Set<string>()
-  for (const file of sources(SRC)) for (const [, key = ''] of readFileSync(file, 'utf8').matchAll(/\b(?:t|msg)\(\s*'([a-zA-Z0-9_.]+)'/g)) used.add(key)
+  for (const { text } of await shippedSources()) for (const [, key = ''] of text.matchAll(/\b(?:t|msg)\(\s*'([a-zA-Z0-9_.]+)'/g)) used.add(key)
   const unused = Object.keys(en).filter((k) => !used.has(k) && !DYNAMIC_KEYS.includes(k))
   expect(unused).toEqual([])
 })
 
 test('every dynamic key exists', () => {
   expect(DYNAMIC_KEYS.filter((k) => !(k in en))).toEqual([])
-})
-
-test('en.ts declares no key twice', () => {
-  const seen = new Set<string>()
-  const dupes: string[] = []
-  for (const [, key = ''] of readFileSync(join(SRC, 'i18n/en.ts'), 'utf8').matchAll(/^\s*'([^']+)'\s*:/gm)) {
-    if (seen.has(key)) dupes.push(key)
-    seen.add(key)
-  }
-  expect(dupes).toEqual([])
 })

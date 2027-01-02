@@ -3,7 +3,7 @@
 
 const bare = (tag: string) => tag.trim().replace(/^[vV]+/, '')
 
-/** Deliberately loose: "1.05", "v1.05" and "1.05.0" are the same release. BigInt avoids precision loss. */
+/** "1.05", "v1.05" and "1.05.0" are the same release. Null when there is no number. */
 export function parseVersion(tag: unknown): bigint[] | null {
   if (typeof tag !== 'string') return null
   const core = bare(tag).replace(/[-+].*$/s, '')
@@ -67,11 +67,4 @@ function comparePrerelease(a: string[] | null, b: string[] | null): -1 | 0 | 1 {
 export function isNewerThan(candidate: unknown, current: unknown): boolean | null {
   const order = compareVersions(candidate, current)
   return order === null ? null : order > 0
-}
-
-export function isUnseen(tag: unknown, lastSeenTag: unknown): boolean {
-  if (typeof lastSeenTag !== 'string' || lastSeenTag.trim() === '') return true
-  const order = compareVersions(tag, lastSeenTag)
-  if (order === null) return String(tag).trim() !== lastSeenTag.trim()
-  return order !== 0
 }

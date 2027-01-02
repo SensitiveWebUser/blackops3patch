@@ -1,35 +1,60 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Copyright (C) 2026 The BlackOps3Patch Authors */
-.basic-status-actions {
-  flex: none;
+.basic-status {
+  --tone-bg: var(--surface);
+  --tone-line: var(--line);
+  --tone-text: var(--text-2);
+  border: 1px solid var(--tone-line);
+  background: var(--tone-bg);
 }
-.with-tip.basic-start .mantine-Switch-label {
-  font-size: var(--fs-hint);
+.basic-status[data-tone="ok"] {
+  --tone-bg: var(--ok-soft);
+  --tone-line: var(--ok-line);
+  --tone-text: var(--ok-text);
+}
+.basic-status[data-tone="warn"] {
+  --tone-bg: var(--warn-soft);
+  --tone-line: var(--warn-line);
+  --tone-text: var(--warn-text);
+}
+.basic-status[data-tone="danger"] {
+  --tone-bg: var(--danger-soft);
+  --tone-line: var(--danger-line);
+  --tone-text: var(--danger-text);
+}
+.basic-status > :not(:first-child, :empty) {
+  border: 0;
+  border-top: 1px solid var(--tone-line);
+}
+
+.basic-status-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-3) var(--pad);
+}
+.basic-status-icon {
+  flex: none;
+  color: var(--tone-text);
+}
+.basic-status-words {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.basic-status-title {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  line-height: 1.3;
+}
+.basic-status-detail {
   color: var(--text-2);
-  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+.basic-status > :is(.basic-strip, .build-warn, .update-line:not(:empty)) {
+  padding: 10px var(--pad);
 }
 .basic-status > .build-warn {
-  margin: 0 var(--sp-3) var(--sp-3);
-}
-
-@media (max-width: 480px) {
-  .basic-status-main {
-    flex-wrap: wrap;
-  }
-  .basic-status-actions {
-    flex-basis: 100%;
-    flex-direction: row;
-    align-items: center;
-    justify-content: flex-start;
-    gap: var(--sp-3);
-  }
-  .basic-status-detail[data-truncate] {
-    white-space: normal;
-  }
-}
-
-@media (forced-colors: active) {
-  .basic-status-icon {
-    border: 1px solid CanvasText;
-  }
+  border-radius: 0;
+  background: none;
 }

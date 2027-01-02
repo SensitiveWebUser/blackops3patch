@@ -12,7 +12,7 @@ export default function InfoTip({ topic, children }: { topic: string; children: 
     <HoverCard role="tooltip" interactive withArrow events={{ hover: true, focus: true, touch: true }}>
       <HoverCard.Target>
         <ActionIcon variant="transparent" size={24} className="infotip-btn" aria-label={t('info.more', { topic })}>
-          <IconInfoCircle size={22} aria-hidden />
+          <IconInfoCircle size={16} aria-hidden />
         </ActionIcon>
       </HoverCard.Target>
       <HoverCard.Dropdown className="infotip-pop">{children}</HoverCard.Dropdown>

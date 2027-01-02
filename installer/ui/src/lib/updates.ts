@@ -1,27 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { isNewerThan, isPrerelease, isReleaseTag, parseVersion } from './version'
-
-export { compareVersions, isNewerThan, isUnseen, parseVersion } from './version'
-
-export function isValidRepo(repo: unknown): repo is string {
-  if (typeof repo !== 'string') return false
-  const parts = repo.split('/')
-  return parts.length === 2 && parts.every((p) => /^[A-Za-z0-9._-]+$/.test(p) && p !== '.' && p !== '..')
-}
+import { isNewerThan, isPrerelease, isReleaseTag } from './version'
 
 const MAX_RELEASES = 20
 const MAX_REPLY_BYTES = 2 * 1024 * 1024
 
-/** `/latest` never answers with a pre-release, so a beta build reads the list instead. */
-export function releaseUrlFor(repo: unknown, betas: boolean): string | null {
-  if (!isValidRepo(repo)) return null
+/** The URL of the newest release, or of the list of releases when `betas` is on. */
+function releaseUrlFor(repo: string, betas: boolean): string {
   return `https://api.github.com/repos/${repo}/releases${betas ? `?per_page=${MAX_RELEASES}` : '/latest'}`
 }
 
 const UPDATE_TIMEOUT_MS = 10_000
 
-export type UpdateErrorCode = 'UPDATE_TIMEOUT' | 'UPDATE_NETWORK' | 'UPDATE_HTTP' | 'UPDATE_RATE_LIMITED' | 'UPDATE_MALFORMED' | 'UPDATE_NOT_CONFIGURED'
+export type UpdateErrorCode = 'UPDATE_TIMEOUT' | 'UPDATE_NETWORK' | 'UPDATE_HTTP' | 'UPDATE_RATE_LIMITED' | 'UPDATE_MALFORMED'
 
 export class UpdateCheckError extends Error {
   declare code: UpdateErrorCode
@@ -35,7 +26,7 @@ export class UpdateCheckError extends Error {
   }
 }
 
-export type Release = { tag: string }
+type Release = { tag: string }
 
 type Body = { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array | undefined }>; cancel(): Promise<unknown> } }
 
@@ -43,7 +34,7 @@ type FetchLike = (url: string, init: RequestInit & { headers: Record<string, str
 
 type FetchOptions = { fetchImpl?: FetchLike | undefined; timeoutMs?: number }
 
-/** Counted as it arrives: `json()` would hold a reply of any size. */
+/** Throws when the body is over the limit. Must count as it arrives, never call `json()`. */
 async function readJson(body: Body | null): Promise<unknown> {
   if (body === null) throw new Error('no body')
   const reader = body.getReader()
@@ -64,10 +55,6 @@ async function readJson(body: Body | null): Promise<unknown> {
 
 async function fetchJson(url: string, opts: FetchOptions): Promise<unknown> {
   const { fetchImpl = globalThis.fetch, timeoutMs = UPDATE_TIMEOUT_MS } = opts
-
-  if (typeof fetchImpl !== 'function') {
-    throw new UpdateCheckError('UPDATE_NETWORK')
-  }
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -127,14 +114,9 @@ function newestTag(releases: ApiRelease[], betas: boolean): string | null {
   return newest
 }
 
-export async function checkForUpdate(opts: FetchOptions & { currentVersion?: unknown; repo?: unknown } = {}): Promise<Release | null> {
-  const { currentVersion, repo, ...rest } = opts
+export async function checkForUpdate({ currentVersion, repo, ...rest }: FetchOptions & { currentVersion: string; repo: string }): Promise<Release | null> {
   const betas = isPrerelease(currentVersion)
-  const url = releaseUrlFor(repo, betas)
-  if (url === null || parseVersion(currentVersion) === null) {
-    throw new UpdateCheckError('UPDATE_NOT_CONFIGURED')
-  }
-  const reply = await fetchJson(url, rest)
+  const reply = await fetchJson(releaseUrlFor(repo, betas), rest)
   const latest = (reply as ApiRelease)?.tag_name
   if (betas ? !Array.isArray(reply) : typeof latest !== 'string' || latest === '') {
     throw new UpdateCheckError('UPDATE_MALFORMED')

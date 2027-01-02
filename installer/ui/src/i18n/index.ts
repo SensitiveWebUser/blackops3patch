@@ -68,7 +68,6 @@ let locale = resolveLocale(systemLocale(), availableLocales())
 type IntlCtors = {
   NumberFormat: typeof Intl.NumberFormat
   DateTimeFormat: typeof Intl.DateTimeFormat
-  RelativeTimeFormat: typeof Intl.RelativeTimeFormat
   PluralRules: typeof Intl.PluralRules
 }
 type IntlName = keyof IntlCtors
@@ -76,18 +75,28 @@ type IntlName = keyof IntlCtors
 let intlOverride: Partial<Record<IntlName, unknown>> | null = null
 const formatters = new Map<string, unknown>()
 
+const languageOf = (tag: string) => tag.split('-')[0]?.toLowerCase()
+
+/** The system's regional tag when it is the shown language, else the shown locale. */
+function regionalTag(): string {
+  const system = systemLocale()?.replace(/_/g, '-')
+  return system && languageOf(system) === languageOf(locale) ? system : locale
+}
+
 const intlCtor = (name: IntlName): unknown => (intlOverride && name in intlOverride ? intlOverride[name] : globalThis.Intl?.[name])
 
 function formatter<N extends IntlName>(name: N, options?: object): InstanceType<IntlCtors[N]> | null {
   const id = `${name}:${JSON.stringify(options ?? {})}`
   if (formatters.has(id)) return formatters.get(id) as InstanceType<IntlCtors[N]> | null
-  let made = null
-  try {
-    const Ctor = intlCtor(name)
-    if (typeof Ctor === 'function') made = new (Ctor as new (l: string, o?: object) => InstanceType<IntlCtors[N]>)(locale, options)
-  } catch {
-    made = null
+  const make = (tag: string) => {
+    try {
+      const Ctor = intlCtor(name)
+      return typeof Ctor === 'function' ? new (Ctor as new (l: string, o?: object) => InstanceType<IntlCtors[N]>)(tag, options) : null
+    } catch {
+      return null
+    }
   }
+  const made = make(regionalTag()) ?? make(locale)
   formatters.set(id, made)
   return made
 }
@@ -108,32 +117,12 @@ export function formatNumber(n: number): string {
   return String(n)
 }
 
-export function formatTime(date: Date | number | string): string {
-  const d = date instanceof Date ? date : new Date(date)
+export function formatDate(date: Date | number): string {
+  const d = new Date(date)
   try {
-    const f = formatter('DateTimeFormat', { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+    const f = formatter('DateTimeFormat', { dateStyle: 'medium', timeStyle: 'short' })
     if (f) return f.format(d)
   } catch {}
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
-
-const RELATIVE_UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number, number])[] = [
-  ['second', 1000, 60],
-  ['minute', 60_000, 60],
-  ['hour', 3600_000, 24],
-  ['day', 86400_000, Infinity],
-]
-
-export function formatRelative(thenMs: number, nowMs: number): string {
-  const gap = thenMs - nowMs
-  try {
-    const f = Number.isFinite(gap) && formatter('RelativeTimeFormat', { numeric: 'auto' })
-    if (f) {
-      const [unit, size] = RELATIVE_UNITS.find(([, ms, limit]) => Math.round(Math.abs(gap) / ms) < limit)!
-      return f.format(Math.round(gap / size), unit)
-    }
-  } catch {}
-  const d = new Date(thenMs)
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
@@ -210,23 +199,19 @@ function subscribe(listener: () => void) {
 
 export type Translate = typeof t & {
   say: typeof say
-  time: typeof formatTime
-  relative: typeof formatRelative
+  date: typeof formatDate
 }
 
 let bound: { generation: number; fn: Translate } | null = null
 
 function boundT(gen: number): Translate {
   if (bound?.generation === gen) return bound.fn
-  const fn = Object.assign((key: MessageKey, args?: Args) => t(key, args), { say, time: formatTime, relative: formatRelative })
+  const fn = Object.assign((key: MessageKey, args?: Args) => t(key, args), { say, date: formatDate })
   bound = { generation: gen, fn }
   return fn
 }
 
-/**
- * Its identity changes exactly when the locale or catalogues do, so memoised renders follow a
- * switch; render code must use `t.time` etc., not the module-level formatters.
- */
+/** Its identity changes exactly when the locale or catalogues do. Render code must use `t.date`, not the module-level formatter. */
 export function useT(): Translate {
   const gen = useSyncExternalStore(subscribe, getGeneration, getGeneration)
   return boundT(gen)

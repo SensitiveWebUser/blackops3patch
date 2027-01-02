@@ -14,7 +14,7 @@ export const DYNAMIC_KEYS: readonly string[] = [
   ...THEMES.map((v) => 'theme.' + v),
   ...availableLocales().map((tag) => 'locale.name.' + tag),
   ...ERROR_CODES.map((c) => 'error.' + c),
-  ...Object.keys(en).filter((k) => /^labs\.(name|tip)\./.test(k)),
+  ...Object.keys(en).filter((k) => /^(labs\.(name|tip|group)|failed)\./.test(k)),
   ...Object.values(SESSION_KEYS),
   ...Object.values(START_KEYS),
   ...Object.values(PATCH_FILES).map((b) => b.key),

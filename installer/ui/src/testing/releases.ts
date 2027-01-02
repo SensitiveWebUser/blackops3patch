@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-export type FakeRelease = { tag: string; draft?: boolean; prerelease?: boolean; notes?: string }
+type FakeRelease = { tag: string; draft?: boolean; prerelease?: boolean; notes?: string }
 
 export function apiRelease({ tag, draft = false, prerelease = tag.includes('-'), notes = 'Notes.' }: FakeRelease) {
   const api = 'https://api.github.com/repos/owner/repo'
