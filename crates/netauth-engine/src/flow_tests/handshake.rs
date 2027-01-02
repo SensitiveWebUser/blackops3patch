@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use netauth::handshake::{HsMsg, RejectReason};
 use netauth::limits::{
-    HS_PENDING_INIT, HS_PENDING_RESP, HS_TIMEOUT_MS, RATE_INIT_GLOBAL_PER_S, UNKNOWN_IDX_HINT_MS,
+    HS_PENDING_INIT, HS_PENDING_RESP, HS_TIMEOUT_MS, RATE_INIT_GLOBAL_PER_S, RECENT_AUTH_MS,
+    UNKNOWN_IDX_HINT_MS,
 };
 use netauth::session::{Kind, SessionState};
 
@@ -22,10 +23,11 @@ use crate::testkit::fixture::*;
 use crate::testkit::{A, B, T0, drain_jobs};
 use crate::worker::HsWorker;
 
+const C: u64 = 0x0110_0001_0000_0003;
+
 #[test]
 fn handshake_establishes_both_sides() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     a.password(b"hunter2");
     b.password(b"hunter2");
     let wa = HsWorker::spawn(&a.e.rings).unwrap();
@@ -51,15 +53,12 @@ fn handshake_establishes_both_sides() {
     wb.stop();
     assert_eq!(*b.env.got_dg.lock().unwrap(), std::slice::from_ref(&dg));
 
-    let (ai, ap, akind, _) = a.live(B).unwrap();
-    let (bi, bp, _, _) = b.live(A).unwrap();
-    assert_eq!((ai, ap), (bp, bi));
-    assert_eq!(akind, Kind::Query);
+    assert!(agreed(&a, &b));
+    assert_eq!(a.live(B).unwrap().2, Kind::Query);
     assert_eq!(
         *b.env.got_im.lock().unwrap(),
         [(A, LOBBY_IM, b"hello".to_vec())]
     );
-    assert_eq!(*b.env.got_dg.lock().unwrap(), std::slice::from_ref(&dg));
     assert_eq!(b.send_im(A, b"back", now), Sent::Sent(true));
     assert_eq!(a.send_dg(B, &dg, now), Sent::Sent(true));
     deliver(&[&a, &b], now, &all);
@@ -71,8 +70,7 @@ fn handshake_establishes_both_sides() {
 
 #[test]
 fn wrong_password_rejected_and_reported() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     a.password(b"Password");
     b.password(b"password");
     a.e.mark_join_target(B);
@@ -108,8 +106,7 @@ fn wrong_password_rejected_and_reported() {
 
 #[test]
 fn handshake_flow_records_story() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     a.password(b"hunter2");
     b.password(b"hunter2");
     established(&a, &b, T0);
@@ -141,29 +138,23 @@ fn handshake_flow_records_story() {
         .unwrap();
     assert_ne!(nick_a, Nick::UNKNOWN);
     assert_eq!(a.send_dg(B, &[0x10; 40], T0), Sent::Sent(true));
-    let Some(Packet::Dg { mut data, .. }) = a.env.take_out().pop() else {
-        panic!("no datagram")
-    };
-    let tally = engine::Tally::default();
-    assert!(
-        b.e.open_datagram_counted(
+    let mut data = only_dg(&a);
+    const ELSEWHERE: u64 = 0x0110_0001_0000_00EE;
+    let open = |from: u64, wire: &mut Vec<u8>| {
+        let tally = engine::Tally::default();
+        let from = adr_key(from);
+        let r = b.e.open_datagram_counted(
             B,
-            Inbound::live(
-                &adr_key(A),
-                engine::Reply {
-                    raw: adr(A),
-                    netsrc: 0
-                },
-                None
-            ),
-            &mut data,
+            Inbound::live(&from, engine::Reply::to(&from), None),
+            wire,
             T0,
             &b.env,
             &|_, _| true,
-            &tally
-        )
-        .is_ok()
-    );
+            &tally,
+        );
+        (r, tally.who.get())
+    };
+    let first = open(A, &mut data);
     let label_b =
         b.e.sessions
             .try_read()
@@ -173,56 +164,16 @@ fn handshake_flow_records_story() {
             .1
             .label();
     assert_ne!(label_b, 0);
-    assert_eq!(tally.who.get(), Nick::from_label(label_b));
-    let tally = engine::Tally::default();
-    assert!(
-        b.e.open_datagram_counted(
-            B,
-            Inbound::live(
-                &adr_key(A),
-                engine::Reply {
-                    raw: adr(A),
-                    netsrc: 0
-                },
-                None
-            ),
-            &mut data,
-            T0,
-            &b.env,
-            &|_, _| true,
-            &tally
-        )
-        .is_err()
-    );
-    assert_eq!(tally.who.get(), Nick::from_label(label_b));
-    const ELSEWHERE: u64 = 0x0110_0001_0000_00EE;
-    let open = |from: u64, wire: &mut Vec<u8>| {
-        let tally = engine::Tally::default();
-        let r = b.e.open_datagram_counted(
-            B,
-            Inbound::live(
-                &adr_key(from),
-                engine::Reply {
-                    raw: adr(from),
-                    netsrc: 0,
-                },
-                None,
-            ),
-            wire,
-            T0,
-            &b.env,
-            &|_, _| true,
-            &tally,
-        );
-        (r, tally.who.get())
-    };
+    let blamed = Nick::from_label(label_b);
+    assert!(first.0.is_ok());
+    assert_eq!(first.1, blamed);
+    let again = open(A, &mut data);
+    assert!(again.0.is_err());
+    assert_eq!(again.1, blamed);
     assert_eq!(a.send_dg(B, &[0x10; 40], T0), Sent::Sent(true));
-    let Some(Packet::Dg { data: good, .. }) = a.env.take_out().pop() else {
-        panic!("no datagram")
-    };
+    let good = only_dg(&a);
     let mut forged = good.clone();
     forged[0] ^= 1;
-    let blamed = Nick::from_label(label_b);
     let tag = Err(OpenFail::Fire(PeerAuthClass::DatagramTag));
     let replay = Err(OpenFail::Fire(PeerAuthClass::DatagramReplay));
     let held = Err(OpenFail::Quiet(engine::Quiet::refused(
@@ -239,8 +190,7 @@ fn handshake_flow_records_story() {
     assert_eq!(a.env.story_of(B).last(), Some(&Event::Expired));
     assert_eq!(a.env.told(Event::Expired), 1);
 
-    let c = Side::new(test_engine!(with_prs), A);
-    let d = Side::new(test_engine!(with_prs), B);
+    let [c, d] = sides!(A, B);
     c.password(b"Password");
     d.password(b"password");
     assert_eq!(c.ensure(B, T0), Ensure::Started);
@@ -275,6 +225,7 @@ fn no_answer_times_out_at_hs_timeout_after_ensure() {
     assert!(a.initiating(B));
     a.flush(T0 + HS_TIMEOUT_MS);
     assert_eq!(*a.env.failed.lock().unwrap(), [(FailKind::NoAnswer, true)]);
+    assert_eq!(*a.env.failed_peers.lock().unwrap(), [B]);
     assert!(!a.initiating(B));
 }
 
@@ -295,7 +246,7 @@ fn resends_count_from_first_send() {
     a.flush(T0 + 40);
     assert_eq!(inits(&a), 1);
     let mut at = Vec::new();
-    for t in (T0 + 41..T0 + 5000).step_by(1) {
+    for t in T0 + 41..T0 + 5000 {
         a.flush(t);
         if inits(&a) > 0 {
             at.push(t - T0);
@@ -326,8 +277,7 @@ fn duplicate_init_answered_with_stored_reply() {
 
 #[test]
 fn duplicate_confirm_answered_with_stored_accept() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     let confirm = Mutex::new(None);
     a.ensure(B, T0);
     settle(&[&a, &b], T0, &|p| {
@@ -364,8 +314,7 @@ fn duplicate_confirm_answered_with_stored_accept() {
 
 #[test]
 fn lost_accept_recovered_by_implicit_accept() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     assert_eq!(a.ensure(B, T0), Ensure::Started);
     settle(&[&a, &b], T0, &|p| p.hs_kind() != Some(ACCEPT));
     assert!(b.live(A).is_some());
@@ -374,13 +323,11 @@ fn lost_accept_recovered_by_implicit_accept() {
     settle(&[&a, &b], T0 + 10, &all);
     assert!(knows_adr(&a, B));
     assert_eq!(*a.env.got_dg.lock().unwrap(), [vec![0x10, 1, 2, 3]]);
-    let (ai, ap, _, _) = a.live(B).unwrap();
-    let (bi, bp, _, _) = b.live(A).unwrap();
-    assert_eq!((ai, ap), (bp, bi));
+    assert!(agreed(&a, &b));
     a.flush(T0 + HS_TIMEOUT_MS + 1);
     assert!(a.env.failed.lock().unwrap().is_empty());
     let t2 = T0 + HS_TIMEOUT_MS + 2;
-    let c = Side::new(test_engine!(with_prs), 0x0110_0001_0000_0003);
+    let c = Side::new(test_engine!(with_prs), C);
     assert_eq!(a.ensure(c.local(), t2), Ensure::Started);
     settle(&[&a, &c], t2, &|p| p.hs_kind() != Some(ACCEPT));
     assert_eq!(c.send_im(A, b"hi", t2), Sent::Sent(true));
@@ -388,8 +335,6 @@ fn lost_accept_recovered_by_implicit_accept() {
     assert!(a.live(c.local()).is_some());
     assert_eq!(a.env.got_im.lock().unwrap().len(), 1);
 }
-
-const C: u64 = 0x0110_0001_0000_0003;
 
 fn lose_accept(a: &Side, b: &Side) {
     assert_eq!(a.ensure(B, T0), Ensure::Started);
@@ -405,8 +350,7 @@ fn still_awaiting_accept(a: &Side) {
 
 #[test]
 fn implicit_accept_im_refuses_wrong_sender_tamper_and_replay() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     lose_accept(&a, &b);
     assert_eq!(b.send_im(A, b"hi", T0 + 10), Sent::Sent(true));
     let [Packet::Im { data, .. }] = <[Packet; 1]>::try_from(b.env.take_out()).unwrap() else {
@@ -437,22 +381,18 @@ fn implicit_accept_im_refuses_wrong_sender_tamper_and_replay() {
     still_awaiting_accept(&a);
     let (r, who) = open(B, LOBBY_IM, &data);
     assert_eq!(r, Ok(2));
-    let (ai, ap, _, _) = a.live(B).unwrap();
-    let (bi, bp, _, _) = b.live(A).unwrap();
-    assert_eq!((ai, ap), (bp, bi));
+    assert!(agreed(&a, &b));
     assert!(!a.initiating(B));
     assert_ne!(who, Nick::UNKNOWN);
     assert_eq!(
         open(B, LOBBY_IM, &data),
         (fire(PeerAuthClass::ImReplay), who)
     );
-    assert!(a.env.got_im.lock().unwrap().is_empty());
 }
 
 #[test]
 fn implicit_accept_datagram_refuses_conflicting_source() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     lose_accept(&a, &b);
     let payload = [0x10, 1, 2, 3];
     assert_eq!(b.send_dg(A, &payload, T0 + 10), Sent::Sent(true));
@@ -463,17 +403,11 @@ fn implicit_accept_datagram_refuses_conflicting_source() {
     };
     let open_wire = |wire: &[u8], from: u64, game_owner: Option<u64>| {
         let tally = engine::Tally::default();
+        let from = adr_key(from);
         let mut wire = wire.to_vec();
         let r = a.e.open_datagram_counted(
             A,
-            Inbound::live(
-                &adr_key(from),
-                engine::Reply {
-                    raw: adr(from),
-                    netsrc: 0,
-                },
-                game_owner,
-            ),
+            Inbound::live(&from, engine::Reply::to(&from), game_owner),
             &mut wire,
             T0 + 10,
             &a.env,
@@ -490,10 +424,7 @@ fn implicit_accept_datagram_refuses_conflicting_source() {
     let conflict = Err(OpenFail::Fire(PeerAuthClass::DatagramIdentity));
     assert_eq!(open(B, Some(C)), (conflict.clone(), 0, Nick::UNKNOWN));
     still_awaiting_accept(&a);
-    a.e.addr
-        .try_lock()
-        .unwrap()
-        .learn(adr_key(C), C, netauth::addrbook::Source::GameTable, T0);
+    learn(&a, C, C, netauth::addrbook::Source::GameTable, T0);
     assert_eq!(open(C, None), (conflict, 0, Nick::UNKNOWN));
     still_awaiting_accept(&a);
     assert!(a.env.fires.lock().unwrap().is_empty());
@@ -515,17 +446,13 @@ fn implicit_accept_datagram_refuses_conflicting_source() {
     let (r, macs, who) = open(B, Some(B));
     assert_eq!((r, macs), (Ok(payload.to_vec()), 1));
     assert_ne!(who, Nick::UNKNOWN);
-    let (ai, ap, _, _) = a.live(B).unwrap();
-    let (bi, bp, _, _) = b.live(A).unwrap();
-    assert_eq!((ai, ap), (bp, bi));
-    let owner = a.e.addr.try_lock().unwrap().owner(&adr_key(B));
-    assert!(matches!(owner, netauth::addrbook::Owner::Xuid(x, _) if x == B));
+    assert!(agreed(&a, &b));
+    assert!(knows_adr(&a, B));
 }
 
 #[test]
 fn collision_lower_xuid_wins_and_attaches_queue_and_join_mark() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     b.e.mark_join_target(A);
     assert_eq!(b.send_im(A, b"join", T0), Sent::Queued);
     b.e.mark_join_target(0x0110_0001_0000_0077);
@@ -536,12 +463,8 @@ fn collision_lower_xuid_wins_and_attaches_queue_and_join_mark() {
     b.flush(T0);
     let (oa, ob) = (a.env.take_out(), b.env.take_out());
     assert_eq!((oa.len(), ob.len()), (1, 1));
-    for p in oa {
-        b.receive(p, T0);
-    }
-    for p in ob {
-        a.receive(p, T0);
-    }
+    b.receive_all(oa, T0);
+    a.receive_all(ob, T0);
     assert!(a.initiating(B));
     assert!(!b.initiating(A));
     assert_eq!(b.pending(), (0, 1));
@@ -553,8 +476,7 @@ fn collision_lower_xuid_wins_and_attaches_queue_and_join_mark() {
     );
     assert_eq!(b.live(A).unwrap().2, Kind::Member);
 
-    let c = Side::new(test_engine!(with_prs), 0x0110_0001_0000_0001);
-    let d = Side::new(test_engine!(with_prs), 0x0110_0001_0000_0002);
+    let [c, d] = sides!(0x0110_0001_0000_0001, 0x0110_0001_0000_0002);
     c.password(b"one");
     d.password(b"two");
     d.e.mark_join_target(c.local());
@@ -563,12 +485,56 @@ fn collision_lower_xuid_wins_and_attaches_queue_and_join_mark() {
     assert_eq!(c.ensure(d.local(), T0), Ensure::Started);
     settle(&[&c, &d], T0, &all);
     assert_eq!(*d.env.failed.lock().unwrap(), [(FailKind::BadAccept, true)]);
+    assert_eq!(*d.env.failed_late.lock().unwrap(), [c.local()]);
+}
+
+#[test]
+fn an_answer_never_confirmed_is_no_failure_once_connected() {
+    let [a, b] = sides!(A, B);
+    a.e.mark_join_target(B);
+    assert_eq!(b.ensure(A, T0), Ensure::Started);
+    drain_jobs(b.e);
+    b.flush(T0);
+    a.receive_all(b.env.take_out(), T0);
+    drain_jobs(a.e);
+    assert_eq!(a.send_im(B, b"hello", T0), Sent::Queued);
+    drain_jobs(a.e);
+    settle(&[&a, &b], T0, &all);
+    assert!(agreed(&a, &b));
+    assert_eq!(a.pending(), (0, 1));
+    a.flush(T0 + HS_TIMEOUT_MS);
+    assert_eq!(a.pending(), (0, 0));
+    assert!(a.live(B).is_some());
+    assert!(a.env.failed.lock().unwrap().is_empty());
+    assert_eq!(a.env.told(Event::TimedOut), 0);
+}
+
+#[test]
+fn a_start_never_answered_is_no_failure_once_connected() {
+    let [a, b] = sides!(A, B);
+    a.e.mark_join_target(B);
+    assert_eq!(b.ensure(A, T0), Ensure::Started);
+    drain_jobs(b.e);
+    b.flush(T0);
+    a.receive_all(b.env.take_out(), T0);
+    drain_jobs(a.e);
+    assert_eq!(a.send_im(B, b"hello", T0), Sent::Queued);
+    settle(&[&a, &b], T0, &|p| {
+        !matches!(p, Packet::Im { from: A, data, .. }
+            if matches!(HsMsg::decode(data), Ok(HsMsg::Init { .. })))
+    });
+    assert!(agreed(&a, &b));
+    assert!(a.initiating(B));
+    a.flush(T0 + HS_TIMEOUT_MS);
+    assert!(!a.initiating(B));
+    assert!(a.live(B).is_some());
+    assert!(a.env.failed.lock().unwrap().is_empty());
+    assert_eq!(a.env.told(Event::TimedOut), 0);
 }
 
 #[test]
 fn sybil_exhaustion() {
-    let b = Side::new(test_engine!(with_prs), B);
-    let h = Side::new(test_engine!(with_prs), 0x0110_0001_0000_00AA);
+    let [b, h] = sides!(B, 0x0110_0001_0000_00AA);
     let mut replies = 0;
     let mut max_pool = 0;
     for i in 0..200u64 {
@@ -602,9 +568,7 @@ fn sybil_exhaustion() {
     assert!(!fires.is_empty());
     assert!(fires.iter().all(|c| *c == PeerAuthClass::HandshakeRate));
     assert_eq!(b.ensure(h.local(), T0), Ensure::Started);
-    settle(&[&b, &h], T0, &|p| {
-        to_of(p) as u32 == h.local() as u32 || to_of(p) as u32 == B as u32
-    });
+    settle(&[&b, &h], T0, &all);
     assert!(b.live(h.local()).is_some());
     assert!(b.pending().1 <= HS_PENDING_RESP);
 }
@@ -650,15 +614,13 @@ fn browse_load() {
 
 #[test]
 fn joining_a_queried_peer_makes_its_session_a_member_session() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
-    let c = Side::new(test_engine!(with_prs), 0x0110_0001_0000_0003);
+    let [a, b, c] = sides!(A, B, C);
     established(&a, &b, T0);
     established(&a, &c, T0);
     assert_eq!(a.live(B).unwrap().2, Kind::Query);
     assert_eq!(a.live(c.local()).unwrap().2, Kind::Query);
     let before = a.live(B).unwrap();
-    assert!(a.e.mark_join_target(B));
+    a.e.mark_join_target(B);
     let after = a.live(B).unwrap();
     assert_eq!(after.2, Kind::Member);
     assert_eq!((after.0, after.1, after.3), (before.0, before.1, before.3));
@@ -668,8 +630,7 @@ fn joining_a_queried_peer_makes_its_session_a_member_session() {
 
 #[test]
 fn loss_under_spoofed_hints() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     prove(&a, &b, T0);
     let base_starts = a.env.started(true);
@@ -689,8 +650,7 @@ fn loss_under_spoofed_hints() {
             round(&[&a, &b], now, &all);
         }
         let mut f = forged();
-        let r =
-            a.e.open_datagram(A, &adr_key(B), None, &mut f, now, &a.env, &|_, _| true);
+        let r = a.open_dg(&adr_key(B), &mut f, now);
         assert_eq!(r, Err(OpenFail::Fire(PeerAuthClass::DatagramNoSession)));
     }
     assert_eq!(
@@ -700,13 +660,12 @@ fn loss_under_spoofed_hints() {
     );
     assert_eq!(a.env.started(true), base_starts, "no hint while B is live");
     assert!(!a.initiating(B));
-    let quiet = T0 + 1000 + 10_001;
+    let quiet = T0 + 1000 + RECENT_AUTH_MS + 1;
     let mut starts = Vec::new();
     for step in 0..120u64 {
         let now = quiet + step * 100;
         let mut f = forged();
-        let _ =
-            a.e.open_datagram(A, &adr_key(B), None, &mut f, now, &a.env, &|_, _| true);
+        let _ = a.open_dg(&adr_key(B), &mut f, now);
         let n = a.env.started(true);
         if n > base_starts + starts.len() {
             starts.push(now);
@@ -715,13 +674,17 @@ fn loss_under_spoofed_hints() {
         a.env.take_out();
     }
     assert!(!starts.is_empty());
-    assert!(starts.windows(2).all(|w| w[1] - w[0] >= 5000), "{starts:?}");
+    assert!(
+        starts
+            .windows(2)
+            .all(|w| w[1] - w[0] >= UNKNOWN_IDX_HINT_MS),
+        "{starts:?}"
+    );
 }
 
 #[test]
 fn restart_replaces_after_install_only() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     let (old_idx, ..) = a.live(B).unwrap();
     let b2 = Side::new(test_engine!(with_prs), B);
@@ -739,9 +702,7 @@ fn restart_replaces_after_install_only() {
             }
             a.receive(p, T0 + 100);
         }
-        for p in a.env.take_out() {
-            b2.receive(p, T0 + 100);
-        }
+        b2.receive_all(a.env.take_out(), T0 + 100);
     }
     assert!(seen_confirm);
     let (new_idx, ..) = a.live(B).unwrap();
@@ -755,8 +716,7 @@ fn restart_replaces_after_install_only() {
 
 #[test]
 fn rehandshake_uses_remembered_generation() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     let g1 = a.password(b"one");
     assert_eq!(b.password(b"one"), g1);
     a.env.members.lock().unwrap().push(B);
@@ -773,7 +733,7 @@ fn rehandshake_uses_remembered_generation() {
     assert!(a.env.failed.lock().unwrap().is_empty());
     assert_eq!(a.live(B).unwrap().3, g1);
     assert_eq!(b.live(A).unwrap().3, g1);
-    let c = Side::new(test_engine!(with_prs), 0x0110_0001_0000_0003);
+    let c = Side::new(test_engine!(with_prs), C);
     c.password(b"two");
     assert_eq!(a.ensure(c.local(), later), Ensure::Started);
     settle(&[&a, &c], later, &all);
@@ -782,8 +742,7 @@ fn rehandshake_uses_remembered_generation() {
 
 #[test]
 fn falls_back_to_current_after_confirm_failure() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     a.password(b"one");
     b.password(b"one");
     a.env.members.lock().unwrap().push(B);
@@ -807,15 +766,13 @@ fn falls_back_to_current_after_confirm_failure() {
 
 #[test]
 fn closed_session_forgets_the_peer_address() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     prove(&a, &b, T0);
-    let owner = |a: &Side| a.e.addr.try_lock().unwrap().owner(&adr_key(B));
-    assert!(matches!(owner(&a), netauth::addrbook::Owner::Xuid(x, _) if x == B));
+    assert!(knows_adr(&a, B));
     a.flush(T0 + netauth::limits::SESSION_IDLE_MS + 10);
     assert!(a.live(B).is_none());
-    assert_eq!(owner(&a), netauth::addrbook::Owner::None);
+    assert_eq!(owner(&a, B), netauth::addrbook::Owner::None);
 }
 
 #[test]
@@ -826,7 +783,7 @@ fn password_change_is_reported_for_the_notice() {
     a.password(b"new");
     let _ = a.ensure(B, T0 + 1);
     assert_eq!(a.env.password_changes.load(Ordering::Relaxed), 1);
-    let _ = a.ensure(0x0110_0001_0000_0003, T0 + 2);
+    let _ = a.ensure(C, T0 + 2);
     assert_eq!(a.env.password_changes.load(Ordering::Relaxed), 1);
 }
 
@@ -859,8 +816,7 @@ fn a_closed_session_leaves_no_key_in_the_engine() {
             .map(|k| b.windows(16).filter(|w| w == k).count())
             .collect::<Vec<_>>()
     };
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     let k = keys(&a, B);
     assert!(left(&a, &k).iter().chain(&left(&b, &k)).all(|n| *n > 0));

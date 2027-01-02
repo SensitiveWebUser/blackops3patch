@@ -4,8 +4,10 @@
 use netauth::addrbook::Bind;
 use netauth::limits::{CTL_DG, CTL_OUT_MEMBER_RESERVE, CTL_OUT_SLOTS};
 use netauth::path::{self, Control, Ctl, GlobalBucket, PathKey, Token};
+use netauth::slot::put;
 use zeroize::Zeroizing;
 
+use super::open::Src;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -54,13 +56,7 @@ impl CtlOut {
     }
 
     fn push(&mut self, s: CtlSlot) -> bool {
-        match self.slots.iter_mut().find(|x| x.is_none()) {
-            Some(x) => {
-                *x = Some(s);
-                true
-            }
-            None => false,
-        }
+        put(&mut self.slots, s)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -118,8 +114,8 @@ impl Engine {
         self.path_key.get()
     }
 
-    /// Seals `ctl` under `peer`'s live session and queues it to `to`. Under the session lock; a busy
-    /// outbox skips (the next datagram retries). `Err` names a refusal to count after release.
+    /// Seals `ctl` under `peer`'s live session and queues it to `to`; `Ok(false)` when it is
+    /// skipped. Runs under the session lock. `Err` is a refusal to count after release.
     fn queue_ctl(
         &self,
         t: &SessionTable,
@@ -165,8 +161,8 @@ impl Engine {
         Ok(pushed)
     }
 
-    /// Challenges `peer` at `from` if its gates admit; the token never leaves this side's key.
-    /// Marks what is held from there as asked; returns the refusal to count after release.
+    /// Challenges `peer` at `from` if its gates admit, and marks what is held from there as asked.
+    /// Returns the refusal to count after release.
     pub(super) fn challenge(
         &self,
         t: &mut SessionTable,
@@ -208,7 +204,7 @@ impl Engine {
             Some(_) => Some(AdrCheck::Conflict),
             None => self
                 .addr
-                .try_lock()
+                .try_read()
                 .map(|a| check_source(&a, None, from, peer, now_ms)),
         }
     }
@@ -220,16 +216,14 @@ impl Engine {
         r: SlotRef,
         peer: u64,
         c: &Control,
-        from: &AdrKey,
-        to: Reply,
-        game_owner: Option<u64>,
-        key: Option<&PathKey>,
+        src: &Src<'_>,
         now_ms: u64,
         tally: &Tally,
         env: &impl Env,
     ) -> Result<usize, OpenFail> {
         use PeerAuthClass as C;
-        let nick = Nick::from_label(t.session(r).map_or(0, |s| s.label()));
+        let (from, to, game_owner) = (src.inb.from, src.inb.reply, src.inb.game_owner);
+        let nick = nick_of(t, r);
         if game_owner.is_some_and(|g| g != peer) {
             return Err(Self::blame(&tally.who, nick, C::DatagramIdentity));
         }
@@ -246,13 +240,16 @@ impl Engine {
                     q.add(sent.err());
                 }
                 if self.pre_source(game_owner, from, peer, now_ms) == Some(AdrCheck::Unverified)
-                    && let Some(k) = key
+                    && let Some(k) = src.key
                 {
                     q.add(self.challenge(t, k, peer, from, to, now_ms));
                 }
             }
             Ctl::Response => {
-                if !key.is_some_and(|k| path::token_ok(k, peer, from, now_ms, &c.token)) {
+                if !src
+                    .key
+                    .is_some_and(|k| path::token_ok(k, peer, from, now_ms, &c.token))
+                {
                     return Err(OpenFail::Quiet(Quiet::refused(Refusal::PathTokenStale)));
                 }
                 let Some(mut a) = self.addr.try_lock_bounded(LOCK_TRY_MAX) else {
@@ -275,9 +272,8 @@ impl Engine {
         Err(OpenFail::Quiet(q))
     }
 
-    /// After a datagram is sent to `raw`: challenges an address not yet proven for `peer`, so a
-    /// joiner's first send starts proving the host's address before the host answers. A proven
-    /// address, or a closed gate, costs no session write lock.
+    /// After a datagram is sent to `raw`: challenges it if it is not yet proven for `peer`. Must
+    /// take the session write lock only when a challenge is due.
     pub(super) fn pre_challenge(
         &self,
         peer: u64,
@@ -340,13 +336,12 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use netauth::handshake::{Established, Role, SessionKeys};
-    use netauth::keys::ClassKey;
+    use netauth::handshake::Role;
     use netauth::limits::{PATH_GAP_MS, PATH_GLOBAL_PER_S, QUERY_SESSIONS_MAX};
 
     use super::*;
     use crate::test_engine;
-    use crate::testkit::fixture::{TestEnv, adr};
+    use crate::testkit::fixture::{TestEnv, adr, hold, install_filler};
     use crate::testkit::{A, T0};
 
     fn peer(n: u64) -> u64 {
@@ -354,24 +349,8 @@ mod tests {
     }
 
     fn install(e: &Engine, n: u64, kind: Kind) {
-        let k = || ClassKey::from_bytes([n as u8; 16]);
-        let est = Established {
-            role: Role::Initiator,
-            peer: peer(n),
-            idx_local: 0x1000 + n as u32,
-            idx_peer: 0x2000 + n as u32,
-            keys: SessionKeys {
-                dg_send: k(),
-                dg_recv: k(),
-                im_send: k(),
-                im_recv: k(),
-            },
-        };
-        e.sessions
-            .try_lock()
-            .unwrap()
-            .install(est, 0, kind, T0)
-            .unwrap();
+        let idx = (0x1000 + n as u32, 0x2000 + n as u32);
+        install_filler(e, Role::Initiator, kind, peer(n), idx, n as u8, T0);
     }
 
     fn challenge(e: &Engine, env: &TestEnv, n: u64, now: u64) -> Result<bool, Refusal> {
@@ -422,6 +401,18 @@ mod tests {
     }
 
     #[test]
+    fn a_source_is_judged_while_another_thread_reads_the_book() {
+        let e = test_engine!();
+        let from = crate::adr::adr_key(&adr(peer(1))).unwrap();
+        let held = hold(|| e.addr.try_read().unwrap());
+        assert_eq!(
+            e.pre_source(None, &from, peer(1), T0),
+            Some(AdrCheck::Unverified)
+        );
+        drop(held);
+    }
+
+    #[test]
     fn query_traffic_never_takes_the_member_reserve() {
         let e = test_engine!();
         let env = TestEnv::new(A);
@@ -447,15 +438,16 @@ mod tests {
     fn a_full_outbox_refuses_and_a_flush_empties_it() {
         let e = test_engine!();
         let env = TestEnv::new(A);
-        for n in 0..17 {
+        let slots = CTL_OUT_SLOTS as u64;
+        for n in 0..=slots {
             install(e, n, Kind::Member);
         }
-        for n in 0..16 {
+        for n in 0..slots {
             assert_eq!(challenge(e, &env, n, T0), Ok(true));
         }
-        assert_eq!(challenge(e, &env, 16, T0), Err(Refusal::CtlOutFull));
+        assert_eq!(challenge(e, &env, slots, T0), Err(Refusal::CtlOutFull));
         e.flush_ctl(&env);
-        assert_eq!(env.take_out().len(), 16);
-        assert_eq!(challenge(e, &env, 16, T0), Ok(true));
+        assert_eq!(env.take_out().len(), CTL_OUT_SLOTS);
+        assert_eq!(challenge(e, &env, slots, T0), Ok(true));
     }
 }

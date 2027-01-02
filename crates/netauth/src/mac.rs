@@ -7,8 +7,8 @@ use siphasher::sip::SipHasher24;
 
 use crate::keys::ClassKey;
 
-/// SipHash-2-4 of the concatenated `parts`. Unframed: every part but the last must be fixed-length
-/// for its class, or two field lists could share a tag.
+/// SipHash-2-4 of the concatenated `parts`. Every part but the last must have a fixed length for
+/// its class.
 pub fn mac(key: &ClassKey, parts: &[&[u8]]) -> u64 {
     let mut h = SipHasher24::new_with_key(key.bytes());
     for p in parts {

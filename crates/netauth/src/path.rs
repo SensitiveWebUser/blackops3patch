@@ -4,7 +4,7 @@
 use core::fmt;
 
 use crate::addrbook::AdrKey;
-use crate::keys::ClassKey;
+use crate::keys::{ClassKey, redacted_debug};
 use crate::limits::{
     CTL_DG, CTL_MARKER, HOLD_ANSWER_MS, PATH_EPOCH_MS, PATH_GAP_MS, PATH_GLOBAL_PER_S,
     PATH_PER_PERIOD, PATH_PERIOD_MS, PATH_RESP_GAP_MS, PATH_TOKEN, TRAILER,
@@ -14,11 +14,7 @@ use crate::trailer::{self, Ad, OpenError, Trailer};
 
 pub struct PathKey(ClassKey);
 
-impl fmt::Debug for PathKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
-    }
-}
+redacted_debug!(PathKey);
 
 impl PathKey {
     pub fn from_bytes(b: [u8; 16]) -> Self {
@@ -33,7 +29,7 @@ fn epoch(now_ms: u64) -> u64 {
 }
 
 fn token_at(key: &PathKey, peer: u64, adr: &AdrKey, epoch: u64) -> u64 {
-    let e = (epoch & u64::from(u32::MAX)).to_le_bytes();
+    let [e @ .., _, _, _, _] = epoch.to_le_bytes();
     mac(
         &key.0,
         &[
@@ -41,7 +37,7 @@ fn token_at(key: &PathKey, peer: u64, adr: &AdrKey, epoch: u64) -> u64 {
             &peer.to_le_bytes(),
             &adr.kind.to_le_bytes(),
             &adr.bytes,
-            e.get(..4).unwrap_or(&[]),
+            &e,
         ],
     )
 }
@@ -143,16 +139,6 @@ pub struct PathGate {
 }
 
 impl PathGate {
-    pub const fn new() -> Self {
-        Self {
-            last_challenge: None,
-            period_start: 0,
-            in_period: 0,
-            last_response: None,
-            recent: [None; RECENT],
-        }
-    }
-
     pub fn challenged(&self, adr: &AdrKey, now_ms: u64) -> Option<u64> {
         self.recent
             .iter()
@@ -335,7 +321,7 @@ mod tests {
 
     #[test]
     fn gate_spacing_and_period() {
-        let mut g = PathGate::new();
+        let mut g = PathGate::default();
         assert!(g.challenge_due(T0));
         assert!(g.take_challenge(T0, TO));
         assert!(!g.take_challenge(T0 + PATH_GAP_MS - 1, TO));
@@ -360,7 +346,7 @@ mod tests {
             kind: 3,
             bytes: [2; 12],
         };
-        let mut g = PathGate::new();
+        let mut g = PathGate::default();
         assert_eq!(g.challenged(&TO, T0), None);
         assert!(g.take_challenge(T0, TO));
         let mut t = T0;
@@ -393,16 +379,26 @@ mod tests {
 
     proptest! {
         #[test]
-        fn proptest_classify_never_panics(w in proptest::collection::vec(any::<u8>(), 0..64)) {
-            if let Some(c) = classify(&w) {
-                prop_assert_eq!(w.len(), CTL_DG);
-                let _ = open(&ClassKey::from_bytes([0; 16]), &c);
+        fn proptest_classify_never_panics(
+            (at, byte) in (0..CTL_DG, prop_oneof![0u8..4, any::<u8>()]),
+            len in prop_oneof![Just(CTL_DG), 0..CTL_DG + 8],
+        ) {
+            let k = ClassKey::from_bytes([3; 16]);
+            let sealed = seal(&k, 1, 1, Ctl::Challenge, &[9; PATH_TOKEN]).unwrap();
+            let mut w = sealed.to_vec();
+            w[at] = byte;
+            w.resize(len, 0);
+            let c = classify(&w);
+            let is_ctl = len == CTL_DG && w.starts_with(&CTL_MARKER) && matches!(w[5], 1 | 2);
+            prop_assert_eq!(c.is_some(), is_ctl);
+            if let Some(c) = c {
+                prop_assert_eq!(open(&k, &c).is_ok(), w == sealed);
             }
         }
 
         #[test]
         fn proptest_gate_caps(steps in proptest::collection::vec(0u64..300, 0..200)) {
-            let mut g = PathGate::new();
+            let mut g = PathGate::default();
             let mut now = T0;
             let mut taken: Vec<u64> = Vec::new();
             for d in steps {

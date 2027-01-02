@@ -18,6 +18,7 @@ pub struct Arrival {
 }
 
 impl Arrival {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn bare(from: [u8; NETADR_LEN], netsrc: i32) -> Self {
         Self {
             from,
@@ -55,20 +56,31 @@ fn at(now_ms: u64) -> AdrKey {
     AdrKey { kind: 0, bytes }
 }
 
-pub(super) fn pick(key: &PathKey, peer: u64, adr: &AdrKey, now_ms: u64) -> u32 {
-    let t = netauth::path::token(key, peer, adr, now_ms);
+/// The pick for a held datagram. It must never be a token that a challenge to `adr` carries, and it
+/// must differ per `wire`.
+pub(super) fn pick(key: &PathKey, peer: u64, adr: &AdrKey, wire: &[u8], now_ms: u64) -> u32 {
+    let mut hidden = AdrKey {
+        kind: !adr.kind,
+        bytes: adr.bytes,
+    };
+    for (b, w) in hidden.bytes.iter_mut().rev().zip(wire.iter().rev().take(6)) {
+        *b ^= w;
+    }
+    let t = netauth::path::token(key, peer, &hidden, now_ms);
     u32::from_le_bytes([t[0], t[1], t[2], t[3]])
 }
 
 impl Engine {
     pub(super) fn hold_room(&self, peer: u64, wire: &[u8]) -> bool {
         self.hold
-            .try_lock()
+            .try_lock_bounded(LOCK_TRY_MAX)
             .is_some_and(|h| h.admits(peer, wire.len()))
     }
 
     pub(super) fn holds(&self, peer: u64, wire: &[u8]) -> bool {
-        self.hold.try_lock().is_some_and(|h| h.holds(peer, wire))
+        self.hold
+            .try_lock_bounded(LOCK_TRY_MAX)
+            .is_some_and(|h| h.holds(peer, wire))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -83,7 +95,7 @@ impl Engine {
         pick: u32,
         copy_only: bool,
     ) -> Option<Refusal> {
-        let Some(mut h) = self.hold.try_lock() else {
+        let Some(mut h) = self.hold.try_lock_bounded(LOCK_TRY_MAX) else {
             return Some(Refusal::LockBusy);
         };
         let just_asked = asked == Some(now_ms);
@@ -110,11 +122,9 @@ impl Engine {
         self.held.load(Ordering::Acquire)
     }
 
-    /// The oldest held datagram whose source now counts as its peer's (`owner` reads the game's
-    /// tables), copied into `buf` behind the bytes the original left before it. The caller judges it
-    /// again, then calls [`Self::drop_held`] unless a lock was busy. Never fills `buf`, as the
-    /// original never returns a read that did. Expired datagrams are dropped and counted even with
-    /// the address book busy.
+    /// The oldest held datagram whose source now counts as its peer's, copied into `buf` behind its
+    /// lead bytes; never fills `buf`. Judge it again, then call [`Self::drop_held`] unless a lock
+    /// was busy.
     pub fn next_held(
         &self,
         buf: &mut [u8],
@@ -131,7 +141,7 @@ impl Engine {
         let key = self.path_key(env);
         let mut asks: [Option<Waiting>; HOLD_SLOTS] = [None; HOLD_SLOTS];
         let (got, expired, stale) = {
-            let a = self.addr.try_lock();
+            let a = self.addr.try_read();
             let mut h = self.hold.try_lock()?;
             let expired = h.expire(now_ms);
             let mut stale = 0usize;
@@ -139,7 +149,7 @@ impl Engine {
             if let Some(a) = a {
                 let peers = h.waiting(|p, k| !ready(&a, p, k));
                 for (o, p) in asks.iter_mut().zip(peers.into_iter().flatten()) {
-                    let pk = key.map_or(0, |k| pick(k, p, &at(now_ms), now_ms));
+                    let pk = key.map_or(0, |k| pick(k, p, &at(now_ms), &[], now_ms));
                     *o = h
                         .next_ask(p, |k| !ready(&a, p, k), pk)
                         .map(|(k, arr)| (p, k, arr.from, arr.netsrc()));
@@ -181,5 +191,29 @@ impl Engine {
         h.remove(id);
         self.held.store(!h.is_empty(), Ordering::Release);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::fixture::{DW, adr_key};
+    use crate::testkit::{A, T0};
+
+    #[test]
+    fn a_challenge_to_an_address_does_not_tell_its_pick() {
+        for (n, key) in [[1; 16], [7; 16]]
+            .map(PathKey::from_bytes)
+            .iter()
+            .enumerate()
+        {
+            for from in [adr_key(A), adr_key(A | DW), at(T0)] {
+                let sent = netauth::path::token(key, A, &from, T0);
+                for wire in [&[][..], &[3; 40], &[0; 2]] {
+                    let pick = pick(key, A, &from, wire, T0).to_le_bytes();
+                    assert!(!sent.windows(4).any(|w| w == pick), "{n}: {from:?}");
+                }
+            }
+        }
     }
 }

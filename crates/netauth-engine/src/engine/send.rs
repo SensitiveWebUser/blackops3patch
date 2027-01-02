@@ -17,17 +17,6 @@ impl Engine {
         }
     }
 
-    pub(super) fn after_ensure(&self, e: Ensure) -> Result<(), Refusal> {
-        match e {
-            Ensure::Refused(Refusal::LockBusy) => {
-                self.want_ensure.store(true, Ordering::Release);
-                Ok(())
-            }
-            Ensure::Refused(r) => Err(r),
-            Ensure::Live | Ensure::Pending | Ensure::Started => Ok(()),
-        }
-    }
-
     pub fn send_im(
         &self,
         local: u64,
@@ -69,26 +58,33 @@ impl Engine {
                 None => (None, false, Nick::UNKNOWN, None),
             }
         };
-        let ensured = (rekey || n.is_none()).then(|| self.ensure(local, target, now_ms, env));
+        let refused = (rekey || n.is_none())
+            .then(|| self.ensure(local, target, now_ms, env))
+            .and_then(Ensure::refusal);
+        let busy = refused == Some(Refusal::LockBusy);
         if let Some(b) = n.and_then(|n| buf.get(..n)) {
-            if let Some(e) = ensured {
-                let _ = self.after_ensure(e);
+            if busy {
+                self.want_ensure.store(true, Ordering::Release);
             }
             if let Some(idx) = unsure
                 && let Some(mut q) = self.imq.try_lock()
             {
                 q.push_copy(target, im_type, data, idx, now_ms);
-                self.im_copies.store(true, Ordering::Release);
+                self.im_copies.store(true, Ordering::SeqCst);
                 self.next_tick_ms
-                    .fetch_min(now_ms.saturating_add(ANSWER_MS), Ordering::AcqRel);
+                    .fetch_min(now_ms.saturating_add(ANSWER_MS), Ordering::SeqCst);
             }
             env.count(nick, PacketCount::Sealed);
             return Sent::Sent(env.send_im(target, im_type, b));
         }
-        match ensured.map(|e| self.after_ensure(e)) {
-            Some(Err(r)) => Self::refuse(r, now_ms, env),
-            _ => self.queue_im(target, im_type, data, now_ms, env),
+        if let Some(r) = refused.filter(|_| !busy) {
+            return Sent::Refused(r);
         }
+        let sent = self.queue_im(target, im_type, data, now_ms, env);
+        if busy {
+            self.want_ensure.store(true, Ordering::Release);
+        }
+        sent
     }
 
     pub(super) fn queue_im(
@@ -126,7 +122,7 @@ impl Engine {
         now_ms: u64,
         env: &impl Env,
     ) -> Sent {
-        let Some(tr) = seal::transport_of(adr) else {
+        let Some(tr) = transport_of(adr) else {
             return Self::refuse(Refusal::DatagramUnresolved, now_ms, env);
         };
         if send_frame(payload, tr) == SendFrame::Refuse || payload.is_empty() {
@@ -160,10 +156,13 @@ impl Engine {
                 None => (None, false, Nick::UNKNOWN),
             }
         };
-        let ensured = (rekey || n.is_none()).then(|| self.ensure(local, peer, now_ms, env));
+        let refused = (rekey || n.is_none())
+            .then(|| self.ensure(local, peer, now_ms, env))
+            .and_then(Ensure::refusal);
+        let busy = refused == Some(Refusal::LockBusy);
         if let Some(b) = n.and_then(|n| buf.get(..n)) {
-            if let Some(e) = ensured {
-                let _ = self.after_ensure(e);
+            if busy {
+                self.want_ensure.store(true, Ordering::Release);
             }
             env.count(nick, PacketCount::Sealed);
             let sent = env.send_dg(netsrc, adr, b);
@@ -171,10 +170,14 @@ impl Engine {
             self.flush_ctl(env);
             return Sent::Sent(sent);
         }
-        match ensured.map(|e| self.after_ensure(e)) {
-            Some(Err(r)) => Self::refuse(r, now_ms, env),
-            _ => self.queue_datagram(peer, netsrc, adr, game_owner, payload, now_ms, env),
+        if let Some(r) = refused.filter(|_| !busy) {
+            return Sent::Refused(r);
         }
+        let sent = self.queue_datagram(peer, netsrc, adr, game_owner, payload, now_ms, env);
+        if busy {
+            self.want_ensure.store(true, Ordering::Release);
+        }
+        sent
     }
 
     #[allow(clippy::too_many_arguments)]

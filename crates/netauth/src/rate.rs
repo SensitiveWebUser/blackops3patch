@@ -169,13 +169,9 @@ impl RateLimiter {
         self.record_failure(peer, now_ms, true);
     }
 
-    /// A `Reply` never confirmed: counts toward lockout but never escalates (nothing was tested).
-    pub fn on_unconfirmed(&mut self, peer: u64, now_ms: u64) {
-        self.record_failure(peer, now_ms, false);
-    }
-
-    /// A guess the peer may have tested against our `Confirm`: counts, never escalates alone.
-    pub fn on_guess(&mut self, peer: u64, now_ms: u64) {
+    /// A failure that proved nothing about the password: counts toward the lockout, never raises
+    /// its level alone.
+    pub fn on_unproven(&mut self, peer: u64, now_ms: u64) {
         self.record_failure(peer, now_ms, false);
     }
 
@@ -299,15 +295,10 @@ fn entry_for<T: Copy, K: Ord>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::limits::{
-        CONFIRM_FAIL_PERIOD_MS, CONFIRM_FAILS_GLOBAL, LOCKOUT_MS, RATE_INIT_PERIOD_MS,
-        RATE_LOCKOUTS, RATE_PEERS,
-    };
+    use proptest::prelude::*;
 
     const F: u64 = CONFIRM_FAILS as u64;
     const N: u64 = RATE_INIT_PER_PEER as u64;
-    use proptest::prelude::*;
-
     const T0: u64 = 1_000_000;
     const P: u64 = 0x0110_0001_0000_0001;
 
@@ -341,13 +332,13 @@ mod tests {
     fn recent_failures_end_after_a_quiet_period_or_a_session() {
         let mut r = RateLimiter::new();
         assert_eq!(r.recent_failures(P, T0), 0);
-        r.on_guess(P, T0);
-        r.on_guess(P, T0 + 20_000);
+        r.on_unproven(P, T0);
+        r.on_unproven(P, T0 + 20_000);
         assert_eq!(r.recent_failures(P + 1, T0 + 20_000), 0);
         let end = T0 + 20_000 + CONFIRM_FAIL_LONG_PERIOD_MS;
         assert_eq!(r.recent_failures(P, end - 1), 2);
         assert_eq!(r.recent_failures(P, end), 0);
-        r.on_guess(P, end);
+        r.on_unproven(P, end);
         assert_eq!(r.recent_failures(P, end), 1);
         r.on_established(P);
         assert_eq!(r.recent_failures(P, end), 0);
@@ -453,19 +444,19 @@ mod tests {
         let mut t = T0;
         for _ in 0..6 {
             for _ in 0..F {
-                r.on_guess(P, t);
+                r.on_unproven(P, t);
             }
             assert_eq!(r.on_init(P, true, t + LOCKOUT_MS), RateVerdict::LockedOut);
             assert_eq!(r.on_init(P, true, t + LOCKOUT_MS + 1), RateVerdict::Allow);
             t += LOCKOUT_MS + 1;
         }
         for _ in 0..F {
-            r.on_guess(P, t);
+            r.on_unproven(P, t);
         }
         r.note_verified(P);
         t += LOCKOUT_MS + 1;
         for _ in 0..F {
-            r.on_guess(P, t);
+            r.on_unproven(P, t);
         }
         assert_eq!(
             r.on_init(P, true, t + LOCKOUT_MS + 1),
@@ -485,17 +476,6 @@ mod tests {
         }
         let t = ended + 2 * RATE_LOCKOUTS as u64 + 10;
         assert_eq!(lockout_after_burst(&mut r, t), 4 * LOCKOUT_MS);
-    }
-
-    #[test]
-    fn a_first_offender_waits_only_the_first_lockout() {
-        let mut r = RateLimiter::new();
-        for i in 0..F {
-            r.on_confirm_failed(P, T0 + i);
-        }
-        let at = T0 + F - 1;
-        assert_eq!(r.on_init(P, false, at + LOCKOUT_MS), RateVerdict::LockedOut);
-        assert_eq!(r.on_init(P, false, at + LOCKOUT_MS + 1), RateVerdict::Allow);
     }
 
     fn lockout_after_burst(r: &mut RateLimiter, t: u64) -> u64 {
@@ -525,10 +505,10 @@ mod tests {
     fn unconfirmed_expiry_counts_as_attempt() {
         let mut r = RateLimiter::new();
         for i in 0..F - 1 {
-            r.on_unconfirmed(P, T0 + 10 * i);
+            r.on_unproven(P, T0 + 10 * i);
         }
         assert_eq!(r.on_init(P, false, T0 + 10 * F), RateVerdict::Allow);
-        r.on_unconfirmed(P, T0 + 10 * F);
+        r.on_unproven(P, T0 + 10 * F);
         assert_eq!(r.on_init(P, false, T0 + 10 * F), RateVerdict::LockedOut);
         assert_eq!(
             r.on_init(P, false, T0 + 10 * F + LOCKOUT_MS + 1),
@@ -536,28 +516,14 @@ mod tests {
         );
         let mut r = RateLimiter::new();
         let mut t = T0;
-        for _ in 0..5 {
-            for _ in 0..F {
-                r.on_unconfirmed(P, t);
-            }
-            assert_eq!(r.on_init(P, true, t), RateVerdict::LockedOut);
-            let mut end = t;
-            while r.on_init(P, true, end) == RateVerdict::LockedOut {
-                end += 1000;
-            }
-            assert!(end - t <= LOCKOUT_MS + 1000, "{}", end - t);
-            t = end;
-        }
-        let mut r = RateLimiter::new();
-        let mut t = T0;
         for _ in 0..F {
-            r.on_unconfirmed(P, t);
+            r.on_unproven(P, t);
         }
         while r.on_init(P, true, t) == RateVerdict::LockedOut {
             t += 1000;
         }
         for _ in 0..F - 1 {
-            r.on_unconfirmed(P, t);
+            r.on_unproven(P, t);
         }
         r.on_confirm_failed(P, t);
         let mut end = t;
@@ -567,9 +533,27 @@ mod tests {
         assert!(end - t > LOCKOUT_MS + 1000, "{}", end - t);
         let mut r = RateLimiter::new();
         for i in 0..3 {
-            r.on_unconfirmed(P, T0 + 6000 * i);
+            r.on_unproven(P, T0 + 6000 * i);
         }
         assert_eq!(r.on_init(P, false, T0 + 18_000), RateVerdict::Allow);
+    }
+
+    #[test]
+    fn lockouts_hold_at_the_end_of_the_clock() {
+        let mut r = RateLimiter::new();
+        let second = u64::MAX - 1 - 2 * LOCKOUT_MS;
+        for t in [second - LOCKOUT_MS - 1, second] {
+            for _ in 0..F {
+                r.on_confirm_failed(P, t);
+            }
+        }
+        r.on_confirm_failed(P + 1, u64::MAX);
+        for _ in 0..F {
+            r.on_confirm_failed(P, u64::MAX);
+        }
+        assert_eq!(r.on_init(P, true, u64::MAX), RateVerdict::LockedOut);
+        r.on_confirm_failed(P, 0);
+        assert_eq!(r.on_init(P, true, 0), RateVerdict::LockedOut);
     }
 
     #[test]
@@ -789,6 +773,127 @@ mod tests {
         );
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Init,
+        Fail,
+        Establish,
+    }
+
+    #[derive(Default)]
+    struct FailureModel {
+        recent: Vec<u64>,
+        window: Vec<u64>,
+        locked_until: Option<u64>,
+        level: u32,
+    }
+
+    impl FailureModel {
+        fn locked(&self, now: u64) -> bool {
+            self.locked_until.is_some_and(|u| now <= u)
+        }
+
+        fn fail(&mut self, now: u64) {
+            self.recent.retain(|t| now - t < CONFIRM_FAIL_PERIOD_MS);
+            self.recent.push(now);
+            if self
+                .window
+                .first()
+                .is_some_and(|t| now - t >= CONFIRM_FAIL_LONG_PERIOD_MS)
+            {
+                self.window.clear();
+            }
+            self.window.push(now);
+            let over =
+                self.recent.len() >= FAILS || self.window.len() > CONFIRM_FAILS_LONG as usize;
+            if over && !self.locked(now) {
+                self.recent.clear();
+                let again = self
+                    .locked_until
+                    .is_some_and(|u| now <= u + LOCKOUT_ESCALATE_WINDOW_MS);
+                self.level = if again { self.level + 1 } else { 0 };
+                let ms = LOCKOUT_MS * 2u64.pow(self.level.min(10));
+                self.locked_until = Some(now + ms.min(LOCKOUT_MAX_MS));
+            }
+        }
+    }
+
+    /// Runs `ops` (peer, what, step) on a limiter and the model, which must agree after each.
+    fn locked_after_each(ops: impl IntoIterator<Item = (u64, Op, u64)>) -> Vec<bool> {
+        let mut r = RateLimiter::new();
+        let mut model: std::collections::HashMap<u64, FailureModel> = Default::default();
+        let mut now = T0;
+        ops.into_iter()
+            .map(|(p, op, dt)| {
+                now += dt;
+                match op {
+                    Op::Init => {}
+                    Op::Fail => {
+                        r.on_confirm_failed(p, now);
+                        model.entry(p).or_default().fail(now);
+                    }
+                    Op::Establish => {
+                        r.on_established(p);
+                        model.remove(&p);
+                    }
+                }
+                let locked = r.on_init(p, true, now) == RateVerdict::LockedOut;
+                assert_eq!(locked, model.get(&p).is_some_and(|m| m.locked(now)));
+                locked
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_failure_model_sees_a_lockout_and_its_end() {
+        let mut ops = vec![(P, Op::Fail, 1000); FAILS];
+        ops.extend([(P, Op::Init, 1000), (P, Op::Establish, 0)]);
+        let mut want = vec![false; FAILS - 1];
+        want.extend([true, true, false]);
+        assert_eq!(locked_after_each(ops), want);
+    }
+
+    /// Runs inits (peer, known, step) on a limiter, which must refuse a peer exactly when it has
+    /// spent its budget.
+    fn limited_at_each(ops: impl IntoIterator<Item = (u64, bool, u64)>) -> Vec<bool> {
+        let mut r = RateLimiter::new();
+        let mut allowed: std::collections::HashMap<u64, Vec<u64>> = Default::default();
+        let mut now = T0;
+        ops.into_iter()
+            .map(|(p, known, dt)| {
+                now += dt;
+                let times = allowed.entry(p).or_default();
+                times.retain(|t| now - t < RATE_INIT_PERIOD_MS);
+                let limited = times.len() >= PER_PEER;
+                let (want, spend) = if limited {
+                    (RateVerdict::PeerLimited, None)
+                } else {
+                    (RateVerdict::Allow, Some(now))
+                };
+                assert_eq!(r.on_init(p, known, now), want);
+                times.extend(spend);
+                limited
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_budget_model_sees_a_refusal_and_its_end() {
+        let mut ops = vec![(P, false, 0); PER_PEER + 1];
+        ops.push((P, false, RATE_INIT_PERIOD_MS));
+        let mut want = vec![false; PER_PEER];
+        want.extend([true, false]);
+        assert_eq!(limited_at_each(ops), want);
+    }
+
+    #[test]
+    fn a_full_table_keeps_the_budget_of_a_peer_still_asking() {
+        let others = (1..=2 * RATE_PEERS as u64).map(|i| (P + i, false, 100));
+        let ops = others.flat_map(|o| [o, (P, false, 100)]);
+        let limited = limited_at_each(ops);
+        assert!(limited.iter().skip(1).step_by(2).any(|l| *l));
+    }
+
     proptest! {
         #[test]
         fn proptest_rate_never_panics(
@@ -815,61 +920,25 @@ mod tests {
         #[test]
         fn proptest_lockouts_follow_the_failure_model(
             ops in proptest::collection::vec(
-                (0u64..40, 0u8..3, 0u64..3000, any::<bool>()),
+                (
+                    0u64..3,
+                    prop_oneof![2 => Just(Op::Init), 6 => Just(Op::Fail), 1 => Just(Op::Establish)],
+                    0u64..2000,
+                ),
                 0..600,
             ),
         ) {
-            let mut r = RateLimiter::new();
-            let mut failed_since_established = std::collections::HashSet::new();
-            let mut now = T0;
-            for (p, what, dt, known) in ops {
-                now += dt;
-                match what {
-                    0 => {
-                        let v = r.on_init(p, known, now);
-                        if !failed_since_established.contains(&p) {
-                            prop_assert_ne!(v, RateVerdict::LockedOut);
-                        }
-                        if v == RateVerdict::LockedOut {
-                            prop_assert_eq!(r.on_init(p, known, now), RateVerdict::LockedOut);
-                        }
-                    }
-                    1 => {
-                        r.on_confirm_failed(p, now);
-                        failed_since_established.insert(p);
-                    }
-                    _ => {
-                        r.on_established(p);
-                        failed_since_established.remove(&p);
-                        prop_assert_ne!(r.on_init(p, known, now), RateVerdict::LockedOut);
-                    }
-                }
-            }
+            locked_after_each(ops);
         }
 
         #[test]
-        fn proptest_per_peer_admissions_stay_within_budget(
+        fn proptest_per_peer_admissions_follow_the_budget(
             ops in proptest::collection::vec(
-                (0u64..RATE_PEERS as u64, 0u64..800, any::<bool>()),
+                (prop_oneof![3 => 0u64..3, 1 => 3u64..1000], any::<bool>(), 0u64..800),
                 0..800,
             ),
         ) {
-            let mut r = RateLimiter::new();
-            let mut allowed: std::collections::HashMap<u64, Vec<u64>> =
-                std::collections::HashMap::new();
-            let mut now = T0;
-            for (p, dt, known) in ops {
-                now += dt;
-                if r.on_init(p, known, now) == RateVerdict::Allow {
-                    allowed.entry(p).or_default().push(now);
-                }
-            }
-            let n = RATE_INIT_PER_PEER as usize;
-            for times in allowed.values() {
-                for w in times.windows(n + 1) {
-                    prop_assert!(w[n] - w[0] >= RATE_INIT_PERIOD_MS, "{times:?}");
-                }
-            }
+            limited_at_each(ops);
         }
     }
 }

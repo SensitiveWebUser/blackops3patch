@@ -9,7 +9,7 @@ use crate::geometry::{
     BUNDLE_MAX_PIECES, EntryRange, SendFrame, Transport, compact, expand, expanded_len, frame_into,
     send_frame, split_bundle,
 };
-use crate::handshake::{Established, HsMsg, Role, SessionKeys, initiator_start, respond};
+use crate::handshake::{Established, HsMsg, Role, initiator_start, respond};
 use crate::keys::ClassKey;
 use crate::limits::{
     BUNDLE_ENTRY_HDR, DG_LIMIT_IP, DG_SEND_BUF, IM_DATA_MAX, LOBBY_MEMBERS_MAX, TRAILER,
@@ -68,41 +68,15 @@ fn idx_peer(i: u32) -> u32 {
 fn tables() -> (SessionTable, SessionTable) {
     let (mut a, mut b) = (SessionTable::new(), SessionTable::new());
     for i in 0..LOBBY_MEMBERS_MAX as u32 {
-        let k = |x: u8| ClassKey::from_bytes([x ^ i as u8; 16]);
-        let est = |role, idx_l, idx_p, peer, keys| Established {
-            role,
-            peer,
-            idx_local: idx_l,
-            idx_peer: idx_p,
-            keys,
+        let keys = |k: [u8; 4]| k.map(|x| [x ^ i as u8; 16]);
+        let (p, il, ip) = (peer(i), idx_local(i), idx_peer(i));
+        let ea = Established::for_test(p, il, ip, keys([1, 2, 3, 4]));
+        let eb = Established {
+            role: Role::Responder,
+            ..Established::for_test(p, ip, il, keys([2, 1, 4, 3]))
         };
-        let ka = SessionKeys {
-            dg_send: k(1),
-            dg_recv: k(2),
-            im_send: k(3),
-            im_recv: k(4),
-        };
-        let kb = SessionKeys {
-            dg_send: k(2),
-            dg_recv: k(1),
-            im_send: k(4),
-            im_recv: k(3),
-        };
-        let p = peer(i);
-        a.install(
-            est(Role::Initiator, idx_local(i), idx_peer(i), p, ka),
-            0,
-            Kind::Member,
-            1,
-        )
-        .unwrap();
-        b.install(
-            est(Role::Responder, idx_peer(i), idx_local(i), p, kb),
-            0,
-            Kind::Member,
-            1,
-        )
-        .unwrap();
+        a.install(ea, 0, Kind::Member, 1).unwrap();
+        b.install(eb, 0, Kind::Member, 1).unwrap();
     }
     (a, b)
 }
@@ -317,11 +291,13 @@ fn scalar(n: u8) -> Scalar32 {
 #[ignore = "benchmark"]
 fn bench_cpace_initiator_jobs() {
     let (_, init) = initiator_start(LOCAL, peer(0), 7, Mode::Password, b"pw", scalar(1));
-    let (reply, _) = respond(peer(0), LOCAL, &init, 9, Mode::Password, b"pw", scalar(2)).unwrap();
+    let reply = respond(peer(0), LOCAL, &init, 9, Mode::Password, b"pw", scalar(2))
+        .unwrap()
+        .reply_bytes();
     time("cpace_initiator_jobs (2)", 2_000, || {
         let (st, m) = initiator_start(LOCAL, peer(0), 7, Mode::Password, b"pw", scalar(1));
         black_box(m);
-        let (confirm, _) = st.on_reply(black_box(&reply)).ok().unwrap();
+        let confirm = st.on_reply(black_box(&reply)).ok().unwrap().confirm_bytes();
         assert!(matches!(confirm, HsMsg::Confirm { .. }));
     });
 }

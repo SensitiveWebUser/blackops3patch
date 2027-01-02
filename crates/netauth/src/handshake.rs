@@ -244,8 +244,7 @@ pub struct SessionKeys {
 
 type Tag = Zeroizing<[u8; 16]>;
 
-/// `M(key, parts...)` for a keyed MAC with an `N`-byte output; `None` fails the handshake, never
-/// a default. The library's copy of the output is wiped.
+/// The keyed MAC `M` over `parts`. `None` must fail the handshake, never become a default.
 fn keyed<M: KeyInit + Update + FixedOutput, const N: usize>(
     key: &[u8],
     parts: &[&[u8]],
@@ -321,6 +320,27 @@ pub struct Established {
     pub keys: SessionKeys,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Established {
+    /// An initiator's session with chosen keys: datagram send and receive, then instant message
+    /// send and receive.
+    pub fn for_test(peer: u64, idx_local: u32, idx_peer: u32, keys: [[u8; 16]; 4]) -> Self {
+        let [dg_send, dg_recv, im_send, im_recv] = keys.map(ClassKey::from_bytes);
+        Self {
+            role: Role::Initiator,
+            peer,
+            idx_local,
+            idx_peer,
+            keys: SessionKeys {
+                dg_send,
+                dg_recv,
+                im_send,
+                im_recv,
+            },
+        }
+    }
+}
+
 impl fmt::Debug for Established {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Established")
@@ -390,7 +410,7 @@ impl InitStart {
         self.peer
     }
 
-    pub fn on_reply(self, reply: &HsMsg) -> Result<(HsMsg, AwaitAccept), Routed<Self, HsFail>> {
+    pub fn on_reply(self, reply: &HsMsg) -> Result<AwaitAccept, Routed<Self, HsFail>> {
         let (idx_r, yb) = match *reply {
             HsMsg::Reply { idx_i, idx_r, yb } if idx_i == self.idx_i && idx_r != 0 => (idx_r, yb),
             HsMsg::Reject { idx_i, reason, .. } if idx_i == self.idx_i => {
@@ -402,15 +422,14 @@ impl InitStart {
         let k = cpace::shared(&self.y_a, &yb).map_err(|e| fail(HsFail::Cpace(e)))?;
         let isk = isk_for(&self.sid, &k, &self.ya, &yb, idx_r);
         let (keys, mac_i, mac_r) = expand(&isk, &self.ya, &yb, Role::Initiator).map_err(fail)?;
-        let st = AwaitAccept {
+        Ok(AwaitAccept {
             peer: self.peer,
             idx_i: self.idx_i,
             idx_r,
             keys,
             mac_i,
             mac_r,
-        };
-        Ok((st.confirm_bytes(), st))
+        })
     }
 }
 
@@ -438,7 +457,7 @@ impl AwaitAccept {
         self.peer
     }
 
-    /// A tag verifying under these on our index proves the responder installed: implicit `Accept`.
+    /// Datagram, then instant message. A tag that verifies under one counts as `Accept`.
     pub fn recv_keys(&self) -> (&ClassKey, &ClassKey) {
         (&self.keys.dg_recv, &self.keys.im_recv)
     }
@@ -504,7 +523,7 @@ pub fn respond(
     mode: Mode,
     prs: &[u8],
     y: Scalar32,
-) -> Result<(HsMsg, AwaitConfirm), HsFail> {
+) -> Result<AwaitConfirm, HsFail> {
     let HsMsg::Init { idx_i, ya } = *init else {
         return Err(HsFail::Unexpected);
     };
@@ -517,7 +536,7 @@ pub fn respond(
     let yb = cpace::public(&y, &g);
     let isk = isk_for(&sid, &k, &ya, &yb, idx_r);
     let (keys, mac_i, mac_r) = expand(&isk, &ya, &yb, Role::Responder)?;
-    let st = AwaitConfirm {
+    Ok(AwaitConfirm {
         peer,
         idx_i,
         idx_r,
@@ -525,8 +544,7 @@ pub fn respond(
         yb,
         mac_i,
         mac_r,
-    };
-    Ok((st.reply_bytes(), st))
+    })
 }
 
 impl AwaitConfirm {
@@ -546,7 +564,7 @@ impl AwaitConfirm {
         }
     }
 
-    pub fn accept_bytes(&self) -> HsMsg {
+    fn accept_bytes(&self) -> HsMsg {
         HsMsg::Accept {
             idx_i: self.idx_i,
             idx_r: self.idx_r,
@@ -554,8 +572,8 @@ impl AwaitConfirm {
         }
     }
 
-    /// Checks the `Confirm`; a failing tag ends it with a `Reject` revealing whether we have a
-    /// password. The state rides back in the error and cannot be boxed without an allocator.
+    /// Checks the `Confirm`. A failing tag ends it with a `Reject` that says whether we have a
+    /// password.
     #[allow(clippy::result_large_err)]
     pub fn on_confirm(
         self,
@@ -686,7 +704,7 @@ mod tests {
         assert_eq!(ka.expose(), hex32(tv.k));
         assert_eq!(kb.expose(), hex32(tv.k));
         let isk = isk_for(&sid, &ka, &pa, &pb, IDX_R);
-        assert_eq!(isk.expose().to_vec(), hex(tv.isk));
+        assert_eq!(isk.bytes().to_vec(), hex(tv.isk));
         let (ki, mac_i, mac_r) = expand(&isk, &pa, &pb, Role::Initiator).unwrap();
         let (kr, mac_i2, mac_r2) = expand(&isk, &pa, &pb, Role::Responder).unwrap();
         assert_eq!(mac_i.to_vec(), hex(tv.mac_i));
@@ -856,14 +874,30 @@ mod tests {
 
         #[test]
         fn proptest_decode_roundtrips(
-            kind in 0u8..=7,
-            tail in proptest::collection::vec(any::<u8>(), 0..=60),
+            (kind, len) in prop_oneof![
+                Just((KIND_INIT, HS_INIT)),
+                Just((KIND_REPLY, HS_REPLY)),
+                Just((KIND_CONFIRM, HS_CONFIRM)),
+                Just((KIND_ACCEPT, HS_ACCEPT)),
+                Just((KIND_REJECT, HS_REJECT)),
+            ],
+            idx in 1u32..,
+            second in any::<u32>(),
+            reason in 1u8..=4,
+            tail in any::<[u8; HS_MAX]>(),
         ) {
             let mut b = vec![HS_VERSION, kind, 0, 0];
+            b.extend_from_slice(&idx.to_le_bytes());
+            let second = if kind == KIND_INIT { second } else { second.max(1) };
+            b.extend_from_slice(&second.to_le_bytes());
             b.extend_from_slice(&tail);
-            if let Ok(m) = HsMsg::decode(&b) {
-                prop_assert_eq!(enc(&m), b);
+            b.truncate(len);
+            if kind == KIND_REJECT {
+                b[len - 1] = reason;
             }
+            let m = HsMsg::decode(&b);
+            prop_assert!(m.is_ok(), "{m:?}");
+            prop_assert_eq!(m.map(|m| enc(&m)), Ok(b));
         }
     }
 
@@ -875,9 +909,11 @@ mod tests {
     fn run(mode_i: Mode, prs_i: &[u8], mode_r: Mode, prs_r: &[u8]) -> Outcome {
         let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, mode_i, prs_i, ya());
         let init = HsMsg::decode(&enc(&init)).unwrap();
-        let (reply, st_r) = respond(XUID_R, XUID_I, &init, IDX_R, mode_r, prs_r, yb()).unwrap();
+        let st_r = respond(XUID_R, XUID_I, &init, IDX_R, mode_r, prs_r, yb()).unwrap();
+        let reply = st_r.reply_bytes();
         let reply = HsMsg::decode(&enc(&reply)).unwrap();
-        let (confirm, st_a) = st_i.on_reply(&reply).unwrap();
+        let st_a = st_i.on_reply(&reply).unwrap();
+        let confirm = st_a.confirm_bytes();
         let confirm = HsMsg::decode(&enc(&confirm)).unwrap();
         match st_r.on_confirm(&confirm, mode_r == Mode::Password) {
             Ok((accept, est_r)) => {
@@ -940,10 +976,18 @@ mod tests {
         prs_r: &[u8],
     ) -> ([u8; 16], [u8; 16]) {
         let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, mode_i, prs_i, ya());
-        let (reply, st_r) = respond(XUID_R, XUID_I, &init, IDX_R, mode_r, prs_r, yb()).unwrap();
-        let (confirm, _) = st_i.on_reply(&reply).unwrap();
+        let st_r = respond(XUID_R, XUID_I, &init, IDX_R, mode_r, prs_r, yb()).unwrap();
+        let reply = st_r.reply_bytes();
+        let confirm = st_i.on_reply(&reply).unwrap().confirm_bytes();
         let mac = mac_of(&confirm);
         (mac, *st_r.mac_i)
+    }
+
+    fn answered(mode: Mode, prs: &[u8]) -> (InitStart, HsMsg, HsMsg, AwaitConfirm) {
+        let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, mode, prs, ya());
+        let st_r = respond(XUID_R, XUID_I, &init, IDX_R, mode, prs, yb()).unwrap();
+        let reply = st_r.reply_bytes();
+        (st_i, init, reply, st_r)
     }
 
     #[test]
@@ -999,8 +1043,7 @@ mod tests {
     #[test]
     fn reply_has_no_flags_and_is_identical_shape_for_both_modes() {
         let reply_for = |mode, prs: &[u8]| {
-            let (_, init) = initiator_start(XUID_I, XUID_R, IDX_I, mode, prs, ya());
-            let (reply, _) = respond(XUID_R, XUID_I, &init, IDX_R, mode, prs, yb()).unwrap();
+            let (_, _, reply, _) = answered(mode, prs);
             enc(&reply)
         };
         let r0 = reply_for(Mode::NoPassword, b"");
@@ -1054,11 +1097,13 @@ mod tests {
             (Mode::NoPassword, &b""[..]),
             (Mode::Password, &b"password"[..]),
         ] {
-            let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, mode, prs, ya());
-            let (reply, st_r) = respond(XUID_R, XUID_I, &init, IDX_R, mode, prs, yb()).unwrap();
+            let (st_i, _, reply, st_r) = answered(mode, prs);
             let g = cpace::generator(mode, prs, &cpace::sid(XUID_I, XUID_R, IDX_I));
             let fake = cpace::public(&other_scalar(), &g);
-            let (confirm, _) = st_i.on_reply(&with_yb(&reply, fake)).unwrap();
+            let confirm = st_i
+                .on_reply(&with_yb(&reply, fake))
+                .unwrap()
+                .confirm_bytes();
             assert_eq!(
                 failed(
                     st_r.on_confirm(&confirm, mode == Mode::Password)
@@ -1072,7 +1117,7 @@ mod tests {
         for (guess, wins) in [(&b"letmein"[..], false), (&b"password"[..], true)] {
             let (st_i, init) =
                 initiator_start(XUID_I, XUID_R, IDX_I, Mode::Password, b"password", ya());
-            let (reply, att) = respond(
+            let att = respond(
                 XUID_R,
                 XUID_I,
                 &init,
@@ -1082,7 +1127,9 @@ mod tests {
                 other_scalar(),
             )
             .unwrap();
-            let (confirm, st_a) = st_i.on_reply(&reply).unwrap();
+            let reply = att.reply_bytes();
+            let st_a = st_i.on_reply(&reply).unwrap();
+            let confirm = st_a.confirm_bytes();
             let forged = att.accept_bytes();
             match att.on_confirm(&confirm, true) {
                 Ok((accept, _)) => {
@@ -1109,9 +1156,10 @@ mod tests {
         let y_m = || Scalar32::from_random([0x37; 32]);
         for g1 in [&b"password"[..], b"hunter2"] {
             let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, Mode::Password, truth, ya());
-            let (reply, _) =
-                respond(XUID_R, XUID_I, &init, IDX_R, Mode::Password, g1, y_m()).unwrap();
-            let (confirm, _) = st_i.on_reply(&reply).unwrap();
+            let reply = respond(XUID_R, XUID_I, &init, IDX_R, Mode::Password, g1, y_m())
+                .unwrap()
+                .reply_bytes();
+            let confirm = st_i.on_reply(&reply).unwrap().confirm_bytes();
             let observed = mac_of(&confirm);
             let pa = ya_of(&init);
             let sid = cpace::sid(XUID_I, XUID_R, IDX_I);
@@ -1143,7 +1191,7 @@ mod tests {
             let pa = cpace::public(&ya(), &g);
             let pb = cpace::public(&yb(), &g);
             let k = cpace::shared(&ya(), &pb).unwrap();
-            isk_for(&sid, &k, &pa, &pb, IDX_R).expose()
+            *isk_for(&sid, &k, &pa, &pb, IDX_R).bytes()
         };
         let base = isk_with(XUID_I, XUID_R, IDX_I);
         assert_eq!(base.to_vec(), hex(TV_MODE0.isk));
@@ -1156,8 +1204,9 @@ mod tests {
             (Mode::Password, &b"password"[..]),
         ] {
             let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, mode, prs, ya());
-            let (reply, st_r) = respond(XUID_R, XUID_I + 1, &init, IDX_R, mode, prs, yb()).unwrap();
-            let (confirm, _) = st_i.on_reply(&reply).unwrap();
+            let st_r = respond(XUID_R, XUID_I + 1, &init, IDX_R, mode, prs, yb()).unwrap();
+            let reply = st_r.reply_bytes();
+            let confirm = st_i.on_reply(&reply).unwrap().confirm_bytes();
             assert_eq!(
                 failed(st_r.on_confirm(&confirm, false).unwrap_err()).1,
                 HsFail::Confirm
@@ -1167,16 +1216,14 @@ mod tests {
 
     #[test]
     fn transcript_binds_idx_r() {
-        let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, Mode::NoPassword, b"", ya());
-        let (reply, st_r) =
-            respond(XUID_R, XUID_I, &init, IDX_R, Mode::NoPassword, b"", yb()).unwrap();
+        let (st_i, _, reply, st_r) = answered(Mode::NoPassword, b"");
         let pb = yb_of(&reply);
         let moved = HsMsg::Reply {
             idx_i: IDX_I,
             idx_r: IDX_R + 1,
             yb: pb,
         };
-        let (confirm, _) = st_i.on_reply(&moved).unwrap();
+        let confirm = st_i.on_reply(&moved).unwrap().confirm_bytes();
         let mac = mac_of(&confirm);
         let relabelled = HsMsg::Confirm {
             idx_i: IDX_I,
@@ -1191,19 +1238,9 @@ mod tests {
 
     #[test]
     fn reflection_refused() {
-        let (st_i, init) =
-            initiator_start(XUID_I, XUID_R, IDX_I, Mode::Password, b"password", ya());
-        let (reply, _) = respond(
-            XUID_R,
-            XUID_I,
-            &init,
-            IDX_R,
-            Mode::Password,
-            b"password",
-            yb(),
-        )
-        .unwrap();
-        let (confirm, st_a) = st_i.on_reply(&reply).unwrap();
+        let (st_i, _, reply, _) = answered(Mode::Password, b"password");
+        let st_a = st_i.on_reply(&reply).unwrap();
+        let confirm = st_a.confirm_bytes();
         assert_eq!(
             failed(st_a.on_accept(&as_accept(&confirm)).unwrap_err()),
             HsFail::Confirm
@@ -1217,25 +1254,31 @@ mod tests {
             idx_r: IDX_I,
             yb: pa,
         };
-        let (confirm, st_a) = st_i.on_reply(&mirrored).unwrap();
+        let st_a = st_i.on_reply(&mirrored).unwrap();
+        let confirm = st_a.confirm_bytes();
         assert_eq!(
             failed(st_a.on_accept(&as_accept(&confirm)).unwrap_err()),
             HsFail::Confirm
         );
 
-        let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, Mode::NoPassword, b"", ya());
-        let (reply, st_r) =
-            respond(XUID_R, XUID_I, &init, IDX_R, Mode::NoPassword, b"", yb()).unwrap();
-        let (confirm, st_a) = st_i.on_reply(&reply).unwrap();
+        let (st_i, _, reply, st_r) = answered(Mode::NoPassword, b"");
+        let st_a = st_i.on_reply(&reply).unwrap();
+        let confirm = st_a.confirm_bytes();
         let st_a = not_mine(st_a.on_accept(&confirm).unwrap_err());
         st_a.on_accept(&st_r.accept_bytes()).unwrap();
     }
 
     #[test]
+    fn hashers_wipe_on_drop() {
+        fn wipes<T: zeroize::ZeroizeOnDrop>() {}
+        wipes::<sha2::Sha512>();
+        wipes::<Blake2bMac<U16>>();
+        wipes::<Blake2bMac<U32>>();
+    }
+
+    #[test]
     fn role_confusion_refused() {
-        let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, Mode::NoPassword, b"", ya());
-        let (reply, st_r) =
-            respond(XUID_R, XUID_I, &init, IDX_R, Mode::NoPassword, b"", yb()).unwrap();
+        let (st_i, init, reply, st_r) = answered(Mode::NoPassword, b"");
         let mac_r = mac_of(&st_r.accept_bytes());
         let swapped = HsMsg::Confirm {
             idx_i: IDX_I,
@@ -1246,17 +1289,6 @@ mod tests {
             failed(st_r.on_confirm(&swapped, false).unwrap_err()).1,
             HsFail::Confirm
         );
-
-        let sid = cpace::sid(XUID_I, XUID_R, IDX_I);
-        let g = cpace::generator(Mode::NoPassword, b"", &sid);
-        let pa = cpace::public(&ya(), &g);
-        let pb = cpace::public(&yb(), &g);
-        let k = cpace::shared(&ya(), &pb).unwrap();
-        let isk = isk_for(&sid, &k, &pa, &pb, IDX_R);
-        let (a, _, _) = expand(&isk, &pa, &pb, Role::Initiator).unwrap();
-        let (b, _, _) = expand(&isk, &pa, &pb, Role::Initiator).unwrap();
-        assert_ne!(a.dg_send.expose(), b.dg_recv.expose());
-        assert_ne!(a.im_send.expose(), b.im_recv.expose());
 
         assert_eq!(
             respond(XUID_R, XUID_I, &reply, IDX_R, Mode::NoPassword, b"", yb()).unwrap_err(),
@@ -1329,10 +1361,8 @@ mod tests {
     }
 
     fn await_accept() -> (AwaitAccept, HsMsg) {
-        let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, Mode::NoPassword, b"", ya());
-        let (reply, st_r) =
-            respond(XUID_R, XUID_I, &init, IDX_R, Mode::NoPassword, b"", yb()).unwrap();
-        let (_, st_a) = st_i.on_reply(&reply).unwrap();
+        let (st_i, _, reply, st_r) = answered(Mode::NoPassword, b"");
+        let st_a = st_i.on_reply(&reply).unwrap();
         (st_a, st_r.accept_bytes())
     }
 
@@ -1392,11 +1422,9 @@ mod tests {
 
     #[test]
     fn confirm_routing_errors_send_nothing() {
-        let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, Mode::Password, b"pw", ya());
-        let (reply, st_r) =
-            respond(XUID_R, XUID_I, &init, IDX_R, Mode::Password, b"pw", yb()).unwrap();
-        assert_eq!(st_r.peer(), XUID_I);
-        let (confirm, _) = st_i.on_reply(&reply).unwrap();
+        let (st_i, init, reply, st_r) = answered(Mode::Password, b"pw");
+        assert_eq!((st_r.peer(), st_r.idx()), (XUID_I, (IDX_I, IDX_R)));
+        let confirm = st_i.on_reply(&reply).unwrap().confirm_bytes();
         let mac = mac_of(&confirm);
         let mut st_r = st_r;
         for m in [
@@ -1455,29 +1483,6 @@ mod tests {
     }
 
     #[test]
-    fn resends_are_the_same_messages() {
-        let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, Mode::NoPassword, b"", ya());
-        let (reply, st_r) =
-            respond(XUID_R, XUID_I, &init, IDX_R, Mode::NoPassword, b"", yb()).unwrap();
-        assert_eq!(st_r.reply_bytes(), reply);
-        assert_eq!(st_r.idx(), (IDX_I, IDX_R));
-        let (confirm, st_a) = st_i.on_reply(&reply).unwrap();
-        assert_eq!(st_a.confirm_bytes(), confirm);
-    }
-
-    #[test]
-    fn stored_accept_bytes_equal_the_accept_sent() {
-        let (st_i, init) = initiator_start(XUID_I, XUID_R, IDX_I, Mode::NoPassword, b"", ya());
-        let (reply, st_r) =
-            respond(XUID_R, XUID_I, &init, IDX_R, Mode::NoPassword, b"", yb()).unwrap();
-        let (confirm, _) = st_i.on_reply(&reply).unwrap();
-        let stored = st_r.accept_bytes();
-        let (accept, _) = st_r.on_confirm(&confirm, false).unwrap();
-        assert_eq!(accept, stored);
-        assert_eq!(enc(&accept), enc(&stored));
-    }
-
-    #[test]
     fn confirm_eq_is_exact() {
         let a = [0x5au8; 16];
         assert!(confirm_eq(&a, &a));
@@ -1506,21 +1511,11 @@ mod tests {
 
     #[test]
     fn secrets_debug_redacted() {
-        let (st_i, init) =
-            initiator_start(XUID_I, XUID_R, IDX_I, Mode::Password, b"password", ya());
-        let (reply, st_r) = respond(
-            XUID_R,
-            XUID_I,
-            &init,
-            IDX_R,
-            Mode::Password,
-            b"password",
-            yb(),
-        )
-        .unwrap();
+        let (st_i, init, reply, st_r) = answered(Mode::Password, b"password");
         assert_eq!(format!("{st_i:?}"), "InitStart(..)");
         assert_eq!(format!("{st_r:?}"), "AwaitConfirm(..)");
-        let (confirm, st_a) = st_i.on_reply(&reply).unwrap();
+        let st_a = st_i.on_reply(&reply).unwrap();
+        let confirm = st_a.confirm_bytes();
         assert_eq!(format!("{st_a:?}"), "AwaitAccept(..)");
         let (accept, est) = st_r.on_confirm(&confirm, true).unwrap();
         assert_eq!(format!("{est:?}"), "Established { role: Responder, .. }");

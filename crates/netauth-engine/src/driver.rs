@@ -14,7 +14,7 @@ use netauth::limits::{
 use netauth::pool::{RespPick, RespView, pick_resp_slot};
 use netauth::rate::{RateLimiter, RateVerdict};
 use netauth::session::{InstallError, Kind, SessionTable, SlotRef};
-use netauth::slot::{Slot, words};
+use netauth::slot::{Slot, put, put_new, words};
 use zeroize::Zeroizing;
 
 use crate::class::PeerAuthClass;
@@ -102,6 +102,13 @@ impl Ensure {
             Err(r) => Ensure::Refused(r),
         }
     }
+
+    pub fn refusal(self) -> Option<Refusal> {
+        match self {
+            Ensure::Refused(r) => Some(r),
+            Ensure::Live | Ensure::Pending | Ensure::Started => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -114,29 +121,20 @@ pub enum FailKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum HsEvent {
-    Established {
-        peer: u64,
-    },
-    Failed {
-        peer: u64,
-        why: FailKind,
-        join_target: bool,
-    },
+pub struct Failure {
+    pub peer: u64,
+    pub why: FailKind,
+    pub join_target: bool,
+    pub current: bool,
 }
 
-impl core::fmt::Debug for HsEvent {
+impl core::fmt::Debug for Failure {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            HsEvent::Established { .. } => f.write_str("Established"),
-            HsEvent::Failed {
-                why, join_target, ..
-            } => f
-                .debug_struct("Failed")
-                .field("why", why)
-                .field("join_target", join_target)
-                .finish_non_exhaustive(),
-        }
+        f.debug_struct("Failure")
+            .field("why", &self.why)
+            .field("join_target", &self.join_target)
+            .field("current", &self.current)
+            .finish_non_exhaustive()
     }
 }
 
@@ -263,7 +261,7 @@ pub struct Driver {
     member_upgrade: Option<u64>,
     next_gen: u32,
     extra: [Option<HsSend>; EXTRA_MAX],
-    events: [Option<HsEvent>; EVENTS_MAX],
+    events: [Option<Failure>; EVENTS_MAX],
     notes: [Option<Note>; NOTES_MAX],
     story: [Option<(u64, Event)>; STORY_MAX],
     story_lost: u32,
@@ -274,19 +272,23 @@ pub struct Driver {
     table_changed: bool,
 }
 
+pub struct Cx<'a> {
+    pub local: u64,
+    pub now_ms: u64,
+    pub prs: &'a PrsState,
+    pub rings: &'a Rings,
+    pub rng: &'a dyn Rng,
+}
+
+#[derive(Clone, Copy)]
+pub struct Lobby<'a> {
+    pub is_member: &'a dyn Fn(u64) -> bool,
+    pub nick: &'a dyn Fn(u64) -> Nick,
+}
+
 impl Default for Driver {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-fn put<T: Copy>(arr: &mut [Option<T>], v: T) -> bool {
-    match arr.iter_mut().find(|s| s.is_none()) {
-        Some(free) => {
-            *free = Some(v);
-            true
-        }
-        None => false,
     }
 }
 
@@ -294,7 +296,7 @@ fn take_all<T: Copy, const N: usize>(arr: &mut [Option<T>; N]) -> [Option<T>; N]
     core::mem::replace(arr, [None; N])
 }
 
-fn fresh_scalar(rng: &impl Rng) -> Option<Zeroizing<[u8; 32]>> {
+fn fresh_scalar(rng: &dyn Rng) -> Option<Zeroizing<[u8; 32]>> {
     for _ in 0..2 {
         let mut y = Zeroizing::new([0u8; 32]);
         if !rng.fill(y.as_mut_slice()) {
@@ -310,12 +312,7 @@ fn fresh_scalar(rng: &impl Rng) -> Option<Zeroizing<[u8; 32]>> {
 
 fn prs_for(prs: &PrsState, remembered: Option<u32>) -> Option<(PrsCopy, bool)> {
     let _l = leaf(LockId::Prs);
-    if let Some(g) = remembered
-        && let Some(c) = prs.by_gen(g)
-    {
-        return Some((c, true));
-    }
-    prs.current().map(|c| (c, false))
+    prs.remembered_or_current(remembered)
 }
 
 impl Driver {
@@ -352,16 +349,10 @@ impl Driver {
     }
 
     pub fn tell(&mut self, peer: u64, e: Event) {
-        if !put(&mut self.story, (peer, e)) {
-            self.story_lost = self.story_lost.saturating_add(1);
-        }
+        count_lost(&mut self.story_lost, put(&mut self.story, (peer, e)));
     }
 
-    fn event(&mut self, e: HsEvent) {
-        count_lost(&mut self.lost.events, put(&mut self.events, e));
-    }
-
-    /// A lost reject is covered by the peer's own resend.
+    /// Queues a one-off message to `peer`. With no room it is dropped and counted as lost.
     fn send_extra(&mut self, peer: u64, m: &HsMsg) {
         count_lost(
             &mut self.lost.rejects,
@@ -375,8 +366,8 @@ impl Driver {
         g
     }
 
-    /// A password change clears our recorded failures: they were guesses with the old password.
-    /// Whether this replaces an earlier generation.
+    /// Notes the password generation in use; a new one clears our recorded failures. Returns
+    /// whether it replaced an earlier one.
     pub fn note_password(&mut self, pw_gen: u32) -> bool {
         if self.own_pw_gen == Some(pw_gen) {
             return false;
@@ -388,8 +379,8 @@ impl Driver {
         changed
     }
 
-    /// After a password change: ends the sessions and handshakes of everyone who is neither a
-    /// member nor being joined. They got them without the new password.
+    /// Ends the sessions and handshakes of everyone who is neither a member nor being joined. For
+    /// use after a password change.
     pub fn end_strangers(
         &mut self,
         table: &mut SessionTable,
@@ -424,7 +415,7 @@ impl Driver {
             || self.resp.iter().flatten().any(|s| s.idx_r == idx)
     }
 
-    fn fresh_index(&self, table: &SessionTable, rng: &impl Rng) -> Option<u32> {
+    fn fresh_index(&self, table: &SessionTable, rng: &dyn Rng) -> Option<u32> {
         for _ in 0..INDEX_TRIES {
             let mut b = [0u8; 4];
             if !rng.fill(&mut b) {
@@ -440,18 +431,10 @@ impl Driver {
 
     /// Also starts a rekey, or replaces a session the peer may have lost; the old session carries
     /// traffic until its successor installs.
-    #[allow(clippy::too_many_arguments)]
-    pub fn ensure(
-        &mut self,
-        local: u64,
-        peer: u64,
-        now_ms: u64,
-        prs: &PrsState,
-        table: &SessionTable,
-        rings: &Rings,
-        rng: &impl Rng,
-    ) -> Ensure {
-        if peer == 0 || peer == local {
+    pub fn ensure(&mut self, cx: &Cx<'_>, peer: u64, table: &SessionTable) -> Ensure {
+        let now_ms = cx.now_ms;
+        if peer == 0 || peer == cx.local {
+            self.note(Note::Refusal(Refusal::LocalBusy));
             return Ensure::Refused(Refusal::LocalBusy);
         }
         let live = table.live_for(peer).map(|(_, s)| s);
@@ -461,7 +444,7 @@ impl Driver {
         let r = if self.init_at(peer).is_some() {
             Ensure::Pending
         } else {
-            Ensure::from_start(self.start(local, peer, now_ms, prs, table, rings, rng))
+            Ensure::from_start(self.start(cx, peer, table))
         };
         match live {
             Some(s) => {
@@ -474,17 +457,8 @@ impl Driver {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn start(
-        &mut self,
-        local: u64,
-        peer: u64,
-        now_ms: u64,
-        prs: &PrsState,
-        table: &SessionTable,
-        rings: &Rings,
-        rng: &impl Rng,
-    ) -> Result<(), Refusal> {
+    fn start(&mut self, cx: &Cx<'_>, peer: u64, table: &SessionTable) -> Result<(), Refusal> {
+        let now_ms = cx.now_ms;
         let refuse = |d: &mut Self, r: Refusal| {
             d.note(Note::Refusal(r));
             Err(r)
@@ -492,7 +466,7 @@ impl Driver {
         let Some(at) = self.init.iter().position(Slot::is_none) else {
             return refuse(self, Refusal::LocalBusy);
         };
-        let Some((copy, remembered)) = prs_for(prs, table.remembered_gen(peer, now_ms)) else {
+        let Some((copy, remembered)) = prs_for(cx.prs, table.remembered_gen(peer, now_ms)) else {
             return refuse(self, Refusal::LockBusy);
         };
         let spare = table.live_for(peer).is_some();
@@ -514,7 +488,7 @@ impl Driver {
                 return refuse(self, Refusal::LocalBusy);
             }
         }
-        let (Some(idx_i), Some(y)) = (self.fresh_index(table, rng), fresh_scalar(rng)) else {
+        let (Some(idx_i), Some(y)) = (self.fresh_index(table, cx.rng), fresh_scalar(cx.rng)) else {
             return refuse(self, Refusal::LocalBusy);
         };
         let Ok(slot) = u8::try_from(at) else {
@@ -525,16 +499,16 @@ impl Driver {
         let job = Job::InitStart {
             slot,
             slot_gen,
-            local,
+            local: cx.local,
             peer,
             idx_i,
             prs: copy,
             y,
         };
-        if rings.initiator.try_push(job).is_err() {
+        if cx.rings.initiator.try_push(job).is_err() {
             return refuse(self, Refusal::LocalBusy);
         }
-        rings.wake();
+        cx.rings.wake();
         let join_target = self.is_join_target(peer);
         if let Some(s) = self.init.get_mut(at) {
             *s = Slot::Full(InitSlot {
@@ -560,19 +534,10 @@ impl Driver {
         Ok(())
     }
 
-    /// An unknown index from `peer` may mean it restarted: rehandshake unless recent
-    /// authenticated traffic (forgery or late packet) or a recent hint says otherwise.
-    #[allow(clippy::too_many_arguments)]
-    pub fn hint_unknown_index(
-        &mut self,
-        local: u64,
-        peer: u64,
-        now_ms: u64,
-        prs: &PrsState,
-        table: &SessionTable,
-        rings: &Rings,
-        rng: &impl Rng,
-    ) -> Ensure {
+    /// After an unknown index from `peer`: starts a handshake, unless the peer was authenticated or
+    /// hinted at recently.
+    pub fn hint_unknown_index(&mut self, cx: &Cx<'_>, peer: u64, table: &SessionTable) -> Ensure {
+        let now_ms = cx.now_ms;
         if table
             .live_for(peer)
             .is_some_and(|(_, s)| s.recent_auth(now_ms))
@@ -602,10 +567,13 @@ impl Driver {
                 .min_by_key(|(_, h)| h.map(|(_, t)| t))
                 .map_or(0, |(i, _)| i),
         };
-        if let Some(h) = self.last_hint.get_mut(at) {
+        let r = self.start(cx, peer, table);
+        if r != Err(Refusal::LockBusy)
+            && let Some(h) = self.last_hint.get_mut(at)
+        {
             *h = Some((peer, now_ms));
         }
-        Ensure::from_start(self.start(local, peer, now_ms, prs, table, rings, rng))
+        Ensure::from_start(r)
     }
 
     pub fn mark_join_target(&mut self, peer: u64) {
@@ -646,70 +614,49 @@ impl Driver {
         self.member_upgrade.take()
     }
 
-    fn kind_for(&self, peer: u64, join_target: bool, is_member: &impl Fn(u64) -> bool) -> Kind {
-        if join_target || self.is_join_target(peer) || is_member(peer) {
+    fn kind_for(&self, peer: u64, join_target: bool, lobby: Lobby<'_>) -> Kind {
+        if join_target || self.is_join_target(peer) || (lobby.is_member)(peer) {
             Kind::Member
         } else {
             Kind::Query
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn on_message(
         &mut self,
-        local: u64,
+        cx: &Cx<'_>,
         sender: u64,
         data: &[u8],
-        now_ms: u64,
-        prs: &PrsState,
         table: &mut SessionTable,
-        rings: &Rings,
-        rng: &impl Rng,
-        is_member: &impl Fn(u64) -> bool,
-        nick: &impl Fn(u64) -> Nick,
+        lobby: Lobby<'_>,
     ) -> Result<(), PeerAuthClass> {
-        if sender == 0 || sender == local {
+        if sender == 0 || sender == cx.local {
             return Ok(());
         }
         let msg = HsMsg::decode(data).map_err(|_| PeerAuthClass::HandshakeMalformed)?;
         match msg {
-            HsMsg::Init { idx_i, .. } => {
-                self.on_init(local, sender, msg, idx_i, now_ms, prs, table, rings, rng)
-            }
+            HsMsg::Init { idx_i, .. } => self.on_init(cx, sender, msg, idx_i, table),
             HsMsg::Reply { idx_i, .. } => {
-                self.on_reply(sender, msg, idx_i, rings);
+                self.on_reply(sender, msg, idx_i, cx.rings);
                 Ok(())
             }
-            HsMsg::Confirm { idx_i, idx_r, mac } => self.on_confirm(
-                sender,
-                &msg,
-                (idx_i, idx_r),
-                mac,
-                now_ms,
-                table,
-                is_member,
-                nick,
-            ),
+            HsMsg::Confirm { .. } => self.on_confirm(sender, &msg, cx.now_ms, table, lobby),
             HsMsg::Accept { idx_i, .. } | HsMsg::Reject { idx_i, .. } => {
-                self.on_answer(sender, &msg, idx_i, now_ms, table, is_member, nick);
+                self.on_answer(sender, &msg, idx_i, cx.now_ms, table, lobby);
                 Ok(())
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn on_init(
         &mut self,
-        local: u64,
+        cx: &Cx<'_>,
         sender: u64,
         msg: HsMsg,
         idx_i: u32,
-        now_ms: u64,
-        prs: &PrsState,
-        table: &mut SessionTable,
-        rings: &Rings,
-        rng: &impl Rng,
+        table: &SessionTable,
     ) -> Result<(), PeerAuthClass> {
+        let now_ms = cx.now_ms;
         if let Some(r) = self
             .resp
             .iter_mut()
@@ -722,7 +669,7 @@ impl Driver {
             return Ok(());
         }
         let ours = self.init_at(sender);
-        if ours.is_some() && initiator_wins(local, sender) {
+        if ours.is_some() && initiator_wins(cx.local, sender) {
             return Ok(());
         }
         let known =
@@ -731,7 +678,7 @@ impl Driver {
             RateVerdict::Allow => {}
             RateVerdict::LockedOut => {
                 self.tell(sender, Event::Rejected(RejectWhy::LockedOut));
-                if let Some(idx_r) = self.fresh_index(table, rng) {
+                if let Some(idx_r) = self.fresh_index(table, cx.rng) {
                     self.send_extra(
                         sender,
                         &HsMsg::Reject {
@@ -747,11 +694,11 @@ impl Driver {
                 return Err(PeerAuthClass::HandshakeRate);
             }
         }
-        let Some((copy, remembered)) = prs_for(prs, table.remembered_gen(sender, now_ms)) else {
+        let Some((copy, remembered)) = prs_for(cx.prs, table.remembered_gen(sender, now_ms)) else {
             self.note(Note::Refusal(Refusal::LockBusy));
             return Ok(());
         };
-        let (Some(idx_r), Some(y)) = (self.fresh_index(table, rng), fresh_scalar(rng)) else {
+        let (Some(idx_r), Some(y)) = (self.fresh_index(table, cx.rng), fresh_scalar(cx.rng)) else {
             self.note(Note::Refusal(Refusal::LocalBusy));
             return Ok(());
         };
@@ -780,18 +727,18 @@ impl Driver {
         let job = Job::Respond {
             slot,
             slot_gen,
-            local,
+            local: cx.local,
             peer: sender,
             init: msg,
             idx_r,
             prs: copy,
             y,
         };
-        if rings.responder.try_push(job).is_err() {
+        if cx.rings.responder.try_push(job).is_err() {
             self.note(Note::Refusal(Refusal::LocalBusy));
             return Ok(());
         }
-        rings.wake();
+        cx.rings.wake();
         let carried = ours
             .and_then(|i| self.init.get_mut(i))
             .and_then(Slot::take)
@@ -887,7 +834,6 @@ impl Driver {
         };
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn on_answer(
         &mut self,
         sender: u64,
@@ -895,8 +841,7 @@ impl Driver {
         idx_i: u32,
         now_ms: u64,
         table: &mut SessionTable,
-        is_member: &impl Fn(u64) -> bool,
-        nick: &impl Fn(u64) -> Nick,
+        lobby: Lobby<'_>,
     ) {
         let Some(at) = self.init_for(sender, idx_i) else {
             return;
@@ -912,7 +857,7 @@ impl Driver {
                     return;
                 }
                 Err(Routed::Failed(f)) => Err(f),
-                Ok((_, aa)) => {
+                Ok(aa) => {
                     s.state = InitState::AwaitAccept(aa);
                     return;
                 }
@@ -932,7 +877,7 @@ impl Driver {
         };
         match outcome {
             Ok(est) => {
-                let _ = self.install_init(at, est, now_ms, table, is_member, nick);
+                let _ = self.install_init(at, est, now_ms, table, lobby);
             }
             Err(f) => {
                 let mismatch = matches!(
@@ -947,21 +892,20 @@ impl Driver {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn on_confirm(
         &mut self,
         sender: u64,
         msg: &HsMsg,
-        idx: (u32, u32),
-        mac: [u8; 16],
         now_ms: u64,
         table: &mut SessionTable,
-        is_member: &impl Fn(u64) -> bool,
-        nick: &impl Fn(u64) -> Nick,
+        lobby: Lobby<'_>,
     ) -> Result<(), PeerAuthClass> {
+        let HsMsg::Confirm { idx_i, idx_r, mac } = *msg else {
+            return Ok(());
+        };
         let Some(at) = self.resp.iter().position(|r| {
             r.as_ref()
-                .is_some_and(|r| (r.idx_i, r.idx_r) == idx && r.peer == sender)
+                .is_some_and(|r| (r.idx_i, r.idx_r) == (idx_i, idx_r) && r.peer == sender)
         }) else {
             return Ok(());
         };
@@ -1009,8 +953,7 @@ impl Driver {
                 Err(PeerAuthClass::HandshakeConfirm)
             }
             Ok((accept, est)) => {
-                let (idx_i, idx_r) = idx;
-                let kind = self.kind_for(peer, join_target, is_member);
+                let kind = self.kind_for(peer, join_target, lobby);
                 self.table_changed = true;
                 let rekey = table.live_for(peer).is_some();
                 match table.install(est, pw_gen, kind, now_ms) {
@@ -1019,7 +962,7 @@ impl Driver {
                             r.state = RespState::Accepted { accept, mac };
                             r.tx_due = true;
                         }
-                        self.established(peer, table, sr, rekey, nick);
+                        self.established(peer, table, sr, rekey, lobby);
                     }
                     Err(e) => {
                         self.clear_resp(at);
@@ -1045,12 +988,17 @@ impl Driver {
         table: &mut SessionTable,
         r: SlotRef,
         rekey: bool,
-        nick: &impl Fn(u64) -> Nick,
+        lobby: Lobby<'_>,
     ) {
         self.rate.on_established(peer);
         self.own.on_established(peer);
-        self.event(HsEvent::Established { peer });
-        let _ = table.set_label(r, nick(peer).label());
+        let _ = table.set_label(r, (lobby.nick)(peer).label());
+        for s in self.init.iter_mut().filter_map(Slot::as_mut) {
+            s.spare |= s.peer == peer;
+        }
+        for r in self.resp.iter_mut().filter_map(Slot::as_mut) {
+            r.spare |= r.peer == peer;
+        }
         self.tell(
             peer,
             if rekey {
@@ -1067,16 +1015,15 @@ impl Driver {
         est: Established,
         now_ms: u64,
         table: &mut SessionTable,
-        is_member: &impl Fn(u64) -> bool,
-        nick: &impl Fn(u64) -> Nick,
+        lobby: Lobby<'_>,
     ) -> Option<SlotRef> {
         let s = self.init.get_mut(at).and_then(Slot::take)?;
-        let kind = self.kind_for(s.peer, s.join_target, is_member);
+        let kind = self.kind_for(s.peer, s.join_target, lobby);
         self.table_changed = true;
         let rekey = table.live_for(s.peer).is_some();
         match table.install(est, s.pw_gen, kind, now_ms) {
             Ok(r) => {
-                self.established(s.peer, table, r, rekey, nick);
+                self.established(s.peer, table, r, rekey, lobby);
                 Some(r)
             }
             Err(e) => {
@@ -1086,10 +1033,8 @@ impl Driver {
         }
     }
 
-    /// Responder failures report too: a collision can leave this side answering the lobby it
-    /// was joining.
-    /// With a session to spare nothing failed for the game, so its queue and the player hear of it
-    /// only if the passwords proved to differ (`mismatch`).
+    /// Reports a failed handshake. With a `spare` session a timeout is not told, and the failure is
+    /// raised only on a `mismatch` (the passwords proved to differ).
     fn failed(
         &mut self,
         peer: u64,
@@ -1099,23 +1044,27 @@ impl Driver {
         mismatch: bool,
         told: Event,
     ) {
-        self.tell(peer, told);
+        if !(spare && told == Event::TimedOut) {
+            self.tell(peer, told);
+        }
         if spare && !mismatch {
             return;
         }
-        self.event(HsEvent::Failed {
+        let failure = Failure {
             peer,
             why,
             join_target,
-        });
+            current: self.join_target.is_none_or(|j| j.peer == peer),
+        };
+        count_lost(&mut self.lost.events, put(&mut self.events, failure));
     }
 
     fn conclusive(&self, remembered: bool, pw_gen: u32) -> bool {
         !remembered || self.own_pw_gen.is_none_or(|g| g == pw_gen)
     }
 
-    /// `mismatch` (a verification failed; malformed is not one) forgets a remembered generation.
-    /// Only a mismatch before our `Confirm` went out is counted here, so nothing counts twice.
+    /// Pass `mismatch` only when a verification failed, never for a malformed message. It counts
+    /// the failure, unless our `Confirm` already did, and forgets a remembered generation.
     fn fail_init(
         &mut self,
         at: usize,
@@ -1178,7 +1127,7 @@ impl Driver {
                     }
                 };
                 match r {
-                    Ok((_, aa)) => {
+                    Ok(aa) => {
                         s.state = InitState::AwaitAccept(aa);
                         s.sent_ms = None;
                         s.resends = 0;
@@ -1200,7 +1149,7 @@ impl Driver {
                     return;
                 };
                 match r {
-                    Ok((_, ac)) => {
+                    Ok(ac) => {
                         s.state = RespState::AwaitConfirm(ac);
                         s.tx_due = true;
                     }
@@ -1265,8 +1214,7 @@ impl Driver {
         }
     }
 
-    /// An unconfirmed or abandoned `Reply` counts one failure, so re-initiating to hold slots
-    /// gets locked out.
+    /// Counts one failure, once, for a `Reply` that was abandoned or never confirmed.
     fn count_unconfirmed(&mut self, at: usize, now_ms: u64, abandoned: bool) {
         let Some(r) = self
             .resp
@@ -1278,7 +1226,7 @@ impl Driver {
         };
         r.counted = true;
         let peer = r.peer;
-        self.rate.on_unconfirmed(peer, now_ms);
+        self.rate.on_unproven(peer, now_ms);
     }
 
     pub fn pending_keys(&self, idx: u32) -> Option<(u64, &ClassKey, &ClassKey)> {
@@ -1296,8 +1244,7 @@ impl Driver {
         idx: u32,
         now_ms: u64,
         table: &mut SessionTable,
-        is_member: &impl Fn(u64) -> bool,
-        nick: &impl Fn(u64) -> Nick,
+        lobby: Lobby<'_>,
     ) -> Option<SlotRef> {
         let at = self.init.iter().position(|s| {
             s.as_ref()
@@ -1308,17 +1255,17 @@ impl Driver {
         else {
             return None;
         };
-        self.install_init(at, aa.implicit(), now_ms, table, is_member, nick)
+        self.install_init(at, aa.implicit(), now_ms, table, lobby)
     }
 
-    /// A `Confirm`'s first send counts a failure at once: the peer can test a guess against it
-    /// whatever it answers. Only an established session clears the count.
+    /// Counts a failure for each `Confirm` sent for the first time. Only an established session or
+    /// a new password clears it.
     pub fn take_outbox(&mut self, now_ms: u64) -> Outbox {
         let mut out = Outbox::new();
         let mut guessed = [None; OUTBOX_MAX];
         self.fill_outbox(&mut out, &mut guessed, now_ms);
         for p in guessed.iter().flatten() {
-            self.own.on_guess(*p, now_ms);
+            self.own.on_unproven(*p, now_ms);
         }
         out
     }
@@ -1370,7 +1317,7 @@ impl Driver {
         }
     }
 
-    pub fn take_events(&mut self) -> [Option<HsEvent>; EVENTS_MAX] {
+    pub fn take_events(&mut self) -> [Option<Failure>; EVENTS_MAX] {
         take_all(&mut self.events)
     }
 
@@ -1394,9 +1341,7 @@ impl Driver {
     }
 
     pub fn note_expired(&mut self, peer: u64) {
-        if !self.expired.contains(&Some(peer)) {
-            let _ = put(&mut self.expired, peer);
-        }
+        put_new(&mut self.expired, peer);
     }
 
     pub fn closed_peers(&self, table: &SessionTable) -> [Option<u64>; SESSIONS_MAX] {
@@ -1407,7 +1352,15 @@ impl Driver {
         out
     }
 
+    /// Tells the end of each session in `closed`. A handshake still running with one of them no
+    /// longer has a session to spare.
     pub fn tell_closed(&mut self, closed: &[Option<u64>]) {
+        for s in self.init.iter_mut().filter_map(Slot::as_mut) {
+            s.spare &= !closed.contains(&Some(s.peer));
+        }
+        for r in self.resp.iter_mut().filter_map(Slot::as_mut) {
+            r.spare &= !closed.contains(&Some(r.peer));
+        }
         for p in closed.iter().flatten() {
             let e = if self.expired.contains(&Some(*p)) {
                 Event::Expired
@@ -1422,9 +1375,7 @@ impl Driver {
     pub fn commit_peers(&mut self, table: &SessionTable) {
         let mut had = [None; SESSIONS_MAX];
         for p in table.peers() {
-            if !had.contains(&Some(p)) {
-                let _ = put(&mut had, p);
-            }
+            put_new(&mut had, p);
         }
         self.had = had;
     }
@@ -1484,7 +1435,8 @@ impl Driver {
 fn reject_why(r: RejectReason) -> RejectWhy {
     match r {
         RejectReason::ConfirmPassword | RejectReason::ConfirmNoPassword => RejectWhy::WrongPassword,
-        RejectReason::Busy | RejectReason::Version => RejectWhy::Other,
+        RejectReason::Busy => RejectWhy::PeerBusy,
+        RejectReason::Version => RejectWhy::Other,
     }
 }
 

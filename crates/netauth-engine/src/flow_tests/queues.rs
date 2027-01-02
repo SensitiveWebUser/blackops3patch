@@ -4,28 +4,26 @@
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use netauth::handshake::{HsMsg, RejectReason};
-use netauth::limits::{IM_QUEUE_SLOTS, QUERY_SESSIONS_MAX, SESSIONS_MAX};
+use netauth::handshake::RejectReason;
+use netauth::limits::{ANSWER_MS, IM_QUEUE_SLOTS, QUERY_SESSIONS_MAX, SESSIONS_MAX};
 use netauth::session::Kind;
 
 use crate::driver::FailKind;
 use crate::engine::Sent;
+use crate::locks::LockId;
 use crate::refusal::Refusal;
 use crate::test_engine;
 use crate::testkit::fixture::*;
-use crate::testkit::{A, B, T0, drain_jobs};
+use crate::testkit::{A, B, Step, T0, drain_jobs, meanwhile};
 
 #[test]
 fn messages_behind_a_queue_keep_their_order() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     assert_eq!(a.send_im(B, b"1", T0), Sent::Queued);
     let step = |from: &Side, to: &Side| {
         drain_jobs(from.e);
         from.flush(T0);
-        for p in from.env.take_out() {
-            to.receive(p, T0);
-        }
+        to.receive_all(from.env.take_out(), T0);
     };
     step(&a, &b);
     step(&b, &a);
@@ -35,15 +33,40 @@ fn messages_behind_a_queue_keep_their_order() {
     assert!(a.e.imq.try_lock().unwrap().has_peer(B));
     assert_eq!(a.send_im(B, b"2", T0), Sent::Queued);
     settle(&[&a, &b], T0, &all);
-    let got: Vec<Vec<u8>> = b
-        .env
-        .got_im
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|m| m.2.clone())
-        .collect();
-    assert_eq!(got, [b"1".to_vec(), b"2".to_vec()]);
+    assert_eq!(ims(&b), [b"1".to_vec(), b"2".to_vec()]);
+}
+
+#[test]
+fn a_queued_message_steam_refuses_is_counted_and_not_sent_again() {
+    let [a, b] = sides!(A, B);
+    established(&a, &b, T0);
+    let e = a.e;
+    let held = hold(move || e.sessions.lock_for_test());
+    assert_eq!(a.send_im(B, b"join", T0), Sent::Queued);
+    drop(held);
+    a.env.im_ok.store(false, Ordering::Relaxed);
+    a.flush(T0);
+    a.env.im_ok.store(true, Ordering::Relaxed);
+    a.flush(T0);
+    assert_eq!(refused(&a, Refusal::ImSendFailed), 1);
+    assert_eq!(a.env.take_out().len(), 1);
+}
+
+#[test]
+fn a_queued_datagram_that_was_not_sent_is_counted_and_not_sent_again() {
+    let [a, b] = sides!(A, B);
+    established(&a, &b, T0);
+    bind(&a, &b, T0);
+    let e = a.e;
+    let held = hold(move || e.sessions.lock_for_test());
+    assert_eq!(a.send_dg(B, &[0x10, 1], T0), Sent::Queued);
+    drop(held);
+    a.env.dg_ok.store(false, Ordering::Relaxed);
+    a.flush(T0);
+    a.env.dg_ok.store(true, Ordering::Relaxed);
+    a.flush(T0);
+    assert_eq!(refused(&a, Refusal::DatagramSendFailed), 1);
+    only_dg(&a);
 }
 
 #[test]
@@ -58,72 +81,18 @@ fn queue_without_a_handshake_gets_one_at_the_next_flush() {
     assert!(a.initiating(B));
 }
 
-fn filler(kind: Kind, i: u32) -> (u64, u32) {
-    let q = u32::from(kind == Kind::Query) << 12;
-    (
-        0x0110_0001_0010_0000 + u64::from(i + q),
-        0x7000_0000 + i + q,
-    )
-}
-
-fn fill(side: &Side, kind: Kind, n: usize, now: u64) {
-    use netauth::handshake::{Established, Role, SessionKeys};
-    use netauth::keys::ClassKey;
-    let mut t = side.e.sessions.try_lock().unwrap();
-    for i in 0..n as u32 {
-        let (peer, idx_local) = filler(kind, i);
-        let k = || ClassKey::from_bytes([i as u8; 16]);
-        let est = Established {
-            role: Role::Responder,
-            peer,
-            idx_local,
-            idx_peer: 0x7100_0000 + i,
-            keys: SessionKeys {
-                dg_send: k(),
-                dg_recv: k(),
-                im_send: k(),
-                im_recv: k(),
-            },
-        };
-        t.install(est, 0, kind, now).unwrap();
-    }
-}
-
-fn busy_reject(p: &Packet) -> bool {
-    let Packet::Im { data, .. } = p else {
-        return false;
-    };
-    p.hs_kind() == Some(REJECT)
-        && matches!(
-            HsMsg::decode(data),
-            Ok(HsMsg::Reject {
-                reason: RejectReason::Busy,
-                ..
-            })
-        )
-}
-
 #[test]
 fn full_table_responder_rejects_busy_and_frees_its_slot() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     fill(&b, Kind::Member, SESSIONS_MAX, T0);
     assert_eq!(a.send_im(B, b"queued", T0), Sent::Queued);
     let busy = Mutex::new(0);
     settle(&[&a, &b], T0, &|p| {
-        if busy_reject(p) {
-            *busy.lock().unwrap() += 1;
-        }
+        *busy.lock().unwrap() += usize::from(busy_reject(p));
         true
     });
     assert_eq!(*busy.lock().unwrap(), 1);
-    assert!(
-        b.env
-            .refusals
-            .lock()
-            .unwrap()
-            .contains(&Refusal::SessionTableFull)
-    );
+    assert!(refused(&b, Refusal::SessionTableFull) > 0);
     assert_eq!(
         *b.env.failed.lock().unwrap(),
         [(FailKind::LocalBusy, false)]
@@ -142,20 +111,13 @@ fn full_table_responder_rejects_busy_and_frees_its_slot() {
 
 #[test]
 fn full_table_initiator_fails_its_install_and_frees_its_slot() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     assert_eq!(a.send_im(B, b"queued", T0), Sent::Queued);
     fill(&a, Kind::Member, SESSIONS_MAX, T0);
     settle(&[&a, &b], T0, &all);
     assert!(b.live(A).is_some(), "the responder installed its side");
     assert!(a.live(B).is_none());
-    assert!(
-        a.env
-            .refusals
-            .lock()
-            .unwrap()
-            .contains(&Refusal::SessionTableFull)
-    );
+    assert!(refused(&a, Refusal::SessionTableFull) > 0);
     assert_eq!(
         *a.env.failed.lock().unwrap(),
         [(FailKind::LocalBusy, false)]
@@ -167,8 +129,7 @@ fn full_table_initiator_fails_its_install_and_frees_its_slot() {
 
 #[test]
 fn full_table_evicts_a_query_session_for_a_member() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     for s in [&a, &b] {
         fill(s, Kind::Member, SESSIONS_MAX - QUERY_SESSIONS_MAX, T0);
         fill(s, Kind::Query, QUERY_SESSIONS_MAX, T0);
@@ -194,8 +155,7 @@ fn full_table_evicts_a_query_session_for_a_member() {
 
 #[test]
 fn full_im_queue_refuses_and_keeps_what_it_holds() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     for i in 0..IM_QUEUE_SLOTS as u8 {
         assert_eq!(a.send_im(B, &[i], T0), Sent::Queued, "{i}");
     }
@@ -205,16 +165,8 @@ fn full_im_queue_refuses_and_keeps_what_it_holds() {
     );
     assert_eq!(*a.env.refusals.lock().unwrap(), [Refusal::QueueFull]);
     settle(&[&a, &b], T0, &all);
-    let got: Vec<Vec<u8>> = b
-        .env
-        .got_im
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|m| m.2.clone())
-        .collect();
     let want: Vec<Vec<u8>> = (0..IM_QUEUE_SLOTS as u8).map(|i| vec![i]).collect();
-    assert_eq!(got, want);
+    assert_eq!(ims(&b), want);
 }
 
 #[test]
@@ -233,24 +185,15 @@ fn refusals_past_the_event_buffer_are_counted_and_retried() {
     assert_eq!(a.send_dg(peer(1), &[0x10, 2], T0), Sent::Queued);
     a.flush(T0);
     let (init_slots, _) = a.pending();
-    let refused = n as usize - init_slots;
-    assert!(refused > EVENTS_MAX, "{refused}");
-    let lost = |r| {
-        a.env
-            .refusals
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|x| **x == r)
-            .count()
-    };
+    let failures = n as usize - init_slots;
+    assert!(failures > EVENTS_MAX, "{failures}");
     assert_eq!(a.env.failed.lock().unwrap().len(), EVENTS_MAX);
-    assert_eq!(lost(Refusal::EventLost), refused - EVENTS_MAX);
-    assert!(lost(Refusal::NoteLost) > 0);
+    assert_eq!(refused(&a, Refusal::EventLost), failures - EVENTS_MAX);
+    assert!(refused(&a, Refusal::NoteLost) > 0);
     assert!(a.env.story_lost.load(Ordering::Relaxed) > 0);
 
     a.flush(T0 + 1);
-    assert_eq!(a.env.failed.lock().unwrap().len(), refused);
+    assert_eq!(a.env.failed.lock().unwrap().len(), failures);
     let mut queued: Vec<u64> = a.e.dgq.try_lock().unwrap().peers().collect();
     queued.sort_unstable();
     queued.dedup();
@@ -276,7 +219,7 @@ fn host_promotes_joined_peers_and_keeps_them_through_a_query_flood() {
         .map(|(i, e)| Side::new((e, &MPRS), 0x0110_0001_3000_0000 + i as u64))
         .collect();
     for m in &members {
-        assert!(m.e.mark_join_target(A));
+        m.e.mark_join_target(A);
         established(m, &h, T0);
         assert_eq!(h.live(m.local()).unwrap().2, Kind::Query);
         assert_eq!(m.live(A).unwrap().2, Kind::Member);
@@ -305,9 +248,8 @@ fn host_promotes_joined_peers_and_keeps_them_through_a_query_flood() {
 #[test]
 fn a_member_that_left_becomes_a_query_after_the_grace() {
     use netauth::limits::MEMBER_GRACE_MS;
-    let h = Side::new(test_engine!(with_prs), A);
-    let m = Side::new(test_engine!(with_prs), B);
-    assert!(m.e.mark_join_target(A));
+    let [h, m] = sides!(A, B);
+    m.e.mark_join_target(A);
     established(&m, &h, T0);
     h.env.members.lock().unwrap().push(B);
     let s0 = T0 + 2000;
@@ -321,4 +263,39 @@ fn a_member_that_left_becomes_a_query_after_the_grace() {
     assert_eq!(h.live(B).unwrap().2, Kind::Query);
     m.flush(s0 + 1000 + MEMBER_GRACE_MS);
     assert_eq!(m.live(A).unwrap().2, Kind::Member);
+}
+
+#[test]
+fn a_flush_between_a_refused_start_and_the_push_still_leaves_the_handshake_due() {
+    let run = |a: Side, queue: LockId, send: fn(&Side) -> Sent| {
+        let e = a.e;
+        let held = hold(|| e.driver.lock_for_test());
+        meanwhile(Step::Try(queue), move || {
+            drop(held);
+            e.flush(A, T0, &TestEnv::new(A));
+        });
+        assert_eq!(send(&a), Sent::Queued);
+        assert!(!a.initiating(B));
+        a.flush(T0);
+        assert!(a.initiating(B), "{queue:?}");
+    };
+    let [im, dg] = sides!(A, A);
+    run(im, LockId::ImQ, |a| a.send_im(B, b"once", T0));
+    run(dg, LockId::DgQ, |a| a.send_dg(B, &[0x10, 1], T0));
+}
+
+#[test]
+fn a_message_sent_during_a_flush_is_looked_after_in_time() {
+    let [h, j] = sides!(A, B);
+    established(&h, &j, T0);
+    let j: &'static Side = Box::leak(Box::new(j));
+    let now = T0 + 30_000;
+    meanwhile(Step::NextTick, move || {
+        let sent = std::thread::spawn(move || j.send_im(A, b"join", now)).join();
+        assert_eq!(sent.unwrap(), Sent::Sent(true));
+    });
+    j.flush(now);
+    assert!(!j.initiating(A));
+    j.flush(now + ANSWER_MS);
+    assert!(j.initiating(A), "the host may have lost the session");
 }

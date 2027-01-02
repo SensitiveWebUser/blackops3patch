@@ -13,21 +13,8 @@ impl Engine {
         now_ms: u64,
         env: &impl Env,
     ) -> Result<(), OpenFail> {
-        let member = |p| env.is_member(p);
-        let nick = |p| env.session_nick(p);
-        match self.with_driver(LOCK_TRY_MAX, now_ms, env, |d, t| {
-            d.on_message(
-                local,
-                sender,
-                data,
-                now_ms,
-                self.prs,
-                t,
-                &self.rings,
-                env,
-                &member,
-                &nick,
-            )
+        match self.with_driver(LOCK_TRY_MAX, now_ms, env, |d, t, lobby| {
+            d.on_message(&self.cx(local, now_ms, env), sender, data, t, lobby)
         }) {
             Some(r) => r.map_err(OpenFail::Fire),
             None => Self::busy(now_ms, env),
@@ -103,18 +90,21 @@ impl Engine {
                 }
                 let (tr, n) = seal::open_im(s.recv_key(Class::Instant), im_type, data)
                     .map_err(|_| drop(C::ImTag))?;
-                if !s.replay_ok(Class::Instant, tr.value())
-                    || !t.commit(r, Class::Instant, tr.value(), now_ms)
-                {
+                if !t.commit(r, Class::Instant, tr.value(), now_ms) {
                     return Err(drop(C::ImReplay));
                 }
                 who.set(nick);
                 return Self::unless_repeat(&mut t, r, tr.value(), im_type, data, n, now_ms);
             }
         }
-        let member = |p| env.is_member(p);
-        let nick = |p| env.session_nick(p);
-        self.with_driver(LOCK_TRY_MAX, now_ms, env, |d, t| {
+        if self
+            .driver
+            .try_read()
+            .is_some_and(|d| d.pending_keys(tr.idx).is_none())
+        {
+            return Err(OpenFail::Fire(C::ImNoSession));
+        }
+        self.with_driver(LOCK_TRY_MAX, now_ms, env, |d, t, lobby| {
             let Some((peer, _, key)) = d.pending_keys(tr.idx) else {
                 return Err(C::ImNoSession);
             };
@@ -123,9 +113,9 @@ impl Engine {
             }
             let (tr, n) = seal::open_im(key, im_type, data).map_err(|_| C::ImTag)?;
             let r = d
-                .implicit_accept(tr.idx, now_ms, t, &member, &nick)
+                .implicit_accept(tr.idx, now_ms, t, lobby)
                 .ok_or(C::ImNoSession)?;
-            let nick = Nick::from_label(t.session(r).map_or(0, |s| s.label()));
+            let nick = nick_of(t, r);
             who.set(nick);
             if !t.commit(r, Class::Instant, tr.value(), now_ms) {
                 return Err(C::ImReplay);
@@ -187,7 +177,7 @@ impl Engine {
         self.open_datagram_counted(local, inb, wire, now_ms, env, identity, &Tally::default())
     }
 
-    /// Keyless checks run first so an off-path forgery or a replay costs no MAC.
+    /// A replay must cost no MAC, and a forgery at most two.
     #[allow(clippy::too_many_arguments)]
     pub fn open_datagram_counted(
         &self,
@@ -250,19 +240,7 @@ impl Engine {
                 if let Some(c) = ctl {
                     mac();
                     if netauth::path::open(s.recv_key(Class::Datagram), &c).is_ok() {
-                        return self.on_control(
-                            &mut t,
-                            r,
-                            peer,
-                            &c,
-                            from,
-                            src.inb.reply,
-                            game_owner,
-                            src.key,
-                            now_ms,
-                            tally,
-                            env,
-                        );
+                        return self.on_control(&mut t, r, peer, &c, src, now_ms, tally, env);
                     }
                 }
                 match self.pre_source(game_owner, from, peer, now_ms) {
@@ -294,29 +272,18 @@ impl Engine {
                     .accept_datagram(&mut t, r, peer, &tr, src, wire, now_ms, identity, tally);
             }
         }
-        let member = |p| env.is_member(p);
-        let nick = |p| env.session_nick(p);
-        self.with_driver(LOCK_TRY_MAX, now_ms, env, |d, t| {
+        if let Some(f) = self.stray(tr.idx, &src.inb, ctl.is_some()) {
+            return Err(f);
+        }
+        self.with_driver(LOCK_TRY_MAX, now_ms, env, |d, t, lobby| {
             if let Some((peer, key, _)) = d.pending_keys(tr.idx) {
                 if let Some(c) = ctl {
                     mac();
                     if netauth::path::open(key, &c).is_ok() {
                         let r = d
-                            .implicit_accept(tr.idx, now_ms, t, &member, &nick)
+                            .implicit_accept(tr.idx, now_ms, t, lobby)
                             .ok_or(OpenFail::Fire(C::DatagramNoSession))?;
-                        return self.on_control(
-                            t,
-                            r,
-                            peer,
-                            &c,
-                            from,
-                            src.inb.reply,
-                            game_owner,
-                            src.key,
-                            now_ms,
-                            tally,
-                            env,
-                        );
+                        return self.on_control(t, r, peer, &c, src, now_ms, tally, env);
                     }
                 }
                 if self.pre_source(game_owner, from, peer, now_ms) == Some(AdrCheck::Conflict) {
@@ -326,7 +293,7 @@ impl Engine {
                 let tr =
                     seal::open_datagram(key, wire).map_err(|_| OpenFail::Fire(C::DatagramTag))?;
                 let r = d
-                    .implicit_accept(tr.idx, now_ms, t, &member, &nick)
+                    .implicit_accept(tr.idx, now_ms, t, lobby)
                     .ok_or(OpenFail::Fire(C::DatagramNoSession))?;
                 return self.accept_datagram(t, r, peer, &tr, src, wire, now_ms, identity, tally);
             }
@@ -336,21 +303,38 @@ impl Engine {
             if ctl.is_some() {
                 return Err(OpenFail::Quiet(Quiet::refused(Refusal::PathNoSession)));
             }
-            let owner = game_owner.or_else(|| match self.addr.try_lock()?.owner(from) {
+            let owner = game_owner.or_else(|| match self.addr.try_read()?.owner(from) {
                 Owner::Xuid(x, _) => Some(x),
                 Owner::None => None,
             });
             if let Some(p) = owner {
-                let _ = d.hint_unknown_index(local, p, now_ms, self.prs, t, &self.rings, env);
+                let _ = d.hint_unknown_index(&self.cx(local, now_ms, env), p, t);
             }
             Err(OpenFail::Fire(C::DatagramNoSession))
         })
         .unwrap_or(Err(OpenFail::LockBusy))
     }
 
-    /// Runs under the session lock (maybe the driver lock too), so it logs nothing; a busy address
-    /// book comes back as `LockBusy` for the caller to count after release. An unproven source is
-    /// challenged and its datagram held uncommitted, so the genuine copy still passes.
+    /// The refusal for a datagram under an unknown index that no handshake and no peer owns. `None`
+    /// when one may own it or a lock is busy.
+    fn stray(&self, idx: u32, inb: &Inbound<'_>, ctl: bool) -> Option<OpenFail> {
+        if inb.replay {
+            return None;
+        }
+        let d = self.driver.try_read()?;
+        if d.pending_keys(idx).is_some() {
+            return None;
+        }
+        if ctl {
+            return Some(OpenFail::Quiet(Quiet::refused(Refusal::PathNoSession)));
+        }
+        let owned =
+            inb.game_owner.is_some() || self.addr.try_read()?.owner(inb.from) != Owner::None;
+        (!owned).then_some(OpenFail::Fire(PeerAuthClass::DatagramNoSession))
+    }
+
+    /// Runs under the session lock and must not log: the caller counts a `LockBusy` after release.
+    /// An unproven source is challenged and its datagram held uncommitted.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn accept_datagram(
         &self,
@@ -366,7 +350,7 @@ impl Engine {
     ) -> Result<usize, OpenFail> {
         use PeerAuthClass as C;
         let (from, game_owner) = (src.inb.from, src.inb.game_owner);
-        let nick = Nick::from_label(t.session(r).map_or(0, |s| s.label()));
+        let nick = nick_of(t, r);
         let before = seal::split(wire).map_or(&[][..], |(_, b)| b);
         if !identity(peer, before) {
             return Err(Self::blame(&tally.who, nick, C::DatagramIdentity));
@@ -397,9 +381,8 @@ impl Engine {
         Ok(seal::restore(wire, tr))
     }
 
-    /// `peer`'s authentic datagram from an unproven source: challenges the source if due and
-    /// holds the datagram uncommitted. Under the session lock, with the address book released.
-    /// `copy_only`: unopened, so it only joins a datagram still held.
+    /// Challenges an unproven source if due and holds its datagram uncommitted; with `copy_only` it
+    /// only joins one already held. Runs under the session lock, with the address book released.
     #[allow(clippy::too_many_arguments)]
     fn unverified(
         &self,
@@ -425,7 +408,7 @@ impl Engine {
             let asked = t
                 .live_for(peer)
                 .and_then(|(l, _)| t.challenged(l, from, now_ms));
-            let pick = src.key.map_or(0, |k| pick(k, peer, from, now_ms));
+            let pick = src.key.map_or(0, |k| pick(k, peer, from, wire, now_ms));
             q.add(self.hold(peer, from, wire, arr, now_ms, asked, pick, copy_only));
         }
         Err(OpenFail::Quiet(q))

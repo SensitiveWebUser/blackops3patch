@@ -35,18 +35,21 @@ pub enum RejectWhy {
     LockedOut,
     Malformed,
     TableFull,
+    PeerBusy,
     Other,
     LocalLimit,
 }
 
 impl RejectWhy {
-    pub fn word(self) -> &'static str {
+    /// What to say about the peer.
+    pub fn words(self) -> &'static str {
         match self {
-            RejectWhy::WrongPassword => "wrong password",
-            RejectWhy::LockedOut => "locked out",
-            RejectWhy::Malformed => "malformed",
-            RejectWhy::TableFull => "session table full",
-            RejectWhy::Other => "other",
+            RejectWhy::WrongPassword => "failed the identity check: wrong password",
+            RejectWhy::LockedOut => "not let in: too many failed attempts",
+            RejectWhy::Malformed => "failed the identity check: malformed",
+            RejectWhy::TableFull => "not let in: no session could be opened here",
+            RejectWhy::PeerBusy => "refused us: too many attempts, or no room there",
+            RejectWhy::Other => "not connected: other",
             RejectWhy::LocalLimit => "not started: local limit",
         }
     }
@@ -69,35 +72,16 @@ pub enum Event {
     AddressVerified,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DropWhy {
-    Tag,
-    Replay,
-    Identity,
-    Other,
+named! {
+    pub enum DropWhy {
+        Tag => "tag",
+        Replay => "replay",
+        Identity => "identity",
+        Other => "other",
+    }
 }
 
 impl DropWhy {
-    pub const ALL: [DropWhy; 4] = [
-        DropWhy::Tag,
-        DropWhy::Replay,
-        DropWhy::Identity,
-        DropWhy::Other,
-    ];
-
-    pub const fn index(self) -> usize {
-        self as usize
-    }
-
-    pub fn word(self) -> &'static str {
-        match self {
-            DropWhy::Tag => "tag",
-            DropWhy::Replay => "replay",
-            DropWhy::Identity => "identity",
-            DropWhy::Other => "other",
-        }
-    }
-
     pub fn of(c: PeerAuthClass) -> DropWhy {
         match c {
             PeerAuthClass::DatagramTag | PeerAuthClass::ImTag => DropWhy::Tag,
@@ -107,8 +91,6 @@ impl DropWhy {
         }
     }
 }
-
-const _: () = assert!(DropWhy::Other.index() + 1 == DropWhy::ALL.len());
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PacketCount {

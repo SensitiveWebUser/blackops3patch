@@ -5,13 +5,15 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use netauth::handshake::RejectReason;
-use netauth::limits::{HS_PENDING_INIT, HS_TIMEOUT_MS, JOB_RING};
+use netauth::limits::{CTL_DG, HS_PENDING_INIT, HS_TIMEOUT_MS, JOB_RING, SESSION_IDLE_MS};
 use netauth::session::Kind;
 
 use crate::class::PeerAuthClass;
 use crate::driver::{Ensure, FailKind};
-use crate::engine::{self, OpenFail, Sent};
-use crate::locks::{self, held_count};
+use crate::engine::{self, Engine, OpenFail, Sent};
+use crate::event::Event;
+use crate::locks::{self, LockId, held_count};
+use crate::prs::PrsState;
 use crate::refusal::Refusal;
 use crate::test_engine;
 use crate::testkit::fixture::*;
@@ -20,8 +22,7 @@ use crate::worker::HsWorker;
 
 #[test]
 fn no_send_while_any_lock_held() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     bind(&a, &b, T0);
     for i in 0..16u8 {
         assert_eq!(a.send_im(B, &[i; 20], T0), Sent::Queued);
@@ -63,8 +64,7 @@ fn no_send_while_any_lock_held() {
 
 #[test]
 fn lock_order_enforced() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     assert_eq!(a.send_im(B, b"x", T0), Sent::Queued);
     assert_eq!(a.send_dg(B, &[0x10, 1, 2], T0), Sent::Queued);
     settle(&[&a, &b], T0, &|p| p.hs_kind() != Some(ACCEPT));
@@ -75,8 +75,7 @@ fn lock_order_enforced() {
     let mut forged = vec![0x10, 1, 2, 3];
     forged.extend_from_slice(&[0xAB; 16]);
     let now = T0 + 20_000;
-    let r =
-        a.e.open_datagram(A, &adr_key(B), None, &mut forged, now, &a.env, &|_, _| true);
+    let r = a.open_dg(&adr_key(B), &mut forged, now);
     assert_eq!(r, Err(OpenFail::Fire(PeerAuthClass::DatagramNoSession)));
     assert!(a.initiating(B));
     a.flush(now);
@@ -94,8 +93,7 @@ fn lock_order_violation_panics() {
 
 #[test]
 fn contention_never_waits() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     let e = a.e;
     let held = hold(move || e.sessions.lock_for_test());
@@ -107,8 +105,7 @@ fn contention_never_waits() {
         Ensure::Refused(Refusal::LockBusy)
     );
     b.send_im(A, b"in", T0);
-    let p = b.env.take_out().pop().unwrap();
-    let Packet::Im { data, .. } = p else { panic!() };
+    let (_, data) = only_im(&b);
     assert_eq!(
         within_1ms(|| a.e.open_im(B, LOBBY_IM, &data, T0, &a.env)),
         Err(OpenFail::LockBusy)
@@ -120,21 +117,12 @@ fn contention_never_waits() {
     assert_eq!(
         within_1ms(|| {
             let mut dg = vec![0x10; 40];
-            a.e.open_datagram(A, &adr_key(B), None, &mut dg, T0, &a.env, &|_, _| true)
+            a.open_dg(&adr_key(B), &mut dg, T0)
         }),
         Err(OpenFail::LockBusy)
     );
     within_1ms(|| a.flush(T0));
-    assert!(
-        a.env
-            .refusals
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|r| **r == Refusal::LockBusy)
-            .count()
-            >= 3
-    );
+    assert!(refused(&a, Refusal::LockBusy) >= 3);
     drop(held);
     a.flush(T0);
     let out = a.env.take_out();
@@ -169,8 +157,7 @@ fn queue_busy_send_returns_failure() {
 
 #[test]
 fn busy_queue_refuses_rather_than_reorder() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     let c = 0x0110_0001_0000_0003;
     assert_eq!(a.send_im(c, b"queued", T0), Sent::Queued);
@@ -202,6 +189,7 @@ fn a_failed_handshake_empties_a_busy_queue_at_the_next_flush() {
     let end = T0 + HS_TIMEOUT_MS;
     a.flush(end);
     assert_eq!(*a.env.failed.lock().unwrap(), [(FailKind::NoAnswer, false)]);
+    assert_eq!(a.env.told(Event::TimedOut), 1);
     drop(held);
     assert!(a.e.imq.try_lock().unwrap().has_peer(B));
     a.flush(end);
@@ -226,13 +214,13 @@ fn a_flush_that_meets_a_busy_queue_starts_the_handshake_at_the_next() {
 
 #[test]
 fn join_mark_with_busy_sessions_upgrades_at_the_next_flush() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     assert_eq!(a.live(B).unwrap().2, Kind::Query);
     let e = a.e;
     let held = hold(move || e.sessions.lock_for_test());
-    assert!(a.e.mark_join_target(B));
+    a.e.mark_join_target(B);
+    a.flush(T0);
     drop(held);
     assert_eq!(a.live(B).unwrap().2, Kind::Query);
     a.flush(T0);
@@ -240,9 +228,115 @@ fn join_mark_with_busy_sessions_upgrades_at_the_next_flush() {
 }
 
 #[test]
+fn join_mark_with_a_busy_driver_upgrades_at_the_next_flush() {
+    let [a, b] = sides!(A, B);
+    established(&a, &b, T0);
+    let e = a.e;
+    let held = hold(move || e.driver.lock_for_test());
+    within_1ms(|| a.e.mark_join_target(B));
+    a.flush(T0);
+    drop(held);
+    assert_eq!(a.live(B).unwrap().2, Kind::Query);
+    a.flush(T0);
+    assert_eq!(a.live(B).unwrap().2, Kind::Member);
+}
+
+#[test]
+fn join_mark_with_a_busy_driver_reaches_a_handshake_about_to_fail() {
+    let [a, b] = sides!(A, B);
+    let e = a.e;
+    let mark = || {
+        let _held = hold(move || e.driver.lock_for_test());
+        e.mark_join_target(B);
+    };
+    assert_eq!(a.ensure(B, T0), Ensure::Started);
+    mark();
+    a.flush(T0 + HS_TIMEOUT_MS);
+    assert_eq!(*a.env.failed.lock().unwrap(), [(FailKind::NoAnswer, true)]);
+
+    a.e.mark_join_target(A);
+    a.env.failed.lock().unwrap().clear();
+    a.password(b"one");
+    b.password(b"two");
+    let t = T0 + HS_TIMEOUT_MS + 1;
+    assert_eq!(a.ensure(B, t), Ensure::Started);
+    let reject = std::sync::Mutex::new(None);
+    settle(&[&a, &b], t, &|p| {
+        if p.hs_kind() == Some(REJECT) {
+            *reject.lock().unwrap() = Some(p.clone());
+            return false;
+        }
+        true
+    });
+    mark();
+    a.receive(reject.into_inner().unwrap().unwrap(), t);
+    assert_eq!(
+        *a.env.failed.lock().unwrap(),
+        [(FailKind::Rejected(RejectReason::ConfirmPassword), true)]
+    );
+}
+
+#[test]
+fn a_tick_that_meets_a_busy_table_is_done_at_the_next_flush() {
+    let [a, b] = sides!(A, B);
+    established(&a, &b, T0);
+    prove(&a, &b, T0);
+    let e = a.e;
+    let late = T0 + SESSION_IDLE_MS + 10;
+    let held = hold(move || e.sessions.lock_for_test());
+    a.flush(late);
+    drop(held);
+    assert!(a.live(B).is_some());
+    let held = hold(move || e.addr.lock_for_test());
+    a.flush(late);
+    drop(held);
+    assert!(a.live(B).is_none());
+    assert!(knows_adr(&a, B));
+    a.flush(late);
+    assert!(!knows_adr(&a, B));
+    assert_eq!(a.env.told(Event::Expired), 1);
+}
+
+#[test]
+fn a_session_closed_during_a_flush_loses_no_queued_message() {
+    for (im, ea, eb) in [
+        (true, test_engine!(with_prs), test_engine!(with_prs)),
+        (false, test_engine!(with_prs), test_engine!(with_prs)),
+    ] {
+        let a = Side::new(ea, A);
+        let b = Side::new(eb, B);
+        bind(&a, &b, T0);
+        let bodies = [[0x10, 1], [0x10, 2], [0x10, 3]];
+        for body in &bodies {
+            let sent = if im {
+                a.send_im(B, body, T0)
+            } else {
+                a.send_dg(B, body, T0)
+            };
+            assert_eq!(sent, Sent::Queued);
+        }
+        let e = a.e;
+        *a.env.on_game_send.lock().unwrap() = Some(Box::new(move || {
+            assert!(e.sessions.try_lock().unwrap().close_queries(|_| false, T0));
+        }));
+        settle(&[&a, &b], T0, &all);
+        assert!(a.env.on_game_send.lock().unwrap().is_none());
+        let got = if im {
+            ims(&b)
+        } else {
+            b.env.got_dg.lock().unwrap().clone()
+        };
+        assert_eq!(got, bodies, "im: {im}");
+        assert_eq!(a.env.started(true), 2);
+        for r in [Refusal::ImNoRoom, Refusal::DatagramNoRoom] {
+            assert_eq!(refused(&a, r), 0);
+        }
+    }
+}
+
+#[test]
 fn game_thread_calls_bounded_while_worker_blocked() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let h = Side::new(test_engine!(with_prs), 0x0110_0001_0000_00AA);
+    let [a, h] = sides!(A, 0x0110_0001_0000_00AA);
     a.e.rings.hold.store(true, Ordering::Release);
     let w = HsWorker::spawn(&a.e.rings).unwrap();
     for i in 0..HS_PENDING_INIT as u64 {
@@ -271,8 +365,7 @@ fn game_thread_calls_bounded_while_worker_blocked() {
             2 => a.flush(now),
             _ => {
                 let mut f = vec![0x10; 32];
-                let _ =
-                    a.e.open_datagram(A, &adr_key(x), None, &mut f, now, &a.env, &|_, _| true);
+                let _ = a.open_dg(&adr_key(x), &mut f, now);
             }
         }
         if t.elapsed() >= one_ms {
@@ -290,7 +383,7 @@ fn game_thread_calls_bounded_while_worker_blocked() {
             .all(|(w, _)| matches!(w, FailKind::NoAnswer | FailKind::LocalBusy))
     );
     assert!(!a.env.failed.lock().unwrap().is_empty());
-    assert!(a.env.refusals.lock().unwrap().contains(&Refusal::LocalBusy));
+    assert!(refused(&a, Refusal::LocalBusy) > 0);
     a.e.rings.hold.store(false, Ordering::Release);
     a.e.rings.wake();
     let later = now + HS_TIMEOUT_MS;
@@ -312,9 +405,7 @@ fn game_thread_calls_bounded_while_worker_blocked() {
                 h.receive(p, later);
             }
         }
-        for p in h.env.take_out() {
-            a.receive(p, later);
-        }
+        a.receive_all(h.env.take_out(), later);
         std::thread::sleep(Duration::from_millis(1));
     }
     w.stop();
@@ -323,8 +414,7 @@ fn game_thread_calls_bounded_while_worker_blocked() {
 
 #[test]
 fn worker_takes_no_auth_lock() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     let wa = HsWorker::spawn(&a.e.rings).unwrap();
     let wb = HsWorker::spawn(&b.e.rings).unwrap();
     assert_eq!(a.ensure(B, T0), Ensure::Started);
@@ -346,19 +436,15 @@ fn worker_takes_no_auth_lock() {
 
 #[test]
 fn busy_address_book_counts_lock_busy_after_release() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     prove(&a, &b, T0);
     a.env.refusals.lock().unwrap().clear();
     assert_eq!(b.send_dg(A, &[0x10, 7], T0), Sent::Sent(true));
-    let Some(Packet::Dg { mut data, .. }) = b.env.take_out().pop() else {
-        panic!()
-    };
+    let mut data = only_dg(&b);
     let e = a.e;
     let held = hold(move || e.addr.lock_for_test());
-    let r =
-        a.e.open_datagram(A, &adr_key(B), None, &mut data, T0, &a.env, &|_, _| true);
+    let r = a.open_dg(&adr_key(B), &mut data, T0);
     drop(held);
     assert_eq!(r, Err(OpenFail::LockBusy));
     assert_eq!(*a.env.refusals.lock().unwrap(), [Refusal::LockBusy]);
@@ -366,8 +452,7 @@ fn busy_address_book_counts_lock_busy_after_release() {
 
 #[test]
 fn idle_flush_takes_no_lock() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     let t = T0 + 5000;
     a.flush(t);
@@ -375,11 +460,35 @@ fn idle_flush_takes_no_lock() {
     for i in 0..1000u64 {
         let now = t + i % engine::IDLE_TICK_MS;
         assert_eq!(a.send_im(B, b"steady", now), Sent::Sent(true));
+        let n = locks::acquired();
         a.flush(now);
+        assert_eq!(locks::acquired(), n);
     }
     assert_eq!(a.e.locked_flushes.load(Ordering::Relaxed), before);
     a.flush(t + engine::IDLE_TICK_MS);
     assert_eq!(a.e.locked_flushes.load(Ordering::Relaxed), before + 1);
+}
+
+#[test]
+fn a_stray_packet_leaves_the_driver_alone() {
+    let a = Side::new(test_engine!(with_prs), A);
+    a.flush(T0);
+    a.flush(T0);
+    let writes = || [LockId::Driver, LockId::Sessions].map(locks::writes);
+    let (before, flushes) = (writes(), a.e.locked_flushes.load(Ordering::Relaxed));
+    let r = a.open_dg(&adr_key(B), &mut [0x10; 40], T0);
+    assert_eq!(r, Err(OpenFail::Fire(PeerAuthClass::DatagramNoSession)));
+    let mut ctl = [0u8; CTL_DG];
+    ctl[..6].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 1]);
+    assert!(netauth::path::classify(&ctl).is_some());
+    let r = a.open_dg(&adr_key(B), &mut ctl, T0);
+    assert!(matches!(r, Err(OpenFail::Quiet(_))));
+    assert_eq!(*a.env.refusals.lock().unwrap(), [Refusal::PathNoSession]);
+    let r = a.e.open_im(B, LOBBY_IM, &[0x10; 40], T0, &a.env);
+    assert_eq!(r, Err(OpenFail::Fire(PeerAuthClass::ImNoSession)));
+    assert_eq!(writes(), [before[0], before[1] + 3]);
+    a.flush(T0);
+    assert_eq!(a.e.locked_flushes.load(Ordering::Relaxed), flushes);
 }
 
 #[test]
@@ -400,14 +509,13 @@ fn pending_handshake_ticks_are_throttled() {
 
 #[test]
 fn busy_driver_on_first_send_queues_and_the_flush_starts_the_handshake() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     bind(&a, &b, T0);
     let e = a.e;
     let held = hold(move || e.driver.lock_for_test());
     assert_eq!(a.send_im(B, b"first", T0), Sent::Queued);
     assert_eq!(a.send_dg(B, &[0x10, 1], T0), Sent::Queued);
-    assert!(!a.env.refusals.lock().unwrap().contains(&Refusal::LockBusy));
+    assert_eq!(refused(&a, Refusal::LockBusy), 0);
     drop(held);
     assert!(!a.initiating(B));
     a.flush(T0);
@@ -444,36 +552,46 @@ fn busy_sessions_on_first_send_queue_and_the_flush_starts_the_handshake() {
 
 #[test]
 fn known_peer_by_session_or_book_and_busy_counts_as_known() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     let c = 0x0110_0001_0000_0003;
     let e = a.e;
-    assert!(!e.knows_peer(B));
+    assert!(!e.knows_peer_patient(B));
     established(&a, &b, T0);
-    assert!(e.knows_peer(B));
-    assert!(!e.knows_peer(c));
-    e.addr
-        .try_lock()
-        .unwrap()
-        .learn(adr_key(c), c, netauth::addrbook::Source::GameTable, T0);
-    assert!(e.knows_peer(c));
+    assert!(e.knows_peer_patient(B));
+    assert!(!e.knows_peer_patient(c));
+    learn(&a, c, c, netauth::addrbook::Source::GameTable, T0);
+    assert!(e.knows_peer_patient(c));
     e.addr.try_lock().unwrap().forget(c);
-    assert!(!e.knows_peer(c));
+    assert!(!e.knows_peer_patient(c));
 
     let held = hold(move || e.sessions.lock_for_test());
-    assert!(within_1ms(|| e.knows_peer(c)));
+    assert!(within_1ms(|| e.peer_known(c).is_none()));
+    assert!(e.knows_peer_patient(c));
     drop(held);
     let held = hold(move || e.addr.lock_for_test());
-    assert!(within_1ms(|| e.knows_peer(c)));
-    assert!(within_1ms(|| e.knows_peer(B)), "the session alone answers");
+    assert!(within_1ms(|| e.peer_known(c).is_none()));
+    assert!(
+        within_1ms(|| e.peer_known(B) == Some(true)),
+        "the session alone answers"
+    );
     assert!(e.knows_peer_patient(c), "still busy after every round");
     drop(held);
-    assert!(!e.knows_peer(c));
+    let held = hold(move || (e.sessions.try_read().unwrap(), e.addr.try_read().unwrap()));
+    assert_eq!(
+        e.peer_known(c),
+        Some(false),
+        "another reader is no obstacle"
+    );
+    assert_eq!(e.member_session(c), Some(false));
+    drop(held);
     assert!(!e.knows_peer_patient(c));
     assert!(e.knows_peer_patient(B));
 }
 
-fn busy_drop_recovers(a: &Side, b: &Side, kind: u8) {
+type Statics = (&'static Engine, &'static PrsState);
+
+fn busy_drop_recovers(ea: Statics, eb: Statics, kind: u8) {
+    let (a, b) = (&Side::new(ea, A), &Side::new(eb, B));
     assert_eq!(a.ensure(B, T0), Ensure::Started);
     let mut dropped = false;
     let mut now = T0;
@@ -509,44 +627,27 @@ fn busy_drop_recovers(a: &Side, b: &Side, kind: u8) {
 
 #[test]
 fn init_dropped_on_a_busy_driver_is_resent() {
-    let (a, b) = (
-        Side::new(test_engine!(with_prs), A),
-        Side::new(test_engine!(with_prs), B),
-    );
-    busy_drop_recovers(&a, &b, INIT);
+    busy_drop_recovers(test_engine!(with_prs), test_engine!(with_prs), INIT);
 }
 
 #[test]
 fn reply_dropped_on_a_busy_driver_is_answered_again() {
-    let (a, b) = (
-        Side::new(test_engine!(with_prs), A),
-        Side::new(test_engine!(with_prs), B),
-    );
-    busy_drop_recovers(&a, &b, REPLY);
+    busy_drop_recovers(test_engine!(with_prs), test_engine!(with_prs), REPLY);
 }
 
 #[test]
 fn confirm_dropped_on_a_busy_driver_is_resent() {
-    let (a, b) = (
-        Side::new(test_engine!(with_prs), A),
-        Side::new(test_engine!(with_prs), B),
-    );
-    busy_drop_recovers(&a, &b, CONFIRM);
+    busy_drop_recovers(test_engine!(with_prs), test_engine!(with_prs), CONFIRM);
 }
 
 #[test]
 fn accept_dropped_on_a_busy_driver_is_answered_again() {
-    let (a, b) = (
-        Side::new(test_engine!(with_prs), A),
-        Side::new(test_engine!(with_prs), B),
-    );
-    busy_drop_recovers(&a, &b, ACCEPT);
+    busy_drop_recovers(test_engine!(with_prs), test_engine!(with_prs), ACCEPT);
 }
 
 #[test]
 fn a_member_session_and_a_handshake_in_progress_answer_apart() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     let c = 0x0110_0001_0000_0003;
     let e = a.e;
     let answers = move |x| (e.member_session(x), e.initiating(x));

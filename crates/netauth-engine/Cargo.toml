@@ -24,7 +24,6 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 netauth = { workspace = true, features = ["test-support"] }
-proptest = { workspace = true }
 
 [lints]
 workspace = true

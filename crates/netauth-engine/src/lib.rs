@@ -4,6 +4,31 @@
 #![deny(clippy::arithmetic_side_effects)]
 #![cfg_attr(test, allow(clippy::arithmetic_side_effects))]
 
+#[macro_export]
+macro_rules! named {
+    ($vis:vis enum $t:ident { $($variant:ident => $name:expr,)+ }) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[repr(u8)]
+        $vis enum $t {
+            $($variant,)+
+        }
+
+        impl $t {
+            $vis const ALL: [Self; [$($name),+].len()] = [$(Self::$variant),+];
+
+            $vis const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+
+            $vis const fn index(self) -> usize {
+                self as usize
+            }
+        }
+    };
+}
+
 pub mod adr;
 pub mod class;
 pub mod driver;

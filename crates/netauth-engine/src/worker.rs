@@ -58,12 +58,12 @@ pub enum JobResult {
     InitReplied {
         slot: u8,
         slot_gen: u32,
-        r: Result<(HsMsg, AwaitAccept), Routed<InitStart, HsFail>>,
+        r: Result<AwaitAccept, Routed<InitStart, HsFail>>,
     },
     Responded {
         slot: u8,
         slot_gen: u32,
-        r: Result<(HsMsg, AwaitConfirm), HsFail>,
+        r: Result<AwaitConfirm, HsFail>,
     },
 }
 
@@ -165,6 +165,11 @@ impl Rings {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
     fn next_job(&self) -> Option<Job> {
         #[cfg(any(test, feature = "test-support"))]
         if self.hold.load(Ordering::Acquire) {
@@ -250,7 +255,7 @@ mod tests {
         static RINGS: Rings = Rings::new();
         let w = HsWorker::spawn(&RINGS).unwrap();
         assert!(HsWorker::spawn(&RINGS).is_err());
-        assert!(!RINGS.stop.load(Ordering::Acquire));
+        assert!(!RINGS.stopped());
         assert!(!w.handle.is_finished());
         w.stop();
     }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use core::sync::atomic::Ordering;
+
 use netauth::session::Kind;
 
 use crate::engine::Sent;
@@ -13,23 +15,9 @@ fn got(s: &Side) -> usize {
     s.env.got_im.lock().unwrap().len()
 }
 
-fn with_password(
-    e: (
-        &'static crate::engine::Engine,
-        &'static crate::prs::PrsState,
-    ),
-    x: u64,
-    pw: &[u8],
-) -> Side {
-    let s = Side::new(e, x);
-    s.password(pw);
-    s
-}
-
 #[test]
 fn a_strangers_session_ends_with_the_password() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let x = Side::new(test_engine!(with_prs), B);
+    let [h, x] = sides!(A, B);
     established(&h, &x, T0);
     assert_eq!(h.live(B).unwrap().2, Kind::Query);
     h.password(b"secret");
@@ -43,8 +31,7 @@ fn a_strangers_session_ends_with_the_password() {
 
 #[test]
 fn the_new_password_opens_a_new_session() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let x = Side::new(test_engine!(with_prs), B);
+    let [h, x] = sides!(A, B);
     established(&h, &x, T0);
     h.password(b"secret");
     h.flush(T0 + 1_000);
@@ -58,8 +45,7 @@ fn the_new_password_opens_a_new_session() {
 
 #[test]
 fn members_keep_their_session() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let x = Side::new(test_engine!(with_prs), B);
+    let [h, x] = sides!(A, B);
     established(&h, &x, T0);
     assert_eq!(h.live(B).unwrap().2, Kind::Query);
     let idx = h.live(B).unwrap().0;
@@ -74,8 +60,7 @@ fn members_keep_their_session() {
 
 #[test]
 fn a_join_in_progress_keeps_its_session() {
-    let j = Side::new(test_engine!(with_prs), A);
-    let h = Side::new(test_engine!(with_prs), B);
+    let [j, h] = sides!(A, B);
     established(&j, &h, T0);
     let idx = j.live(B).unwrap().0;
     j.e.driver.try_lock().unwrap().mark_join_target(B);
@@ -86,8 +71,9 @@ fn a_join_in_progress_keeps_its_session() {
 
 #[test]
 fn sessions_made_since_the_change_stay() {
-    let h = with_password(test_engine!(with_prs), A, b"one");
-    let x = with_password(test_engine!(with_prs), B, b"two");
+    let [h, x] = sides!(A, B);
+    h.password(b"one");
+    x.password(b"two");
     h.flush(T0);
     h.password(b"two");
     h.flush(T0 + 100);
@@ -101,8 +87,7 @@ fn sessions_made_since_the_change_stay() {
 
 #[test]
 fn a_handshake_in_flight_does_not_outlive_the_password() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let x = Side::new(test_engine!(with_prs), B);
+    let [h, x] = sides!(A, B);
     let _ = x.ensure(A, T0);
     settle(&[&h, &x], T0, &|p| p.hs_kind() != Some(CONFIRM));
     assert_eq!(h.pending(), (0, 1));
@@ -117,8 +102,7 @@ fn a_handshake_in_flight_does_not_outlive_the_password() {
 
 #[test]
 fn a_message_waiting_on_a_handshake_goes_out_under_the_new_password() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let x = Side::new(test_engine!(with_prs), B);
+    let [h, x] = sides!(A, B);
     assert_eq!(h.send_im(B, b"hello", T0), Sent::Queued);
     settle(&[&h, &x], T0, &|p| p.hs_kind() != Some(INIT));
     assert_eq!(h.pending(), (1, 0));
@@ -147,8 +131,7 @@ fn flush_each_second(h: &Side, secs: core::ops::RangeInclusive<u64>) {
 
 #[test]
 fn a_confirm_held_back_does_not_outlive_a_former_members_session() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let x = Side::new(test_engine!(with_prs), B);
+    let [h, x] = sides!(A, B);
     left_after_a_change(&h, &x);
     flush_each_second(&h, 3..=62);
     assert!(h.live(B).is_some());
@@ -175,8 +158,7 @@ fn a_confirm_held_back_does_not_outlive_a_former_members_session() {
 
 #[test]
 fn an_accept_held_back_does_not_outlive_a_former_members_session() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let x = Side::new(test_engine!(with_prs), B);
+    let [h, x] = sides!(A, B);
     left_after_a_change(&h, &x);
     flush_each_second(&h, 3..=62);
     bind(&h, &x, T0 + 62_000);
@@ -192,13 +174,12 @@ fn an_accept_held_back_does_not_outlive_a_former_members_session() {
 
 #[test]
 fn a_former_member_without_a_session_cannot_return_with_the_old_password() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let x = Side::new(test_engine!(with_prs), B);
+    let [h, x] = sides!(A, B);
     established(&h, &x, T0);
     h.env.members.lock().unwrap().push(B);
     flush_each_second(&h, 1..=605);
     assert!(h.live(B).is_none());
-    let _ = h.prs.configure(Some(b"secret"), T0 + 605_500);
+    h.password_at(b"secret", T0 + 605_500);
     flush_each_second(&h, 606..=610);
     h.env.members.lock().unwrap().clear();
     flush_each_second(&h, 611..=641);
@@ -213,15 +194,16 @@ fn a_former_member_without_a_session_cannot_return_with_the_old_password() {
 
 #[test]
 fn a_member_without_a_session_missed_at_the_change_keeps_its_password() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let x = Side::new(test_engine!(with_prs), B);
+    let [h, x] = sides!(A, B);
     established(&h, &x, T0);
     h.env.members.lock().unwrap().push(B);
     flush_each_second(&h, 1..=605);
     assert!(h.live(B).is_none());
-    let _ = h.prs.configure(Some(b"secret"), T0 + 605_500);
+    assert_eq!(h.env.password_changes.load(Ordering::Relaxed), 0);
+    h.password_at(b"secret", T0 + 605_500);
     h.env.members.lock().unwrap().clear();
     h.flush(T0 + 606_000);
+    assert_eq!(h.env.password_changes.load(Ordering::Relaxed), 1);
     h.env.members.lock().unwrap().push(B);
     h.flush(T0 + 607_000);
     let y = Side::new(test_engine!(with_prs), B);
@@ -232,8 +214,7 @@ fn a_member_without_a_session_missed_at_the_change_keeps_its_password() {
 
 #[test]
 fn a_members_late_confirm_still_installs() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let x = Side::new(test_engine!(with_prs), B);
+    let [h, x] = sides!(A, B);
     left_after_a_change(&h, &x);
     h.env.members.lock().unwrap().push(B);
     let y = Side::new(test_engine!(with_prs), B);

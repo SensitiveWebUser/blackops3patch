@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use netauth::handshake::{Established, Role, SessionKeys};
-use netauth::keys::ClassKey;
 use netauth::limits::*;
 use netauth::session::Kind;
 
+use crate::driver::{Ensure, FailKind};
 use crate::engine::{OpenFail, Quiet, Sent};
 use crate::event::{Event, RejectWhy};
 use crate::refusal::Refusal;
@@ -14,11 +13,6 @@ use crate::testkit::fixture::*;
 use crate::testkit::{A, B, T0, drain_jobs};
 
 const MIN: u64 = 60_000;
-
-fn ims(s: &Side) -> Vec<Vec<u8>> {
-    let mut g = s.env.got_im.lock().unwrap();
-    g.drain(..).map(|(_, _, d)| d).collect()
-}
 
 fn run(sides: &[&Side], from: u64, to: u64) {
     for now in (from..to).step_by(100) {
@@ -46,16 +40,14 @@ fn first_message_reaches(new: &Side, old: &Side, quiet: u64) {
 
 #[test]
 fn a_joiner_reaches_a_restarted_host() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     established(&h, &j, T0);
     first_message_reaches(&Side::new(test_engine!(with_prs), A), &j, 30_000);
 }
 
 #[test]
 fn a_host_reaches_a_restarted_joiner() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     established(&h, &j, T0);
     h.env.members.lock().unwrap().push(B);
     first_message_reaches(&Side::new(test_engine!(with_prs), B), &h, 30_000);
@@ -63,8 +55,7 @@ fn a_host_reaches_a_restarted_joiner() {
 
 #[test]
 fn a_quick_restart_recovers_once_quiet() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     established(&h, &j, T0);
     let h = Side::new(test_engine!(with_prs), A);
     let mut now = T0 + 5_000;
@@ -78,34 +69,16 @@ fn a_quick_restart_recovers_once_quiet() {
 
 #[test]
 fn a_joiner_reaches_a_host_that_evicted_it() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     established(&h, &j, T0);
-    for i in 0..QUERY_SESSIONS_MAX as u32 {
-        let k = || ClassKey::from_bytes([i as u8; 16]);
-        let est = Established {
-            role: Role::Initiator,
-            peer: 0x0110_0001_0010_0000 + u64::from(i),
-            idx_local: 0x7000_0000 + i,
-            idx_peer: 0x7100_0000 + i,
-            keys: SessionKeys {
-                dg_send: k(),
-                dg_recv: k(),
-                im_send: k(),
-                im_recv: k(),
-            },
-        };
-        let mut t = h.e.sessions.try_lock().unwrap();
-        t.install(est, 0, Kind::Query, T0 + 1_000).unwrap();
-    }
+    fill(&h, Kind::Query, QUERY_SESSIONS_MAX, T0 + 1_000);
     assert!(h.live(B).is_none() && j.live(A).is_some());
     first_message_reaches(&h, &j, 30_000);
 }
 
 #[test]
 fn datagrams_reach_a_restarted_host() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     established(&h, &j, T0);
     let h = Side::new(test_engine!(with_prs), A);
     for k in 0..30 {
@@ -119,8 +92,7 @@ fn datagrams_reach_a_restarted_host() {
 
 #[test]
 fn a_resent_message_already_opened_is_dropped_quietly() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     established(&h, &j, T0);
     first_message_reaches(&h, &j, 30_000);
     assert_eq!(inits(&j), 1);
@@ -132,8 +104,7 @@ fn a_resent_message_already_opened_is_dropped_quietly() {
 
 #[test]
 fn a_stranger_cannot_start_a_handshake() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     established(&h, &j, T0);
     let _ = j.send_im(A, b"x", T0);
     let mut fake = j.env.take_out();
@@ -194,10 +165,8 @@ macro_rules! healthy_hours {
     ($($name:ident: $gap:expr, $answer:expr, $dg:expr, $most:expr;)*) => {$(
         #[test]
         fn $name() {
-            let h = Side::new(test_engine!(with_prs), A);
-            let j = Side::new(test_engine!(with_prs), B);
+            let [h, j] = sides!(A, B);
             let n = healthy_hour(&h, &j, $gap, $answer, $dg);
-            println!("{}: {n} handshakes in the hour", stringify!($name));
             assert!(n <= $most, "{n}");
         }
     )*};
@@ -216,8 +185,7 @@ healthy_hours! {
 
 #[test]
 fn both_rekeying_after_a_long_load_converge() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     established(&h, &j, T0);
     for k in 1..=5u64 {
         let now = T0 + k * 90_000;
@@ -232,8 +200,7 @@ fn both_rekeying_after_a_long_load_converge() {
         let _ = h.send_im(B, &[k as u8, 1], now + ANSWER_MS + 10);
         let _ = j.send_im(A, &[k as u8, 2], now + ANSWER_MS + 10);
         run(&[&h, &j], now + ANSWER_MS + 10, now + 5_000);
-        let (a, b) = (h.live(B).unwrap(), j.live(A).unwrap());
-        assert_eq!((a.0, a.1), (b.1, b.0), "one session, shared");
+        assert!(agreed(&h, &j), "one session, shared");
         assert_eq!(ims(&h), [vec![k as u8, 2]]);
         assert_eq!(ims(&j), [vec![k as u8, 1]]);
         assert!(!h.initiating(B) && !j.initiating(A));
@@ -244,8 +211,7 @@ fn both_rekeying_after_a_long_load_converge() {
 
 #[test]
 fn a_failed_replacement_costs_nothing() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     established(&h, &j, T0);
     let old = j.live(A).unwrap().0;
     let mut want = Vec::new();
@@ -260,13 +226,49 @@ fn a_failed_replacement_costs_nothing() {
     assert_eq!(ims(&h), want);
     assert_eq!(j.live(A).unwrap().0, old);
     quiet_failures(&j);
+    assert_eq!(j.env.told(Event::TimedOut), 0, "still connected");
     assert!((2..=10).contains(&inits(&j)), "{}", inits(&j));
 }
 
 #[test]
+fn a_replacement_that_times_out_after_its_session_closed_is_told() {
+    let run = |h: Side, j: Side, ours: bool| {
+        established(&h, &j, T0);
+        let sent = T0 + 2 * MIN;
+        assert_eq!(j.send_dg(A, &[0x10; 30], sent), Sent::Sent(true));
+        j.flush(sent);
+        drop(j.env.take_out());
+        let now = sent + SESSION_IDLE_MS - 1_000;
+        if ours {
+            assert_eq!(j.ensure(A, now), Ensure::Live);
+        } else {
+            h.flush(now);
+            assert_eq!(h.ensure(B, now), Ensure::Started);
+            round(&[&h, &j], now, &all);
+        }
+        assert_eq!(j.pending(), if ours { (1, 0) } else { (0, 1) });
+        assert!(j.live(A).is_some());
+        let mut t = now;
+        while j.pending() != (0, 0) {
+            t += 100;
+            j.flush(t);
+            drop(j.env.take_out());
+            assert!(t < now + 2 * HS_TIMEOUT_MS, "never timed out");
+        }
+        assert!(j.live(A).is_none(), "the old session expired meanwhile");
+        assert_eq!(j.env.told(Event::Expired), 1);
+        assert_eq!(j.env.told(Event::TimedOut), 1);
+        assert_eq!(*j.env.failed.lock().unwrap(), [(FailKind::NoAnswer, false)]);
+    };
+    let (h, j) = (test_engine!(with_prs), test_engine!(with_prs));
+    run(Side::new(h, A), Side::new(j, B), true);
+    let (h, j) = (test_engine!(with_prs), test_engine!(with_prs));
+    run(Side::new(h, A), Side::new(j, B), false);
+}
+
+#[test]
 fn a_replaced_member_session_stays_a_member() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     h.env.members.lock().unwrap().push(B);
     established(&h, &j, T0);
     run(&[&h, &j], T0, T0 + 3_000);
@@ -280,8 +282,7 @@ fn a_replaced_member_session_stays_a_member() {
 
 #[test]
 fn a_password_that_moved_on_neither_locks_out_nor_drops() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     h.password(b"one");
     j.password(b"one");
     established(&h, &j, T0);
@@ -298,16 +299,9 @@ fn a_password_that_moved_on_neither_locks_out_nor_drops() {
     assert_eq!(ims(&h).len(), want);
     for s in [&h, &j] {
         assert_eq!(s.env.told(Event::LocalLockout), 0);
-        assert!(
-            !s.env
-                .refusals
-                .lock()
-                .unwrap()
-                .contains(&Refusal::LocalLockout)
-        );
+        assert_eq!(refused(s, Refusal::LocalLockout), 0);
     }
     let n = inits(&j) + inits(&h);
-    println!("moved-on password: {n} handshakes in the hour");
     assert!(n <= 125, "{n}");
 }
 
@@ -339,15 +333,12 @@ fn asks_until_back(h: &Side, j: &Side, down: u64) -> (u64, usize) {
 fn a_host_back_after_any_absence_is_reached_soon() {
     macro_rules! absences {
         ($($down:expr),*) => {$(
-            let late = Side::new(test_engine!(with_prs), A);
-            let j = Side::new(test_engine!(with_prs), B);
+            let [late, j] = sides!(A, B);
             let (fresh, _) = asks_until_back(&late, &j, $down);
-            let h = Side::new(test_engine!(with_prs), A);
-            let j = Side::new(test_engine!(with_prs), B);
+            let [h, j] = sides!(A, B);
             established(&h, &j, T0);
             let h = Side::new(test_engine!(with_prs), A);
             let (lost, dead) = asks_until_back(&h, &j, $down);
-            println!("down {}: {lost} ms, no session {fresh} ms, {dead} starts", $down);
             assert!(fresh <= RECENT_AUTH_MS && lost <= RECENT_AUTH_MS + ANSWER_MS, "{lost} {fresh}");
             assert!(dead as u64 <= $down / RECENT_AUTH_MS + 1, "{dead}");
         )*};
@@ -357,8 +348,7 @@ fn a_host_back_after_any_absence_is_reached_soon() {
 
 #[test]
 fn a_restarted_hosts_new_password_locks_nobody_out() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     established(&h, &j, T0);
     let h = Side::new(test_engine!(with_prs), A);
     h.password(b"new");
@@ -373,6 +363,5 @@ fn a_restarted_hosts_new_password_locks_nobody_out() {
         assert_eq!(s.env.told(Event::Rejected(RejectWhy::LockedOut)), 0);
     }
     let n = inits(&j);
-    println!("new password: {n} handshakes in the hour");
     assert!(n <= 125, "{n}");
 }
