@@ -3,6 +3,7 @@
 # Copyright (C) 2026 The BlackOps3Patch Authors
 
 hook=$1
+unknown=${2:-}
 root=$(git rev-parse --show-toplevel) || exit 1
 cd "$root" || exit 1
 
@@ -66,7 +67,7 @@ bun_steps() {
     fi
 }
 
-any=0 rust=0 ui=0 website=0 workflows=0 shell_skipped=0
+any=0 ui=0 website=0 workflows=0 shell_skipped=0 build_script=0 dll_texts=0
 packages=""
 scripts=""
 while IFS= read -r path; do
@@ -75,11 +76,10 @@ while IFS= read -r path; do
     case "$path" in
         installer/ui/*) ui=1 ;;
         website/*) website=1 ;;
-        .github/workflows/*) workflows=1 ;;
+        .github/workflows/* | .github/actions/*) workflows=1 ;;
         installer/src-tauri/*) shell_skipped=1 ;;
         *.md | .github/* | .githooks/* | .editorconfig | .gitignore | .gitattributes | LICENSE | NOTICE) ;;
         *)
-            rust=1
             package=$(package_of "$path")
             case " $packages " in
                 *" -p $package "*) ;;
@@ -88,9 +88,21 @@ while IFS= read -r path; do
             ;;
     esac
     case "$path" in
+        build | docker/* | .githooks/* | .github/workflows/* | docs/templates/* | README.md | \
+            website/src/links.ts | website/src/releases.ts) build_script=1 ;;
+        installer/src-tauri/tauri.conf.json | installer/src-tauri/capabilities/* | installer/src-tauri/src/main.rs | \
+            crates/contracts/src/files.rs | crates/contracts/src/checklist.rs | crates/contracts/src/crashlog.rs | \
+            crates/contracts/src/trim_vectors.txt | Cargo.toml) ui=1 ;;
+    esac
+    case "$path" in
+        protections/*.toml | README.md | docs/PEER-AUTH.md | installer/ui/src/i18n/en.ts) dll_texts=1 ;;
+    esac
+    case "$path" in
         build | *.sh | .githooks/*) [ ! -f "$path" ] || scripts="$scripts $path" ;;
     esac
 done
+
+[ -z "$unknown" ] || missing "the checks of$unknown: no main branch to compare it with"
 
 if [ "$any" = 1 ]; then
     if have cargo; then
@@ -101,20 +113,34 @@ if [ "$any" = 1 ]; then
             # shellcheck disable=SC2086
             step "cargo test$packages" . cargo test $packages
         fi
-    elif [ "$rust" = 0 ]; then
-        :
+        case "$build_script$packages " in
+            1*" -p xtask "* | 0*) ;;
+            *) step "the tests of ./build" . cargo test -p xtask --test build_script ;;
+        esac
+        case "$dll_texts$packages " in
+            1*" -p blackops3patch "* | 0*) ;;
+            *) step "the tests of the DLL's texts" . cargo test -p blackops3patch --lib -- every_switch_says_what_its_manifest_says the_documents_and_the_installer_quote_the_texts ;;
+        esac
     else
         missing "the Rust checks: cargo is not installed. CI runs them, or run ./build --check --test"
     fi
     [ "$shell_skipped" = 0 ] || say "skipped installer/src-tauri: CI lints and tests it"
     [ "$ui" = 0 ] || bun_steps installer/ui "run fmt:check" "run typecheck" "test"
     [ "$website" = 0 ] || bun_steps website "run fmt:check" "x tsc -p ." "test"
-    if [ "$workflows" = 1 ] && have actionlint; then
-        step "actionlint" . actionlint
+    if [ "$workflows" = 0 ]; then
+        :
+    elif have actionlint; then
+        step "actionlint" . actionlint -ignore 'unexpected key "cache-mode" for "workflow" section'
+    else
+        missing "actionlint: it is not installed, and CI does not run it"
     fi
-    if [ -n "$scripts" ] && have shellcheck; then
+    if [ -z "$scripts" ]; then
+        :
+    elif have shellcheck; then
         # shellcheck disable=SC2086
         step "shellcheck$scripts" . shellcheck -S warning $scripts
+    else
+        missing "shellcheck: it is not installed. CI runs it"
     fi
 fi
 

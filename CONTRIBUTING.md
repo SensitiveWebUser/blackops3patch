@@ -17,7 +17,7 @@ You need Docker or Podman. Nothing else:
 
 ```bash
 ./build                  # DLLs and installers, into out/
-./build --check --test   # the gate and every test
+./build --check --test   # the gate and the tests
 ```
 
 To work without the container, [docs/BUILD.md](docs/BUILD.md#without-the-container) lists what to
@@ -30,9 +30,10 @@ git config core.hooksPath .githooks
 ```
 
 Each commit then runs the quick checks and the tests for the parts you staged. Each push does the same
-for the parts its commits change. A check whose tool is missing is skipped with a line saying so;
-`git config hooks.strict true` makes that a failure. The hooks check the files on disk. `--no-verify`
-skips them, and `git config hooks.checkOnPush false` turns the push check off. CI still runs everything.
+for the parts its commits change. A check whose tool is missing is skipped with a line saying so, and so
+is a new branch with no `main` to compare it with; `git config hooks.strict true` makes that a failure.
+The hooks check the files on disk. `--no-verify` skips them, and `git config hooks.checkOnPush false`
+turns the push check off. CI runs every check except `actionlint`.
 
 ## Before you open a pull request
 
@@ -47,8 +48,8 @@ skips them, and `git config hooks.checkOnPush false` turns the push check off. C
 Tests run on Linux and Windows, but hooks only run in the game. If you could not try a change in the
 game on Windows, say so in the pull request. That is fine; claiming a test that did not happen is not.
 
-A new dependency in a shipped file must be added to `xtask/allowed-deps.txt`. Then run
-`cargo xtask notices`.
+A new crate in the DLLs or in `installer/core` must be added to `xtask/allowed-deps.txt`. One that only
+the installer's window uses shows up in `THIRD-PARTY-NOTICES.txt`. Run `cargo xtask notices` for both.
 
 ## Pull requests
 
