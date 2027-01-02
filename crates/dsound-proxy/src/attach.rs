@@ -45,9 +45,8 @@ pub fn attach(os: &mut impl AttachOs) {
     }
 }
 
-/// Sibling path first, then the application directory only (the default search order would try
-/// the working directory and `PATH`). When both fail the fallback's error is
-/// reported.
+/// Tries the folder of this DLL, then the application folder. Never search the working directory or
+/// `PATH`. Returns the second error when both fail.
 fn load_patch(os: &mut impl AttachOs) -> Result<(), u32> {
     if let Some(path) = crate::sibling_path(&os.module_path(), PATCH_DLL)
         && os.load_library(&path).is_ok()

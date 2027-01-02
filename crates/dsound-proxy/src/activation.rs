@@ -14,26 +14,6 @@ pub enum WaitOutcome {
     GaveUp,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum WaitStep {
-    Probe,
-    Sleep(u32),
-}
-
-pub fn wait_steps(mut step: impl FnMut(WaitStep) -> bool) -> WaitOutcome {
-    let mut waited: u32 = 0;
-    loop {
-        if step(WaitStep::Probe) {
-            return WaitOutcome::Found;
-        }
-        if waited >= MAX_WAIT_MS {
-            return WaitOutcome::GaveUp;
-        }
-        step(WaitStep::Sleep(POLL_INTERVAL_MS));
-        waited = waited.saturating_add(POLL_INTERVAL_MS);
-    }
-}
-
 pub trait ActivationOs {
     type Proc: Copy;
     fn patch_loaded(&mut self) -> bool;
@@ -48,7 +28,6 @@ pub trait ActivationOs {
 pub const NOT_PROTECTED_CAPTION: &str = "BlackOps3Patch";
 pub const NOT_PROTECTED_TEXT: &str = "BlackOps3Patch is NOT protecting this game.\n\nIts main file, blackops3patch.dll, is missing or could not be loaded. Antivirus software may have removed or blocked it.\n\nClose the game, open the BlackOps3Patch installer and choose Repair. If this comes back, allow blackops3patch.dll in your antivirus and choose Repair again. Until then, do not play online.\n\nTo play without BlackOps3Patch, uninstall it with the installer.";
 
-/// What the box says. The code tells a blocked file from a missing one.
 pub fn not_protected_text(code: Option<u32>) -> String {
     match code {
         Some(code) => format!("{NOT_PROTECTED_TEXT}\n\nWindows error code: {code}"),
@@ -66,13 +45,17 @@ fn export_missing_line(name: &str) -> String {
 }
 
 fn wait_for_window(os: &mut impl ActivationOs) -> WaitOutcome {
-    wait_steps(|step| match step {
-        WaitStep::Probe => os.has_visible_window(),
-        WaitStep::Sleep(ms) => {
-            os.sleep(ms);
-            false
+    let mut waited: u32 = 0;
+    loop {
+        if os.has_visible_window() {
+            return WaitOutcome::Found;
         }
-    })
+        if waited >= MAX_WAIT_MS {
+            return WaitOutcome::GaveUp;
+        }
+        os.sleep(POLL_INTERVAL_MS);
+        waited = waited.saturating_add(POLL_INTERVAL_MS);
+    }
 }
 
 pub fn warn_not_protected(os: &mut impl ActivationOs, code: Option<u32>) {

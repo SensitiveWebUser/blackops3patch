@@ -18,7 +18,6 @@ fn built_proxy() -> Option<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     for dir in exe.ancestors().skip(1).take(5) {
         found.push(dir.join("dsound.dll"));
-        found.push(dir.join("deps").join("dsound.dll"));
         let units = dir.join("build").join(env!("CARGO_PKG_NAME"));
         if let Ok(entries) = std::fs::read_dir(units) {
             found.extend(
@@ -91,7 +90,9 @@ fn child_without_the_patch_dll() {
         return;
     }
     assert!(begun.elapsed() < Duration::from_secs(5), "DllMain blocked");
-    std::thread::sleep(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(
+        u64::from(dsound::activation::ACTIVATION_DELAY_MS) + 1000,
+    ));
     assert!(find().is_none(), "shown before the game has a window");
     let (class, title) = (wide("STATIC".as_ref()), wide("game".as_ref()));
     // SAFETY: a system class; every pointer is valid or null where null is allowed.
