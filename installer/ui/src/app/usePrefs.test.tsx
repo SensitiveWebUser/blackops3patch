@@ -2,86 +2,71 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { test, expect } from 'bun:test'
 import { act } from 'react'
-import { usePrefs } from './usePrefs'
-import type { Log } from './useActivityLog'
+import { usePrefs, type LoadedPrefs } from './usePrefs'
+import type { Notify } from './useNotices'
 import { msg } from '../i18n'
 import { useDom } from '../testing/dom'
-import { fakeBackend } from '../testing/fakeBackend'
+import { fakeBackend, fails } from '../testing/fakeBackend'
 import { PREFS } from '../testing/fixtures'
 
 const { renderHook, settle } = useDom({ fakeTimers: true })
 
 test('setPref saves the whole object', async () => {
   const { prefSaves } = fakeBackend()
-  const h = renderHook(() => usePrefs({ log() {} }))
+  const h = renderHook(() => usePrefs({ notify() {}, settled() {} }))
   await settle()
   act(() => h.result.current.setPref('theme', 'dark'))
   await settle()
   expect(prefSaves.at(-1)).toEqual({ ...PREFS, theme: 'dark' })
 })
 
-test('setPref before load_prefs resolves is kept on top of the file, not saved over it', async () => {
-  let release = () => {}
-  const { on, prefSaves } = fakeBackend()
-  on(
-    'load_prefs',
-    () =>
-      new Promise((r) => {
-        release = () => r({ ...PREFS, theme: 'dark' })
-      }),
-  )
-  const h = renderHook(() => usePrefs({ log() {} }))
-  act(() => h.result.current.setPref('autolaunchgame', true))
-  await settle()
-  expect(prefSaves).toEqual([])
-  release()
-  await settle()
-  expect(prefSaves).toEqual([{ ...PREFS, theme: 'dark', autolaunchgame: true }])
-  expect(h.result.current.prefs).toEqual({ ...PREFS, theme: 'dark', autolaunchgame: true })
-})
-
 test('a preferences file that cannot be read or written never blocks the tool', async () => {
-  const { on } = fakeBackend()
-  on('load_prefs', () => {
-    throw 'PREFS_DIR_UNAVAILABLE'
-  })
-  on('save_prefs', () => {
-    throw 'ACCESS_DENIED'
-  })
-  const entries: Parameters<Log>[] = []
-  const h = renderHook(() => usePrefs({ log: (m, o) => entries.push([m, o]) }))
+  const { on, prefSaves } = fakeBackend()
+  on('load_prefs', fails('PREFS_DIR_UNAVAILABLE'))
+  const lines: Parameters<Notify>[] = []
+  const over: string[] = []
+  const h = renderHook(() => usePrefs({ notify: (...args) => lines.push(args), settled: (topic) => over.push(topic) }))
   await settle()
   expect(h.result.current.ready).toBe(true)
   expect(h.result.current.prefs).toEqual(PREFS)
-  expect(entries).toEqual([[msg('prefs.loadFailed'), { tone: 'error', error: 'PREFS_DIR_UNAVAILABLE' }]])
+  expect(lines.splice(0)).toEqual([['error', msg('prefs.loadFailed'), { topic: 'prefs.load', error: 'PREFS_DIR_UNAVAILABLE' }]])
   act(() => h.result.current.setPref('autolaunchgame', true))
   await settle()
   act(() => h.result.current.setPref('theme', 'dark'))
   await settle()
   expect(h.result.current.prefs.autolaunchgame).toBe(true)
-  expect(entries.filter(([, o]) => o?.error === 'ACCESS_DENIED').length).toBe(1)
-  expect(entries.at(-1)).toEqual([msg('prefs.saveFailed'), { tone: 'error', error: 'ACCESS_DENIED' }])
-})
-
-test('a save that succeeds re-arms the failure line', async () => {
-  const { on } = fakeBackend()
-  on('save_prefs', () => {
-    throw 'ACCESS_DENIED'
-  })
-  const entries: Parameters<Log>[] = []
-  const h = renderHook(() => usePrefs({ log: (m, o) => entries.push([m, o]) }))
-  await settle()
-  act(() => h.result.current.setPref('theme', 'dark'))
-  await settle()
-  on('save_prefs', () => null)
+  expect(lines).toEqual([
+    ['error', msg('prefs.saveFailed'), { topic: 'prefs.save', error: 'PREFS_DIR_UNAVAILABLE' }],
+    ['error', msg('prefs.saveFailed'), { topic: 'prefs.save', error: 'PREFS_DIR_UNAVAILABLE' }],
+  ])
+  expect(over).toEqual([])
+  expect(prefSaves).toEqual([])
+  on('load_prefs', () => PREFS)
   act(() => h.result.current.setPref('theme', 'light'))
   await settle()
-  on('save_prefs', () => {
-    throw 'ACCESS_DENIED'
-  })
-  act(() => h.result.current.setPref('theme', 'system'))
+  expect(over).toEqual(['prefs.load', 'prefs.save'])
+  on('save_prefs', fails('ACCESS_DENIED'))
+  act(() => h.result.current.setPref('theme', 'dark'))
   await settle()
-  expect(entries.filter(([, o]) => o?.error === 'ACCESS_DENIED').length).toBe(2)
+  expect(lines.at(-1)).toEqual(['error', msg('prefs.saveFailed'), { topic: 'prefs.save', error: 'ACCESS_DENIED' }])
+})
+
+test('after a failed read, a change is put on top of what the file holds, never over it', async () => {
+  const saved: LoadedPrefs = { locale: null, theme: 'dark', checkupdatesonlaunch: true, autolaunchgame: true }
+  const { on, prefSaves, callsOf } = fakeBackend({ overrides: { load_prefs: fails('IO_OTHER:32') } })
+  const h = renderHook(() => usePrefs({ notify() {}, settled() {} }))
+  await settle()
+  expect(h.result.current.unread).toBe(true)
+  on('load_prefs', () => saved)
+  act(() => {
+    h.result.current.setPref('checkupdatesonlaunch', false)
+    h.result.current.setPref('autolaunchgame', false)
+  })
+  await settle()
+  const want = { ...saved, checkupdatesonlaunch: false, autolaunchgame: false }
+  expect(prefSaves).toEqual([want, want])
+  expect(h.result.current.prefs).toEqual(want)
+  expect(callsOf('load_prefs')).toHaveLength(2)
 })
 
 test('saves go out one at a time, in order, and a failed one does not hold up the next', async () => {
@@ -94,7 +79,7 @@ test('saves go out one at a time, in order, and a failed one does not hold up th
         waits.push({ resolve, reject })
       }),
   )
-  const h = renderHook(() => usePrefs({ log() {} }))
+  const h = renderHook(() => usePrefs({ notify() {}, settled() {} }))
   await settle()
   act(() => h.result.current.setPref('autolaunchgame', true))
   await settle()

@@ -1,16 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Copyright (C) 2026 The BlackOps3Patch Authors */
 
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-ui);
-  font-size: var(--fs-md);
-  line-height: var(--lh);
-  -webkit-font-smoothing: antialiased;
-}
-
 @layer reset {
   button,
   input,
@@ -19,6 +9,10 @@ body {
     font: inherit;
     color: inherit;
   }
+}
+
+p {
+  margin: 0;
 }
 
 :focus-visible {
@@ -42,6 +36,7 @@ body {
     transition-duration: 1ms !important;
     animation-duration: 1ms !important;
     animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
   }
 }
@@ -62,10 +57,10 @@ body {
   .ui-switch-thumb {
     background: CanvasText;
   }
-  .ui-switch-input:checked + .ui-switch-track {
+  .ui-switch-input:checked:not(:disabled) + .ui-switch-track {
     background: Highlight;
   }
-  .ui-switch-input:checked + .ui-switch-track > .ui-switch-thumb {
+  .ui-switch-input:checked:not(:disabled) + .ui-switch-track > .ui-switch-thumb {
     background: HighlightText;
   }
   .ui-tab[aria-selected="true"] {
@@ -93,14 +88,7 @@ body {
   .ui-loader {
     --loader-color: currentColor;
   }
-  .ui-notification,
-  .ui-paper {
-    border: 1px solid CanvasText;
-  }
-  .ui-notification[data-tone="error"] {
+  .ui-notification:is([data-tone="warn"], [data-tone="error"]) {
     border-inline-start-width: 6px;
-  }
-  .foot-dot {
-    border: 1px solid CanvasText;
   }
 }

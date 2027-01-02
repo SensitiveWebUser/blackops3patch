@@ -37,7 +37,7 @@ test('the set is exactly the six C-locale isspace characters, not String.prototy
     const want = TRIM_CHARS.includes(ch) ? '' : ch
     assert.equal(trimOuter(ch), want, `U+${code.toString(16).padStart(4, '0')}`)
   }
-  for (const ch of [' ', ' ', '　', '﻿', ' ']) {
+  for (const ch of ['\u00A0', '\u2000', '\u3000', '\uFEFF', '\u2028']) {
     assert.equal(trimOuter(`${ch}pw${ch}`), `${ch}pw${ch}`)
   }
 })
@@ -80,10 +80,10 @@ test('a generated password never has outer whitespace, so trimming never changes
   }
 })
 
-const E_ACUTE = 'é'
-const E_COMBINING = 'é'
+const E_ACUTE = '\u00E9'
+const E_COMBINING = 'e\u0301'
 const THUMB_TONE = '\u{1F44D}\u{1F3FD}'
-const FAMILY = '\u{1F468}‍\u{1F469}‍\u{1F467}'
+const FAMILY = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'
 const DE = '\u{1F1E9}\u{1F1EA}'
 const FR = '\u{1F1EB}\u{1F1F7}'
 
@@ -93,6 +93,20 @@ test('capUtf8 cuts at a byte cap on a character boundary', () => {
   assert.equal(utf8Length(E_ACUTE.repeat(7)), 14)
   assert.equal(utf8Length(''), 0)
   assert.equal(capUtf8('short', 15), 'short')
+})
+
+test('capUtf8 reads a long text only as far as the cap', () => {
+  let read = 0
+  const segmenter = {
+    *segment(s: string) {
+      for (const segment of s) {
+        read++
+        yield { segment }
+      }
+    },
+  }
+  assert.equal(capUtf8('a'.repeat(1000), 5, { segmenter }), 'aaaaa')
+  assert.equal(read, 6)
 })
 
 test('capUtf8 never splits a user-perceived character', () => {

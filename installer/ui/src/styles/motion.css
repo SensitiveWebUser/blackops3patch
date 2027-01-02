@@ -16,19 +16,7 @@
     animation: m-clip 220ms;
   }
 
-  .log-panel {
-    animation: m-rise 180ms ease-out;
-  }
-
-  .basic-status-icon,
-  .foot-dot {
-    transition:
-      background-color 200ms ease-out,
-      color 200ms ease-out;
-  }
-
-  .setup-num svg,
-  .basic-status-icon[data-pop] svg {
+  .setup-num svg {
     animation: m-pop 240ms ease-out;
   }
 }
@@ -48,15 +36,6 @@
   from,
   to {
     clip-path: inset(0 -8px);
-  }
-}
-@keyframes m-rise {
-  from {
-    clip-path: inset(100% 0 0 0);
-    opacity: 0;
-  }
-  to {
-    clip-path: inset(0);
   }
 }
 @keyframes m-pop {

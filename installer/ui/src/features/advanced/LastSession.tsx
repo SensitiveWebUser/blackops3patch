@@ -6,39 +6,21 @@ import { useT } from '../../i18n'
 import { SESSION_KEYS, START_KEYS, currentChecklist } from '../../domain/installState'
 import InfoTip from '../../ui/InfoTip'
 
-export default function LastSession({ report, now = Date.now() }: { report: LastSessionReport | null; now?: number }) {
+export default function LastSession({ report }: { report: LastSessionReport }) {
   const t = useT()
-  const s = report?.session
-  if (!s) return null
+  const s = report.session
   const start = report.last_start
   if (start && !currentChecklist(report)) {
     return (
       <Stack gap="xs">
         <Text>{t(START_KEYS[start.outcome])}</Text>
         {start.outcome === 'degraded' && <Text>{t('protection.startDegradedTip')}</Text>}
-        <Text c="var(--text-2)" fz="var(--fs-hint)">
-          {t('start.when', { when: t.relative(start.secs * 1000, now) })}
-        </Text>
       </Stack>
     )
   }
-  const when = report.log_modified_secs != null && (
-    <Text c="var(--text-2)" fz="var(--fs-hint)">
-      {t('session.when', { when: t.relative(report.log_modified_secs * 1000, now) })}
-    </Text>
-  )
-  if (s.kind !== 'checked') {
-    const key = SESSION_KEYS[s.kind]
-    return key ? (
-      <Stack gap="xs">
-        <Text>{t(key)}</Text>
-        {when}
-      </Stack>
-    ) : null
-  }
-  const notActive = s.not_active ?? []
-  const missing = s.not_active_count ?? notActive.length
-  const beforeInstall = report.installed_secs == null || (report.log_modified_secs ?? 0) < report.installed_secs
+  if (s.kind !== 'checked') return <Text>{t(SESSION_KEYS[s.kind])}</Text>
+  const { not_active: notActive, not_active_count: missing } = s
+  const installed = report.installed_secs
   return (
     <Stack gap="xs">
       <Text>{missing === 0 ? t('session.allActive', { count: s.counted }) : t('session.someNotActive', { count: missing, total: s.counted })}</Text>
@@ -55,8 +37,7 @@ export default function LastSession({ report, now = Date.now() }: { report: Last
         </Stack>
       )}
       {s.rows_missing && <Text>{t('session.rowsMissing')}</Text>}
-      {when}
-      {!report.launch_option_confirmed && <Text>{beforeInstall ? t('session.beforeInstall') : t('session.stale')}</Text>}
+      {installed != null && !report.launch_option_confirmed && <Text>{(report.log_modified_secs ?? 0) < installed ? t('session.beforeInstall') : t('session.stale')}</Text>}
     </Stack>
   )
 }

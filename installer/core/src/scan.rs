@@ -3,7 +3,7 @@
 
 const LANES: usize = 32;
 
-/// An empty needle matches nothing: an empty marker must never make a file "ours".
+/// An empty needle matches nothing.
 pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     let (Some(&first), Some(&last)) = (needle.first(), needle.last()) else {
         return false;

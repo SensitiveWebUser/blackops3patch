@@ -1,90 +1,64 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { Badge, Button, Group, Text, VisuallyHidden } from '@mantine/core'
-import { IconCheck } from '@tabler/icons-react'
-import type { CSSProperties } from 'react'
-import type { ModAnswer } from '../../lib/ipc'
+import type { Busy, Failure } from '../../app/useInstaller'
+import { errorText, type ModAnswer } from '../../lib/ipc'
 import { useT } from '../../i18n'
+import ActionButton from '../../ui/ActionButton'
 import CopyButton from '../../ui/CopyButton'
-import { Panel, PanelTable } from '../../ui/Panel'
-
-const DIVIDER: CSSProperties = { borderTop: '1px solid var(--line)' }
+import PaneNote from '../../ui/PaneNote'
+import { Panel, Row } from '../../ui/Panel'
+import { busyProps } from '../shared/busyProps'
+import FailureText from '../shared/FailureText'
 
 interface Props {
   answers: ModAnswer[]
-  modifiedMs?: number | null
-  confirm: (text: string) => Promise<boolean>
+  error: unknown
+  onRetry: () => void
+  failure: Failure | null
   onClear: (sha256: string) => void
   onClearAll: () => void
-  onCopyHash?: (text: string) => unknown
-  busy?: string | null
+  busy: Busy | null
 }
 
-export default function ModAnswersPanel({ answers, modifiedMs = null, confirm, onClear, onClearAll, onCopyHash, busy = null }: Props) {
+export default function ModAnswersPanel({ answers, error, onRetry, failure, onClear, onClearAll, busy }: Props) {
   const t = useT()
-  const wait = { loading: busy === 'mods', disabled: busy !== null && busy !== 'mods' }
-  const clearAll = async () => {
-    if (await confirm(t('mods.clearAllConfirm', { count: answers.length }))) onClearAll()
-  }
-  const rows = answers.map((a) => {
-    const name = a.name || t('mods.unnamed')
-    return {
-      id: a.sha256,
-      library: a.name ? (
-        <Text span className="mod-file" ff="monospace" fz="var(--fs-hint)">
-          {name}
-        </Text>
-      ) : (
-        <Text span c="dimmed">
-          {name}
-        </Text>
-      ),
-      answer:
-        a.answer === 'allow' ? (
-          <Badge color="var(--ok-text)" miw="max-content" leftSection={<IconCheck size={12} aria-hidden />}>
-            {t('mods.allowed')}
-          </Badge>
-        ) : (
-          <Badge color="var(--text-2)" miw="max-content">
-            {t('mods.denied')}
-          </Badge>
-        ),
-      actions: (
-        <Group className="mod-actions" gap="xs" justify="flex-end">
-          <CopyButton icon={false} value={a.sha256} label={t('mods.copyHash')} ariaLabel={t('mods.copyHashNamed', { name })} onCopy={onCopyHash} />
-          <Button {...wait} aria-label={t('mods.forgetNamed', { name })} onClick={() => onClear(a.sha256)}>
-            {t('mods.forget')}
-          </Button>
-        </Group>
-      ),
-    }
-  })
+  const wait = busyProps(busy, 'mods')
   return (
     <Panel
       title={t('mods.title')}
       info={t('mods.info')}
       actions={
         answers.length > 0 && (
-          <Button {...wait} onClick={clearAll}>
+          <ActionButton size="xs" {...wait} onClick={onClearAll}>
             {t('mods.clearAll')}
-          </Button>
+          </ActionButton>
         )
       }
     >
-      <PanelTable
-        columns={[
-          { key: 'library', label: t('mods.library') },
-          { key: 'answer', label: t('mods.answer') },
-          { key: 'actions', label: <VisuallyHidden component="span">{t('mods.actions')}</VisuallyHidden>, align: 'end' },
-        ]}
-        rows={rows}
-        empty={t('mods.empty')}
-      />
-      {answers.length > 0 && modifiedMs != null && (
-        <Text className="panel-sub" c="dimmed" fz="var(--fs-hint)" pt="sm" style={DIVIDER}>
-          {t('mods.lastChanged', { when: t.relative(modifiedMs, Date.now()) })}
-        </Text>
+      <FailureText className="panel-sub" failure={failure} of={['mods']} />
+      {error !== undefined ? (
+        <PaneNote error action={t('action.retry')} onAction={onRetry}>
+          {t('mods.loadFailed', { reason: errorText(error) })}
+        </PaneNote>
+      ) : (
+        answers.length === 0 && <p className="panel-sub field-hint">{t('mods.empty')}</p>
       )}
+      {answers.map((a) => {
+        const name = a.name || t('mods.unnamed')
+        const allowed = a.answer === 'allow'
+        return (
+          <Row
+            key={a.sha256}
+            label={<span className={a.name ? 'mono mod-file' : undefined}>{name}</span>}
+            hint={<span data-tone={allowed ? 'ok' : undefined}>{allowed ? t('mods.allowed') : t('mods.denied')}</span>}
+          >
+            <CopyButton size="xs" icon={false} value={a.sha256} label={t('mods.copyHash')} ariaLabel={t('mods.copyHashNamed', { name })} />
+            <ActionButton size="xs" {...wait} aria-label={t('mods.forgetNamed', { name })} onClick={() => onClear(a.sha256)}>
+              {t('mods.forget')}
+            </ActionButton>
+          </Row>
+        )
+      })}
     </Panel>
   )
 }

@@ -9,7 +9,7 @@ import { seam } from './seam'
 import type { UpdateErrorCode } from './updates'
 
 export type * from '../gen/bindings.ts'
-export { writeText as clipboardWriteText } from '@tauri-apps/plugin-clipboard-manager'
+export { writeText as clipboardWriteText, writeSecret as clipboardWriteSecret } from '@tauri-apps/plugin-clipboard-manager'
 
 export const {
   locateGames,
@@ -40,9 +40,10 @@ export const {
 } = commands
 
 export const NEEDS_ELEVATION = 'NEEDS_ELEVATION' satisfies ErrorCode
+export const NOT_A_GAME_DIR = 'NOT_A_GAME_DIR' satisfies ErrorCode
 
 type CodeOf<T> = T extends `${infer C}:${string}` ? C : T
-export type Code = CodeOf<ErrorCode> | UpdateErrorCode | 'SAVE_UNFINISHED' | 'UNKNOWN' | 'UNEXPECTED'
+type Code = CodeOf<ErrorCode> | UpdateErrorCode | 'SAVE_UNFINISHED' | 'UNKNOWN' | 'UNEXPECTED'
 
 const KNOWN_CODES = {
   GAME_IS_RUNNING: 1,
@@ -75,7 +76,6 @@ const KNOWN_CODES = {
   UPDATE_HTTP: 1,
   UPDATE_RATE_LIMITED: 1,
   UPDATE_MALFORMED: 1,
-  UPDATE_NOT_CONFIGURED: 1,
   SAVE_UNFINISHED: 1,
   UNKNOWN: 1,
   UNEXPECTED: 1,
@@ -83,17 +83,14 @@ const KNOWN_CODES = {
 export const ERROR_CODES = Object.keys(KNOWN_CODES) as Code[]
 const isCode = (s: unknown): s is Code => typeof s === 'string' && Object.hasOwn(KNOWN_CODES, s)
 
-const sentinelOf = (err: unknown) => (typeof err === 'string' ? err : null)
-
-export const isSentinel = (err: unknown, sentinel: string) => sentinelOf(err) === sentinel
+export const isSentinel = (err: unknown, sentinel: ErrorCode) => err === sentinel
 
 export function errorCode(err: unknown): { code: Code; detail: string | null } {
-  const s = sentinelOf(err)
-  if (s !== null) {
-    const at = s.indexOf(':')
-    const code = at < 0 ? s : s.slice(0, at)
-    if (isCode(code)) return { code, detail: at < 0 ? null : s.slice(at + 1) }
-    return { code: 'UNKNOWN', detail: s }
+  if (typeof err === 'string') {
+    const at = err.indexOf(':')
+    const code = at < 0 ? err : err.slice(0, at)
+    if (isCode(code)) return { code, detail: at < 0 ? null : err.slice(at + 1) }
+    return { code: 'UNKNOWN', detail: err }
   }
   if (err && typeof err === 'object') {
     const e = err as { code?: unknown; status?: unknown; message?: unknown }
@@ -111,6 +108,8 @@ export function errorText(err: unknown): string {
 }
 
 export const CULPRIT_NONE = 'none found'
+export const CULPRIT_UNCHECKED = 'unknown, not every module could be checked'
+export const SCRIPT_CLIENT = 'Client'
 
 const dialog = seam({ confirm, open })
 export const setDialogApi = dialog.set
@@ -121,14 +120,14 @@ export async function pickFolder(title: string) {
   return typeof picked === 'string' ? picked : null
 }
 
-type ConfirmLabels = { title?: string; okLabel?: string; cancelLabel?: string }
+type ConfirmLabels = { title?: string; okLabel?: string }
 
-export const confirmUser = (text: string, { title, okLabel, cancelLabel }: ConfirmLabels = {}) =>
+export const confirmUser = (text: string, { title, okLabel }: ConfirmLabels = {}) =>
   dialog.get().confirm(text, {
     ...(title !== undefined && { title }),
     kind: 'warning',
     okLabel: okLabel ?? t('action.ok'),
-    cancelLabel: cancelLabel ?? t('action.cancel'),
+    cancelLabel: t('action.cancel'),
   })
 
 const windowApi = seam({
@@ -143,11 +142,11 @@ export const setWindowApi = windowApi.set
 
 export const setWindowTitle = (title: string) => windowApi.get().setTitle(title)
 export const onWindowFocus = (changed: (focused: boolean) => unknown) => windowApi.get().onFocus(changed)
-export const exitApp = (code = 0) => exit(code)
+export const exitApp = () => exit(0)
 
-const CLOSE_WAIT_MS = 3500
+export const CLOSE_WAIT_MS = 3500
 
-/** Ends with `work`, or without it: a failure or a hang there must not keep the window open. */
+/** Ends when `work` does, or after `CLOSE_WAIT_MS`. Never fails. */
 const letFinish = (work: () => Promise<unknown>) =>
   Promise.race([
     Promise.resolve()
@@ -162,4 +161,4 @@ const letFinish = (work: () => Promise<unknown>) =>
   ])
 
 export const beforeWindowClose = (work: () => Promise<unknown>) => windowApi.get().onClose(() => letFinish(work))
-export const exitAppAfter = (work: () => Promise<unknown>) => letFinish(work).then(() => exitApp(0))
+export const exitAppAfter = (work: () => Promise<unknown>) => letFinish(work).then(exitApp)

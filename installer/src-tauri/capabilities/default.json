@@ -11,6 +11,7 @@
     "dialog:allow-message",
     "dialog:allow-open",
     "clipboard-manager:allow-write-text",
+    "clipboard-manager:allow-write-secret",
     "process:allow-exit"
   ]
 }

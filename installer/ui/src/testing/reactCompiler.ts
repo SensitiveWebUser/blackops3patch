@@ -4,24 +4,21 @@ import { plugin } from 'bun'
 import { transformAsync } from '@babel/core'
 import { COMPILER } from '../../vite.config'
 
-const SOURCE = /[\\/]installer[\\/]ui[\\/]src[\\/](app|domain|features|i18n|lib|ui)[\\/].*\.[jt]sx?$/
-const TEST_FILE = /\.test\.[jt]sx?$/
+const SOURCE = /[\\/]installer[\\/]ui[\\/]src[\\/](app|domain|features|i18n|lib|ui)[\\/].*\.tsx?$/
+const TEST_FILE = /\.test\.tsx?$/
 
 const PARSER = {
-  js: ['jsx'],
-  jsx: ['jsx'],
   ts: ['typescript'],
   tsx: ['typescript', 'jsx'],
 } as const
-const LOADER = { js: 'jsx', jsx: 'jsx', ts: 'ts', tsx: 'tsx' } as const
 
 plugin({
   name: 'react-compiler',
   setup(build) {
     build.onLoad({ filter: SOURCE }, async ({ path }) => {
-      const ext = path.slice(path.lastIndexOf('.') + 1) as keyof typeof LOADER
+      const ext = path.slice(path.lastIndexOf('.') + 1) as keyof typeof PARSER
       const source = await Bun.file(path).text()
-      if (TEST_FILE.test(path)) return { contents: source, loader: LOADER[ext] }
+      if (TEST_FILE.test(path)) return { contents: source, loader: ext }
       const out = await transformAsync(source, {
         filename: path,
         babelrc: false,
@@ -30,7 +27,7 @@ plugin({
         parserOpts: { plugins: [...PARSER[ext]] },
         plugins: [['babel-plugin-react-compiler', COMPILER]],
       })
-      return { contents: out?.code ?? source, loader: LOADER[ext] }
+      return { contents: out?.code ?? source, loader: ext }
     })
   },
 })

@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { test, expect, afterEach } from 'bun:test'
+import { test, expect } from 'bun:test'
 import CopyButton from './CopyButton'
-import { setClipboardWriter } from '../lib/clipboard'
 import en from '../i18n/en'
 import { within } from '../testing/render'
-import { useDom, text } from '../testing/dom'
+import { useDom, text, recordClipboard } from '../testing/dom'
 
 const { mount, advance, settle, user } = useDom({ fakeTimers: true })
 
 const copyButton = (host: HTMLElement) => within(host).getByRole('button', { name: en['action.copy'] })
 const expectShows = (host: HTMLElement, key: 'action.copied' | 'action.copyFailed') => within(host).getByRole('button', { name: en[key] })
-
-afterEach(() => setClipboardWriter(null))
 
 test('CopyButton shows the failure state when onCopy resolves false', async () => {
   const host = mount(<CopyButton value="x" onCopy={async () => false} />)
@@ -60,12 +57,7 @@ test('CopyButton shows failure when onCopy throws, instead of an unhandled rejec
 })
 
 test('CopyButton without onCopy copies itself and reports the result', async () => {
-  const written: string[] = []
-  setClipboardWriter({
-    writeText: async (v: string) => {
-      written.push(v)
-    },
-  })
+  const written = recordClipboard()
   const host = mount(<CopyButton value="launch-opt" />)
   await user.click(copyButton(host))
   await settle()

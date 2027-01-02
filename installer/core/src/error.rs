@@ -4,57 +4,66 @@
 use std::fmt;
 use std::io;
 
-use crate::guard::{LinkedGameDir, NotAGameDir, is_file_in_use};
-use crate::mods::InvalidHash;
+use crate::guard::is_file_in_use;
 use crate::payload::PayloadError;
-use crate::safe_write::LinkedFile;
 
-pub(crate) fn marked<T: std::error::Error + 'static>(e: &io::Error) -> bool {
-    e.get_ref().is_some_and(|inner| inner.is::<T>())
+macro_rules! error_codes {
+    ($($variant:ident $(($payload:ty = $sample:expr))? => $code:literal,)*) => {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum ErrorCode {
+            $($variant $(($payload))?,)*
+        }
+
+        impl ErrorCode {
+            pub fn code(&self) -> &'static str {
+                match self {
+                    $(ErrorCode::$variant { .. } => $code,)*
+                }
+            }
+        }
+
+        #[cfg(any(test, feature = "specta"))]
+        fn every_code() -> Vec<ErrorCode> {
+            vec![$(ErrorCode::$variant $(($sample))?),*]
+        }
+    };
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ErrorCode {
-    GameIsRunning,
-    NeedsElevation,
-    AccessDenied,
-    EmbeddedPayloadMissing,
-    EmbeddedPayloadInvalid(String),
-    PayloadUnreadable,
-    NotFound,
-    AlreadyExists,
-    DiskFull,
-    ReadOnlyFilesystem,
-    InvalidHash,
-    LaunchFailed,
-    GameVersionUnsupported,
-    GameVersionUnreadable,
-    PrefsDirUnavailable,
-    NotAGameDir,
-    LinkedGameDir,
-    LinkedFile,
-    ReleaseNotConfigured,
-    BadTag,
-    OpenFailed,
-    NotALog,
-    LogMissing,
-    RunsElevated,
-    IoOther(Option<i32>),
+error_codes! {
+    GameIsRunning => "GAME_IS_RUNNING",
+    NeedsElevation => "NEEDS_ELEVATION",
+    AccessDenied => "ACCESS_DENIED",
+    EmbeddedPayloadMissing => "EMBEDDED_PAYLOAD_MISSING",
+    EmbeddedPayloadInvalid(String = String::new()) => "EMBEDDED_PAYLOAD_INVALID",
+    PayloadUnreadable => "PAYLOAD_UNREADABLE",
+    NotFound => "NOT_FOUND",
+    AlreadyExists => "ALREADY_EXISTS",
+    DiskFull => "DISK_FULL",
+    ReadOnlyFilesystem => "READ_ONLY_FILESYSTEM",
+    InvalidHash => "INVALID_HASH",
+    LaunchFailed => "LAUNCH_FAILED",
+    GameVersionUnsupported => "GAME_VERSION_UNSUPPORTED",
+    GameVersionUnreadable => "GAME_VERSION_UNREADABLE",
+    PrefsDirUnavailable => "PREFS_DIR_UNAVAILABLE",
+    NotAGameDir => "NOT_A_GAME_DIR",
+    LinkedGameDir => "LINKED_GAME_DIR",
+    LinkedFile => "LINKED_FILE",
+    ReleaseNotConfigured => "RELEASE_NOT_CONFIGURED",
+    BadTag => "BAD_TAG",
+    OpenFailed => "OPEN_FAILED",
+    NotALog => "NOT_A_LOG",
+    LogMissing => "LOG_MISSING",
+    RunsElevated => "RUNS_ELEVATED",
+    IoOther(Option<i32> = None) => "IO_OTHER",
 }
+
+impl std::error::Error for ErrorCode {}
 
 impl ErrorCode {
     pub fn from_io(e: &io::Error) -> Self {
-        if marked::<NotAGameDir>(e) {
-            return ErrorCode::NotAGameDir;
-        }
-        if marked::<LinkedGameDir>(e) {
-            return ErrorCode::LinkedGameDir;
-        }
-        if marked::<LinkedFile>(e) {
-            return ErrorCode::LinkedFile;
-        }
-        if marked::<InvalidHash>(e) {
-            return ErrorCode::InvalidHash;
+        let inner = e.get_ref().and_then(|i| i.downcast_ref::<Self>());
+        if let Some(code) = inner {
+            return code.clone();
         }
         if is_file_in_use(e) {
             return ErrorCode::GameIsRunning;
@@ -83,34 +92,8 @@ impl ErrorCode {
         }
     }
 
-    pub fn code(&self) -> &'static str {
-        match self {
-            ErrorCode::GameIsRunning => "GAME_IS_RUNNING",
-            ErrorCode::NeedsElevation => "NEEDS_ELEVATION",
-            ErrorCode::AccessDenied => "ACCESS_DENIED",
-            ErrorCode::EmbeddedPayloadMissing => "EMBEDDED_PAYLOAD_MISSING",
-            ErrorCode::EmbeddedPayloadInvalid(_) => "EMBEDDED_PAYLOAD_INVALID",
-            ErrorCode::PayloadUnreadable => "PAYLOAD_UNREADABLE",
-            ErrorCode::NotFound => "NOT_FOUND",
-            ErrorCode::AlreadyExists => "ALREADY_EXISTS",
-            ErrorCode::DiskFull => "DISK_FULL",
-            ErrorCode::ReadOnlyFilesystem => "READ_ONLY_FILESYSTEM",
-            ErrorCode::InvalidHash => "INVALID_HASH",
-            ErrorCode::LaunchFailed => "LAUNCH_FAILED",
-            ErrorCode::GameVersionUnsupported => "GAME_VERSION_UNSUPPORTED",
-            ErrorCode::GameVersionUnreadable => "GAME_VERSION_UNREADABLE",
-            ErrorCode::PrefsDirUnavailable => "PREFS_DIR_UNAVAILABLE",
-            ErrorCode::NotAGameDir => "NOT_A_GAME_DIR",
-            ErrorCode::LinkedGameDir => "LINKED_GAME_DIR",
-            ErrorCode::LinkedFile => "LINKED_FILE",
-            ErrorCode::ReleaseNotConfigured => "RELEASE_NOT_CONFIGURED",
-            ErrorCode::BadTag => "BAD_TAG",
-            ErrorCode::OpenFailed => "OPEN_FAILED",
-            ErrorCode::NotALog => "NOT_A_LOG",
-            ErrorCode::LogMissing => "LOG_MISSING",
-            ErrorCode::RunsElevated => "RUNS_ELEVATED",
-            ErrorCode::IoOther(_) => "IO_OTHER",
-        }
+    pub(crate) fn io(self, kind: io::ErrorKind) -> io::Error {
+        io::Error::new(kind, self)
     }
 }
 
@@ -128,48 +111,6 @@ impl serde::Serialize for ErrorCode {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(self)
     }
-}
-
-#[cfg(any(test, feature = "specta"))]
-fn every_code() -> Vec<ErrorCode> {
-    macro_rules! every {
-        ($($value:expr => $pattern:pat),+ $(,)?) => {{
-            #[allow(dead_code)]
-            fn exhaustive(c: &ErrorCode) {
-                match c {
-                    $($pattern => {})+
-                }
-            }
-            vec![$($value),+]
-        }};
-    }
-    every![
-        ErrorCode::GameIsRunning => ErrorCode::GameIsRunning,
-        ErrorCode::NeedsElevation => ErrorCode::NeedsElevation,
-        ErrorCode::AccessDenied => ErrorCode::AccessDenied,
-        ErrorCode::EmbeddedPayloadMissing => ErrorCode::EmbeddedPayloadMissing,
-        ErrorCode::EmbeddedPayloadInvalid(String::new()) => ErrorCode::EmbeddedPayloadInvalid(_),
-        ErrorCode::PayloadUnreadable => ErrorCode::PayloadUnreadable,
-        ErrorCode::NotFound => ErrorCode::NotFound,
-        ErrorCode::AlreadyExists => ErrorCode::AlreadyExists,
-        ErrorCode::DiskFull => ErrorCode::DiskFull,
-        ErrorCode::ReadOnlyFilesystem => ErrorCode::ReadOnlyFilesystem,
-        ErrorCode::InvalidHash => ErrorCode::InvalidHash,
-        ErrorCode::LaunchFailed => ErrorCode::LaunchFailed,
-        ErrorCode::GameVersionUnsupported => ErrorCode::GameVersionUnsupported,
-        ErrorCode::GameVersionUnreadable => ErrorCode::GameVersionUnreadable,
-        ErrorCode::PrefsDirUnavailable => ErrorCode::PrefsDirUnavailable,
-        ErrorCode::NotAGameDir => ErrorCode::NotAGameDir,
-        ErrorCode::LinkedGameDir => ErrorCode::LinkedGameDir,
-        ErrorCode::LinkedFile => ErrorCode::LinkedFile,
-        ErrorCode::ReleaseNotConfigured => ErrorCode::ReleaseNotConfigured,
-        ErrorCode::BadTag => ErrorCode::BadTag,
-        ErrorCode::OpenFailed => ErrorCode::OpenFailed,
-        ErrorCode::NotALog => ErrorCode::NotALog,
-        ErrorCode::LogMissing => ErrorCode::LogMissing,
-        ErrorCode::RunsElevated => ErrorCode::RunsElevated,
-        ErrorCode::IoOther(None) => ErrorCode::IoOther(_),
-    ]
 }
 
 #[cfg(feature = "specta")]
@@ -200,7 +141,7 @@ impl From<PayloadError> for ErrorCode {
     fn from(e: PayloadError) -> Self {
         match e {
             PayloadError::MissingExport(name) => ErrorCode::EmbeddedPayloadInvalid(name.into()),
-            PayloadError::Unreadable(_) => ErrorCode::PayloadUnreadable,
+            PayloadError::Unreadable => ErrorCode::PayloadUnreadable,
         }
     }
 }
@@ -234,7 +175,7 @@ mod tests {
 
     #[test]
     fn not_a_game_dir_is_its_own_code() {
-        let e = io::Error::new(io::ErrorKind::NotFound, NotAGameDir);
+        let e = ErrorCode::NotAGameDir.io(io::ErrorKind::NotFound);
         assert_eq!(ErrorCode::from_io(&e), ErrorCode::NotAGameDir);
         assert_eq!(ErrorCode::from_install_io(&e), ErrorCode::NotAGameDir);
         assert_eq!(
@@ -274,6 +215,39 @@ mod tests {
         assert_eq!(
             ErrorCode::from_io(&Error::from_raw_os_error(32)),
             ErrorCode::IoOther(Some(32))
+        );
+    }
+
+    #[test]
+    fn errors_map_to_the_codes_the_ui_compares_exactly() {
+        use contracts::exports::ACTIVATE;
+        assert_eq!(
+            ErrorCode::from(PayloadError::MissingExport(ACTIVATE)),
+            ErrorCode::EmbeddedPayloadInvalid(ACTIVATE.into())
+        );
+        assert_eq!(
+            ErrorCode::from(PayloadError::Unreadable),
+            ErrorCode::PayloadUnreadable
+        );
+
+        assert_eq!(
+            ErrorCode::from_install_io(&io::Error::from(io::ErrorKind::PermissionDenied)),
+            if cfg!(windows) {
+                ErrorCode::NeedsElevation
+            } else {
+                ErrorCode::AccessDenied
+            }
+        );
+        let other = io::Error::other("boom");
+        assert_eq!(ErrorCode::from_install_io(&other), ErrorCode::IoOther(None));
+        let in_use = io::Error::from_raw_os_error(32);
+        assert_eq!(
+            ErrorCode::from_install_io(&in_use) == ErrorCode::GameIsRunning,
+            cfg!(windows)
+        );
+        assert_eq!(
+            is_file_in_use(&io::Error::from_raw_os_error(33)),
+            cfg!(windows)
         );
     }
 

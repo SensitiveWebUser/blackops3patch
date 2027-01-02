@@ -25,6 +25,8 @@ pub const ALL: &[Target] = &[
     conf::CONF,
     files::MODS_ANSWERS,
     files::CRASH_LOG,
+    files::LAST_SESSION,
+    files::LIBRARY_PATHS,
 ];
 
 #[cfg(test)]
@@ -57,5 +59,7 @@ mod tests {
         conf 9 "conf",
         mods_answers 10 "mods-answers",
         crash_log 11 "crash-log",
+        last_session 12 "last-session",
+        library_paths 13 "library-paths",
     }
 }

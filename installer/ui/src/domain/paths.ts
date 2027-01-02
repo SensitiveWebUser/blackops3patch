@@ -16,7 +16,7 @@ function comparable(path: string, windows: boolean): string {
   return windows ? s.toLowerCase() : s
 }
 
-export type PathOptions = { windows?: boolean }
+type PathOptions = { windows?: boolean }
 
 export function samePath(a: string | null | undefined, b: string | null | undefined, { windows = false }: PathOptions = {}): boolean {
   if (a == null || b == null) return false

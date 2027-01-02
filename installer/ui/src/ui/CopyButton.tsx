@@ -1,20 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { useState } from 'react'
-import { Button } from '@mantine/core'
+import { Button, VisuallyHidden } from '@mantine/core'
 import { useTimeout } from '@mantine/hooks'
 import { IconCheck, IconCopy } from '@tabler/icons-react'
-import type { MantineSize } from '@mantine/core'
+import type { ButtonProps } from '@mantine/core'
 import type { ReactNode } from 'react'
 import { copyText } from '../lib/clipboard'
 import { useT } from '../i18n'
 
 type OnCopy = (value: string) => unknown
 
-/**
- * Compared strictly: an onCopy that forgets to return its result shows "Copy failed", never a false
- * "Copied". Module-level: React Compiler 1.0 cannot compile a conditional inside a try.
- */
+/** True only when `onCopy` returned exactly true, or the text was copied. Never throws. */
 async function attemptCopy(onCopy: OnCopy | undefined, text: string) {
   try {
     return onCopy ? (await onCopy(text)) === true : await copyText(text)
@@ -26,10 +23,8 @@ async function attemptCopy(onCopy: OnCopy | undefined, text: string) {
 type CopyButtonProps = ({ value: string; onCopy?: OnCopy | undefined } | { value?: undefined; onCopy: OnCopy }) & {
   label?: ReactNode
   ariaLabel?: string
-  size?: MantineSize
-  disabled?: boolean
   icon?: boolean
-}
+} & Pick<ButtonProps, 'size' | 'variant' | 'disabled'>
 
 export default function CopyButton({ value, label, ariaLabel, onCopy, icon = true, ...button }: CopyButtonProps) {
   const t = useT()
@@ -40,17 +35,21 @@ export default function CopyButton({ value, label, ariaLabel, onCopy, icon = tru
     const ok = await attemptCopy(onCopy, value ?? '')
     setState(ok ? 'copied' : 'failed')
     idle.clear()
-    idle.start()
+    if (ok) idle.start()
   }
 
+  const said = state === 'idle' ? null : state === 'copied' ? t('action.copied') : t('action.copyFailed')
   return (
-    <Button
-      {...button}
-      aria-label={ariaLabel}
-      leftSection={icon && (state === 'copied' ? <IconCheck size={16} aria-hidden /> : <IconCopy size={16} aria-hidden />)}
-      onClick={onClick}
-    >
-      {state === 'copied' ? t('action.copied') : state === 'failed' ? t('action.copyFailed') : (label ?? t('action.copy'))}
-    </Button>
+    <>
+      <Button
+        {...button}
+        aria-label={ariaLabel}
+        leftSection={icon && (state === 'copied' ? <IconCheck size={16} aria-hidden /> : <IconCopy size={16} aria-hidden />)}
+        onClick={onClick}
+      >
+        {said ?? label ?? t('action.copy')}
+      </Button>
+      <VisuallyHidden role="status">{said}</VisuallyHidden>
+    </>
   )
 }

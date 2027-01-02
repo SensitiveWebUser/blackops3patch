@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { test, expect } from 'bun:test'
-import { mediaBlock, rule, readCss, readTokens } from '../testing/css'
-
-function bottomPadding(decls: string) {
-  const own = decls.match(/padding-bottom:\s*([^;]+);/)?.[1]
-  if (own) return own.trim()
-  const short = decls.match(/(?:^|[;\s])padding:\s*([^;]+);/)?.[1]
-  if (!short) return null
-  const v = short.trim().split(/\s+/)
-  return v.length >= 3 ? v[2] : v[0]
-}
+import { mediaBlock, rule, readCss } from '../testing/css'
 
 test('forced colours mark the selected tab without colour', async () => {
   const forced = mediaBlock(await readCss('styles/base.css'), '(forced-colors: active)')
@@ -27,55 +18,50 @@ test('forced colours give an enabled filled button a system colour pair, and lea
   expect(filled).not.toMatch(/forced-color-adjust/)
 })
 
-test('notifications sit above the footer at every size', async () => {
-  const css = await readCss('ui/ActivityNotifications.css')
-  expect(rule(css, '.notify-root[data-position^="bottom"]')).toMatch(/bottom:\s*calc\(var\(--footbar-h\)/)
-  expect(css).not.toMatch(/\.notify-root\s*\{/)
-  expect((await readTokens()).light['--footbar-h']).toMatch(/^\d+px$/)
-})
-
-test('in the smallest window notifications sit under the tab bar, and the pane starts below them', async () => {
-  const small = mediaBlock(await readCss('ui/ActivityNotifications.css'), '(max-width: 480px)')
-  expect(rule(small, '.notify-root[data-position="top-center"]')).toMatch(/top:\s*calc\(var\(--tabbar-h\)/)
-  const pane = rule(small, 'body:has(.notify-root .ui-notification) :is(.tabpanel, .setup-frame)')
-  expect(pane).toMatch(/margin-top:\s*calc\(var\(--notify-h\)/)
-  expect(pane).not.toMatch(/padding-top/)
-  const tokens = (await readTokens()).light
-  expect(tokens['--tabbar-h']).toMatch(/^\d+px$/)
-  expect(tokens['--notify-h']).toMatch(/^\d+px$/)
-})
-
-test('in the smallest window the footer drops its version while Choose folder is shown', async () => {
-  const small = mediaBlock(await readCss('styles/layout.css'), '(max-width: 480px)')
-  expect(rule(small, '.footbar:has(.foot-fix) > .foot-version')).toMatch(/display:\s*none/)
-})
-
-test('forced colours keep the footer status marker visible', async () => {
+test('forced colours outline every switch, fill only an on switch that can be used, and grey the thumb of a locked one', async () => {
   const forced = mediaBlock(await readCss('styles/base.css'), '(forced-colors: active)')
-  expect(rule(forced, '.foot-dot')).toMatch(/border:\s*1px solid CanvasText/)
+  expect(rule(forced, '.ui-switch-track')).toMatch(/border:\s*1px solid CanvasText/)
+  expect([...forced.matchAll(/([^{}]+) \{[^}]*background: Highlight(?:Text)?;/g)].map(([, sel = '']) => sel.trim())).toEqual([
+    '.ui-switch-input:checked:not(:disabled) + .ui-switch-track',
+    '.ui-switch-input:checked:not(:disabled) + .ui-switch-track > .ui-switch-thumb',
+  ])
+  expect(rule(forced, '.ui-switch-input:disabled + .ui-switch-track > .ui-switch-thumb')).toMatch(/background:\s*GrayText/)
 })
 
-test('the footer keeps each part of the log toggle on one line', async () => {
-  expect(rule(await readCss('ui/StatusLog.css'), '.log-summary > span')).toMatch(/white-space:\s*nowrap/)
+test('with reduced motion an endless animation stops instead of running at full speed', async () => {
+  const reduced = mediaBlock(await readCss('styles/base.css'), '(prefers-reduced-motion: reduce)')
+  expect(reduced).toMatch(/animation-duration:\s*1ms !important/)
+  expect(reduced).toMatch(/animation-iteration-count:\s*1 !important/)
 })
 
-test('the controls of a row wrap in a small window', async () => {
-  const small = mediaBlock(await readCss('ui/Panel.css'), '(max-width: 480px)')
-  expect(rule(small, '.row-ctl')).toMatch(/flex-wrap:\s*wrap/)
+test('a button never shrinks below its own label', async () => {
+  expect(rule(await readCss('mantine/bridge.css'), '.ui-button')).toMatch(/flex-shrink:\s*0/)
 })
 
-test('the setup flow keeps no spare space below its last step, so step 3 fits under an open step 2 at 540 high', async () => {
-  const css = await readCss('features/setup/SetupStepper.css')
-  expect(bottomPadding(rule(css, '.setup'))).toBe('0')
+test('text boxes, unselected radios and off switches share the 3:1 line; a locked switch has colours of its own', async () => {
+  const bridge = await readCss('mantine/bridge.css')
+  expect(rule(bridge, '.ui-input[data-variant="default"]:not([data-error])')).toMatch(/--input-bd:\s*var\(--control-line\)/)
+  expect(rule(bridge, '.ui-radio:not(:checked)')).toMatch(/border-color:\s*var\(--control-line\)/)
+  expect(rule(bridge, '.ui-switch-input:not(:checked, :disabled) + .ui-switch-track')).toMatch(/--switch-bg:\s*var\(--control-line\)/)
+  expect(rule(bridge, '.ui-switch-input:disabled + .ui-switch-track')).toMatch(/--switch-bg:\s*var\(--surface-2\)/)
 })
 
-test('the scrolling tab panel is the containing block of the absolutely placed boxes inside it', async () => {
-  expect(rule(await readCss('styles/layout.css'), '.tabpanel')).toMatch(/position:\s*relative/)
+test('notices take their own height from the page, so they cover no control at any size', async () => {
+  const css = await readCss('ui/Notices.css')
+  expect(rule(css, '.notices[data-position="bottom-center"]')).toMatch(/position:\s*static/)
+  expect(css).not.toMatch(/@media|nowrap|ellipsis|overflow/)
+  const layout = await readCss('styles/layout.css')
+  expect(rule(layout, '.app')).toMatch(/flex-direction:\s*column/)
+  for (const frame of ['.app-main', '.scroll-frame']) {
+    expect(rule(layout, frame)).toMatch(/flex:\s*1/)
+    expect(rule(layout, frame)).toMatch(/min-height:\s*0/)
+  }
 })
 
-test('both scrolling frames reserve the scrollbar gutter', async () => {
-  expect(rule(await readCss('styles/layout.css'), '.tabpanel')).toMatch(/scrollbar-gutter:\s*stable/)
-  expect(rule(await readCss('features/setup/SetupStepper.css'), '.setup-frame')).toMatch(/scrollbar-gutter:\s*stable/)
+test('a scrolling frame contains the absolutely placed boxes inside it and reserves the scrollbar gutter', async () => {
+  const frame = rule(await readCss('styles/layout.css'), '.scroll-frame')
+  expect(frame).toMatch(/position:\s*relative/)
+  expect(frame).toMatch(/scrollbar-gutter:\s*stable/)
 })
 
 test('a setup step not yet reached is dimmed by colour, not opacity', async () => {

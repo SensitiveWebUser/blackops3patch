@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { Alert } from '@mantine/core'
-import * as ipc from '../../lib/ipc'
-import type { AppInfo, InstallState, LastSessionReport, PatchConfig } from '../../lib/ipc'
-import type { ReactNode } from 'react'
+import { errorText, type AppInfo, type LastSessionReport } from '../../lib/ipc'
 import { useT } from '../../i18n'
 import { copyText } from '../../lib/clipboard'
 import { diagnosticsReport } from '../../domain/diagnostics'
-import { formLockOf } from '../../domain/installState'
+import { formLockOf, type FolderState } from '../../domain/installState'
 import CopyButton from '../../ui/CopyButton'
 import { SwitchField } from '../../ui/Fields'
-import InfoTip from '../../ui/InfoTip'
-import { Panel, PanelRow } from '../../ui/Panel'
+import { Panel, Row } from '../../ui/Panel'
+import type { SettingsForm } from '../shared/form'
 import LastSession from './LastSession'
 import CrashLog from './CrashLog'
 import LogFiles from './LogFiles'
@@ -20,60 +17,51 @@ import { useCrashLog } from './useCrashLog'
 interface Props {
   info: AppInfo
   dir: string | null
-  state: InstallState
-  lastSession?: LastSessionReport | null
-  cfg: PatchConfig
-  edit: (patch: PatchConfig) => void
-  lock?: ReactNode
+  state: FolderState
+  checking: boolean
+  lastSession: LastSessionReport | null
+  sessionUnread: unknown
+  form: SettingsForm
 }
 
-/** An elevated copy has no Open buttons: a shell-open would run the user's file association as administrator. */
-export default function DebuggingPanel({ info, dir, state, lastSession = null, cfg, edit, lock = null }: Props) {
+export default function DebuggingPanel({ info, dir, state, checking, lastSession, sessionUnread, form }: Props) {
   const t = useT()
   const locked = formLockOf(dir, state) !== null
-  const elevated = info.elevated === true
   const crashes = useCrashLog(dir, state, locked)
 
-  const copyDiagnostics = () => copyText(diagnosticsReport({ info, state, lastSession }))
-
   return (
-    <Panel
-      title={t('advanced.debugging')}
-      actions={
-        <>
-          <InfoTip topic={t('diag.copy')}>{t('diag.copyTip')}</InfoTip>
-          <CopyButton icon={false} label={t('diag.copy')} onCopy={copyDiagnostics} />
-        </>
-      }
-    >
-      {lock && (
-        <Alert className="pane-lock" color="warn" role="note" mx="md" my="sm" py="sm">
-          {lock}
-        </Alert>
-      )}
+    <Panel title={t('advanced.debugging')}>
+      <Row label={t('diag.report')} hint={t('diag.copyTip')}>
+        <CopyButton
+          icon={false}
+          label={t('diag.copy')}
+          onCopy={() => copyText(diagnosticsReport({ info, state: checking ? null : state, noFolder: dir === null, lastSession, sessionUnread: sessionUnread !== undefined }))}
+        />
+      </Row>
       <SwitchField
-        row
         label={t('settings.debugLog')}
-        hint={t('settings.debugLogHint')}
-        info={t('settings.debugLogInfo', { file: info.trace_log ?? '', folder: info.data_dir ?? '' })}
-        checked={!!cfg.debuglog}
-        disabled={!!lock}
-        onValueChange={(v) => edit({ debuglog: v })}
+        hint={form.off ? t('settings.lockedAbove') : form.unsaved ? <span data-tone="danger">{t('settings.unsavedAbove')}</span> : t('settings.debugLogHint')}
+        info={t('settings.debugLogInfo', { file: info.trace_log, folder: info.data_dir })}
+        checked={!!form.cfg.debuglog}
+        disabled={form.off}
+        onValueChange={(v) => form.edit({ debuglog: v })}
       />
-
-      {lastSession?.session && (
-        <PanelRow label={t('diag.lastSession')}>
+      {lastSession && (
+        <Row wide className="text-row" label={t('diag.lastSession')}>
           <LastSession report={lastSession} />
-        </PanelRow>
+        </Row>
       )}
-
+      {sessionUnread !== undefined && (
+        <Row wide className="text-row" label={t('diag.lastSession')}>
+          <p className="failure">{t('diag.sessionUnread', { reason: errorText(sessionUnread) })}</p>
+        </Row>
+      )}
       {crashes && (
-        <PanelRow label={t('diag.crashes')} info={t('diag.crashesInfo')}>
+        <Row wide className="text-row" label={t('diag.crashes')} info={t('diag.crashesInfo')}>
           <CrashLog report={crashes} />
-        </PanelRow>
+        </Row>
       )}
-
-      <LogFiles info={info} dir={dir} locked={locked} elevated={elevated} />
+      <LogFiles key={dir ?? ''} info={info} dir={dir} locked={locked} removed={state.is_game_dir && !state.patch_installed} />
     </Panel>
   )
 }

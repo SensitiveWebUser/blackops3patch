@@ -6,7 +6,8 @@ use std::io;
 use std::path::Path;
 
 use contracts::files::{
-    CONF_FILE, GAME_EXE, PATCH_DLL, PROXY_BACKUP, PROXY_DLL, PROXY_MARKER, data_dir, data_file,
+    CONF_FILE, CRASH_LOG, CRASH_LOG_BEFORE, GAME_EXE, PATCH_DLL, PROXY_BACKUP, PROXY_DLL,
+    PROXY_MARKER, data_dir, data_file,
 };
 
 use crate::error::ErrorCode;
@@ -46,7 +47,7 @@ fn wrapper_at(path: &Path) -> io::Result<Wrapper> {
     })
 }
 
-pub fn is_our_dsound(path: &Path) -> io::Result<bool> {
+pub(crate) fn is_our_dsound(path: &Path) -> io::Result<bool> {
     Ok(wrapper_at(path)? == Wrapper::Ours)
 }
 
@@ -57,13 +58,15 @@ fn is_cut_short(bytes: &[u8]) -> bool {
     match pe::Pe::parse(bytes, pe::Layout::File) {
         Ok(image) => image.sections().iter().any(|s| {
             let end = u64::from(s.raw_offset).saturating_add(u64::from(s.raw_size));
-            s.raw_offset != 0 && u64::try_from(bytes.len()).is_ok_and(|len| end > len)
+            s.raw_offset != 0
+                && s.raw_size != 0
+                && u64::try_from(bytes.len()).is_ok_and(|len| end > len)
         }),
         Err(e) => e == pe::Error::Truncated,
     }
 }
 
-/// With a wrapper already backed up, a cut-short file is our own interrupted write.
+/// A cut-short file counts as ours only when a wrapper is already backed up.
 fn is_ours_to_replace(dsound: Wrapper, backup: Wrapper) -> bool {
     match dsound {
         Wrapper::Missing | Wrapper::Ours => true,
@@ -150,8 +153,6 @@ fn remove_data_dir(dir: &Path, keep_backup: bool) -> io::Result<()> {
 pub struct InstallReport {
     pub displaced_dsound: Option<String>,
     pub older_backup: Option<String>,
-    #[cfg_attr(feature = "specta", specta(type = u32))]
-    pub exports_verified: usize,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -168,6 +169,7 @@ pub struct InstallState {
     pub dsound_installed: bool,
     pub patch_installed: bool,
     pub conf_exists: bool,
+    pub conf_hidden_from_owner: bool,
     pub is_game_dir: bool,
     pub foreign_dsound: bool,
     pub game_build: Option<GameBuild>,
@@ -179,13 +181,11 @@ pub fn install(dir: &Path, payload: Option<&Payload>) -> Result<InstallReport, E
     let io_code = |e: io::Error| ErrorCode::from_install_io(&e);
     require_game_dir(dir).map_err(io_code)?;
     let payload = payload.ok_or(ErrorCode::EmbeddedPayloadMissing)?;
-    let exports = verify_payload(payload)?;
-    let mut report = install_hijack(dir, payload).map_err(io_code)?;
-    report.exports_verified = exports;
-    Ok(report)
+    verify_payload(payload)?;
+    install_hijack(dir, payload).map_err(io_code)
 }
 
-pub fn install_hijack(dir: &Path, payload: &Payload) -> io::Result<InstallReport> {
+pub(crate) fn install_hijack(dir: &Path, payload: &Payload) -> io::Result<InstallReport> {
     install_hijack_with(dir, payload, crate::safe_write::replace)
 }
 
@@ -243,18 +243,40 @@ fn install_hijack_with(
         }
         return Err(e);
     }
-    remove_retired(dir);
+    tidy_logs(dir);
     Ok(report)
 }
 
-/// Logs under names this version no longer writes. A leftover does no harm.
-fn remove_retired(dir: &Path) {
+/// Keeps the crash log of an older version, and removes logs under names this version no longer
+/// writes. Failures are ignored.
+fn tidy_logs(dir: &Path) {
     let data = data_dir(dir);
     if is_link(&data) {
         return;
     }
+    let _ = keep_crash_log(&data);
     for name in contracts::files::RETIRED_FILES {
         let _ = remove_if_present(&data.join(name));
+    }
+}
+
+/// Moves an older version's crash log to the new name. It is removed when there is a crash log
+/// already or when it is a link, and stays when it cannot be moved.
+fn keep_crash_log(data: &Path) -> io::Result<()> {
+    let (old, new) = (data.join(CRASH_LOG_BEFORE), data.join(CRASH_LOG));
+    crate::safe_write::refuse_link(&new)?;
+    match crate::safe_write::refuse_link(&old) {
+        Err(e) if ErrorCode::from_io(&e) == ErrorCode::LinkedFile => {
+            return remove_if_present(&old);
+        }
+        checked => checked?,
+    }
+    if not_found_ok(fs::symlink_metadata(&new))?.is_some() {
+        remove_if_present(&old)
+    } else if old.is_file() {
+        crate::safe_write::rename(&old, &new)
+    } else {
+        Ok(())
     }
 }
 
@@ -370,10 +392,10 @@ fn matches_digest(bytes: Option<&io::Result<Vec<u8>>>, want: Option<&[u8; 32]>) 
 }
 
 fn read_file(path: &Path) -> Option<io::Result<Vec<u8>>> {
-    path.is_file().then(|| fs::read(path))
+    path.is_file().then(|| patiently(|| fs::read(path)))
 }
 
-pub fn install_state_with(dir: &Path, payload: Option<&Payload>) -> InstallState {
+fn install_state_with(dir: &Path, payload: Option<&Payload>) -> InstallState {
     let want = payload.map(digests);
     let dsound = read_file(&dir.join(PROXY_DLL));
     let ours = matches!(&dsound, Some(Ok(b)) if contains(b, PROXY_MARKER));
@@ -382,6 +404,7 @@ pub fn install_state_with(dir: &Path, payload: Option<&Payload>) -> InstallState
         foreign_dsound: matches!(&dsound, Some(Ok(_))) && !ours,
         patch_installed: dir.join(PATCH_DLL).is_file(),
         conf_exists: data_file(dir, CONF_FILE).is_file(),
+        conf_hidden_from_owner: crate::config::conf_hidden_from_owner(dir),
         is_game_dir: looks_like_game_dir(dir),
         game_build: game_build(&dir.join(GAME_EXE)),
         patch_matches_payload: matches_digest(
@@ -396,28 +419,16 @@ pub fn install_state_with(dir: &Path, payload: Option<&Payload>) -> InstallState
 mod tests {
     use super::*;
     use crate::config::PatchConfig;
-    use crate::guard::NotAGameDir;
     use crate::mods::clear_mod_answers;
-    use crate::payload::PayloadError;
-    use crate::test_support::{TempDir, payload, stub_game_dir, tmpdir};
-    use contracts::exports::PATCH_EXPORTS;
+    #[cfg(windows)]
+    use crate::test_support::held_briefly;
+    use crate::test_support::{TempDir, names, payload, stub_game_dir, tmpdir};
     use contracts::files::{
-        CRASH_LOG, DATA_DIR, DEVDUMP_FILE, MODS_ANSWERS_FILE, RETIRED_FILES, TRACE_LOG,
-        TRACE_LOG_ROTATED,
+        DATA_DIR, DEVDUMP_FILE, MODS_ANSWERS_FILE, RETIRED_FILES, TRACE_LOG, TRACE_LOG_ROTATED,
     };
 
     fn tmp(tag: &str) -> TempDir {
         stub_game_dir(&format!("inst-{tag}"))
-    }
-
-    fn names(d: &Path) -> Vec<String> {
-        let mut v: Vec<String> = fs::read_dir(d)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        v.sort();
-        v
     }
 
     #[test]
@@ -509,18 +520,15 @@ mod tests {
     fn every_writer_refuses_a_folder_without_the_game_exe() {
         let d = tmpdir("nogame");
         assert_eq!(install(&d, Some(payload())), Err(ErrorCode::NotAGameDir));
-        assert!(crate::error::marked::<NotAGameDir>(
-            &install_hijack(&d, payload()).unwrap_err()
-        ));
-        assert!(crate::error::marked::<NotAGameDir>(
-            &uninstall_hijack(&d).unwrap_err()
-        ));
+        let refused = |e| assert_eq!(ErrorCode::from_io(&e), ErrorCode::NotAGameDir);
+        refused(install_hijack(&d, payload()).unwrap_err());
+        refused(uninstall_hijack(&d).unwrap_err());
         assert!(PatchConfig::default().save(&d).is_err());
         assert!(clear_mod_answers(&d).is_err());
         assert!(crate::mods::clear_mod_answer(&d, &"0".repeat(64)).is_err());
         let s = d.to_str().unwrap();
         assert!(
-            crate::relaunch_elevated(s, crate::ResumeAction::Install).is_err(),
+            crate::relaunch_elevated(s, crate::ResumeAction::Install, false).is_err(),
             "no elevation without a game folder"
         );
         assert_eq!(names(&d), Vec::<String>::new(), "nothing written");
@@ -855,14 +863,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_wrapper_that_cannot_be_moved_leaves_the_patch_as_it_was() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tmp("cannot-move");
         fs::write(d.join(PATCH_DLL), b"the version before").unwrap();
         fs::write(d.join(PROXY_DLL), b"theirs").unwrap();
         fs::create_dir(data_dir(&d)).unwrap();
-        let mode = |m| fs::set_permissions(data_dir(&d), fs::Permissions::from_mode(m)).unwrap();
+        let mode = |m| crate::test_support::set_mode(&data_dir(&d), m);
         let before = snapshot(&d);
         mode(0o555);
+        if fs::write(data_dir(&d).join("probe"), b"").is_ok() {
+            mode(0o755);
+            eprintln!("skipped: this user can write a 0o555 folder (running as root)");
+            return;
+        }
         let result = install_hijack(&d, payload());
         mode(0o755);
         assert!(result.is_err());
@@ -952,16 +964,62 @@ mod tests {
         fs::create_dir(data_dir(&d)).unwrap();
         for f in RETIRED_FILES
             .iter()
-            .chain(&[CONF_FILE, TRACE_LOG, CRASH_LOG, "mine.txt"])
+            .chain(&[CRASH_LOG_BEFORE, CONF_FILE, TRACE_LOG])
+            .chain(&[CRASH_LOG, "mine.txt"])
         {
             fs::write(data_file(&d, f), b"x").unwrap();
         }
         install_hijack(&d, payload()).unwrap();
-        let mut left = names(&data_dir(&d));
-        left.sort();
+        let left = names(&data_dir(&d));
         let mut want = [CONF_FILE, TRACE_LOG, CRASH_LOG, "mine.txt"].map(String::from);
         want.sort();
         assert_eq!(left, want);
+    }
+
+    #[test]
+    fn an_update_keeps_the_crash_log_of_an_older_version() {
+        let d = tmp("crash-kept");
+        let (old, new) = (data_file(&d, CRASH_LOG_BEFORE), data_file(&d, CRASH_LOG));
+        fs::create_dir(data_dir(&d)).unwrap();
+        fs::write(&old, b"before").unwrap();
+        install_hijack(&d, payload()).unwrap();
+        assert_eq!(names(&data_dir(&d)), [CRASH_LOG]);
+        assert_eq!(fs::read(&new).unwrap(), b"before");
+
+        fs::write(&old, b"older").unwrap();
+        install_hijack(&d, payload()).unwrap();
+        assert_eq!(names(&data_dir(&d)), [CRASH_LOG]);
+        assert_eq!(fs::read(&new).unwrap(), b"before", "the new one is kept");
+
+        fs::remove_file(&new).unwrap();
+        fs::create_dir(&old).unwrap();
+        install_hijack(&d, payload()).unwrap();
+        assert!(old.is_dir() && !new.exists(), "a folder is no crash log");
+    }
+
+    #[test]
+    fn a_linked_crash_log_is_never_moved_or_replaced() {
+        let d = tmp("crash-link");
+        let elsewhere = tmpdir("crash-link-target");
+        let (old, new) = (data_file(&d, CRASH_LOG_BEFORE), data_file(&d, CRASH_LOG));
+        let target = elsewhere.join("target");
+        fs::write(&target, b"precious").unwrap();
+        fs::create_dir(data_dir(&d)).unwrap();
+        #[cfg(unix)]
+        let link = |at| std::os::unix::fs::symlink(&target, at).unwrap();
+        #[cfg(windows)]
+        let link = |at| fs::hard_link(&target, at).unwrap();
+
+        link(&old);
+        install_hijack(&d, payload()).unwrap();
+        assert!(names(&data_dir(&d)).is_empty(), "only the link went");
+
+        link(&new);
+        fs::write(&old, b"before").unwrap();
+        install_hijack(&d, payload()).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), b"before", "not lost");
+        assert_eq!(fs::read(&new).unwrap(), b"precious");
+        assert_eq!(fs::read(&target).unwrap(), b"precious");
     }
 
     #[test]
@@ -1153,41 +1211,7 @@ mod tests {
         );
 
         let r = install(&d, Some(payload())).unwrap();
-        assert_eq!(r.exports_verified, PATCH_EXPORTS.len());
         assert_eq!(r.displaced_dsound.as_deref(), Some(PROXY_BACKUP));
-    }
-
-    #[test]
-    fn errors_map_to_the_codes_the_ui_compares_exactly() {
-        use contracts::exports::ACTIVATE;
-        assert_eq!(
-            ErrorCode::from(PayloadError::MissingExport(ACTIVATE)),
-            ErrorCode::EmbeddedPayloadInvalid(ACTIVATE.into())
-        );
-        assert_eq!(
-            ErrorCode::from(PayloadError::Unreadable("missing MZ signature".into())),
-            ErrorCode::PayloadUnreadable
-        );
-
-        assert_eq!(
-            ErrorCode::from_install_io(&io::Error::from(io::ErrorKind::PermissionDenied)),
-            if cfg!(windows) {
-                ErrorCode::NeedsElevation
-            } else {
-                ErrorCode::AccessDenied
-            }
-        );
-        let other = io::Error::other("boom");
-        assert_eq!(ErrorCode::from_install_io(&other), ErrorCode::IoOther(None));
-        let in_use = io::Error::from_raw_os_error(32);
-        assert_eq!(
-            ErrorCode::from_install_io(&in_use) == ErrorCode::GameIsRunning,
-            cfg!(windows)
-        );
-        assert_eq!(
-            is_file_in_use(&io::Error::from_raw_os_error(33)),
-            cfg!(windows)
-        );
     }
 
     #[cfg(unix)]
@@ -1212,7 +1236,7 @@ mod tests {
             set_mode(&at, 0o644);
             assert_eq!(snapshot(&d), before, "{locked}");
             assert!(removed.is_err(), "{locked}");
-            assert!(installed.is_err() || locked == PROXY_BACKUP, "{locked}");
+            assert!(installed.is_err(), "{locked}");
         }
     }
 
@@ -1264,22 +1288,32 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn uninstall_waits_for_a_program_reading_a_log() {
-        use std::os::windows::fs::OpenOptionsExt;
         let d = installed_over_a_wrapper("un-log-held");
         let log = data_file(&d, CRASH_LOG);
         fs::write(&log, b"x").unwrap();
-        let reader = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(&log)
-            .unwrap();
-        let let_go = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            drop(reader);
-        });
+        let let_go = held_briefly(&log);
         assert!(uninstall_hijack(&d).unwrap().restored_dsound);
         let_go.join().unwrap();
         assert!(!data_dir(&d).exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_state_waits_for_a_program_reading_a_dll() {
+        let d = tmp("state-held");
+        fs::write(d.join(PROXY_DLL), b"another wrapper").unwrap();
+        let let_go = held_briefly(&d.join(PROXY_DLL));
+        assert!(install_state(&d).foreign_dsound);
+        let_go.join().unwrap();
+        install_hijack(&d, payload()).unwrap();
+        for held in [PROXY_DLL, PATCH_DLL] {
+            let let_go = held_briefly(&d.join(held));
+            let s = install_state_with(&d, Some(payload()));
+            assert!(s.dsound_installed && !s.foreign_dsound);
+            let matches = (s.patch_matches_payload, s.dsound_matches_payload);
+            assert_eq!(matches, (Some(true), Some(true)), "{held}");
+            let_go.join().unwrap();
+        }
     }
 
     #[test]
@@ -1317,6 +1351,9 @@ mod tests {
         let at = bss.windows(5).position(|w| w == b".bss\0").unwrap();
         bss[at + 16..at + 20].copy_from_slice(&0x0010_0000u32.to_le_bytes());
         assert_eq!(bss[at + 20..at + 24], [0; 4]);
+        assert!(!is_cut_short(&bss));
+        bss[at + 16..at + 20].fill(0);
+        bss[at + 20..at + 24].copy_from_slice(&0x0010_0000u32.to_le_bytes());
         assert!(!is_cut_short(&bss));
     }
 

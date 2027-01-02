@@ -1,27 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-export type ClipboardWriter = { writeText(t: string): Promise<void> }
+type ClipboardWriter = { writeText(t: string): Promise<void> }
 
 /** Must run inside the user-gesture handler itself, not after an `await`. */
-export async function copyText(text: unknown, deps: { clipboard?: ClipboardWriter | null; doc?: Document | null } = {}): Promise<boolean> {
-  const { clipboard = pluginWriter ?? globalThis.navigator?.clipboard, doc = globalThis.document } = deps
-
-  const value = typeof text === 'string' ? text : String(text ?? '')
+export async function copyText(text: string, deps: { clipboard?: ClipboardWriter | null; doc?: Document | null } = {}): Promise<boolean> {
+  const { clipboard = pluginWriter, doc = globalThis.document } = deps
 
   if (clipboard && typeof clipboard.writeText === 'function') {
     try {
-      await clipboard.writeText(value)
+      await clipboard.writeText(text)
       return true
     } catch {}
   }
 
-  return legacyCopy(value, doc)
+  return legacyCopy(text, doc)
 }
 
 function legacyCopy(value: string, doc: Document | null | undefined): boolean {
   if (!doc || typeof doc.execCommand !== 'function' || !doc.body) return false
 
+  const before = doc.activeElement as HTMLElement | null
   const field = doc.createElement('textarea')
   field.value = value
   field.setAttribute('readonly', '')
@@ -44,6 +43,7 @@ function legacyCopy(value: string, doc: Document | null | undefined): boolean {
     return false
   } finally {
     field.remove()
+    before?.focus({ preventScroll: true })
   }
 }
 

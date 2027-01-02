@@ -5,7 +5,7 @@ import ModAnswersPanel from './ModAnswersPanel'
 import en from '../../i18n/en'
 import { setLocale } from '../../i18n'
 import { within } from '../../testing/render'
-import { useDom, expectAbsent, nth } from '../../testing/dom'
+import { useDom, expectAbsent, recordClipboard } from '../../testing/dom'
 
 const { mount, settle, user } = useDom()
 
@@ -15,16 +15,16 @@ const TWO = [
   { sha256: A, answer: 'allow', name: 'x.dll' },
   { sha256: B, answer: 'deny', name: '' },
 ]
-const NOW = Date.now()
 
 function setup(extra = {}) {
   const props = {
     answers: TWO,
-    modifiedMs: NOW - 3 * 86_400_000,
-    confirm: mock(async () => false),
+    error: undefined,
+    onRetry: () => {},
+    failure: null,
+    busy: null,
     onClear: mock(() => {}),
     onClearAll: mock(() => {}),
-    onCopyHash: mock(async () => true),
     ...extra,
   }
   setLocale('en')
@@ -40,59 +40,46 @@ test('a panel titled Mod library answers, with an (i) on the title', async () =>
   expect(host.textContent).toContain(en['mods.info'])
 })
 
-test('one table row per answer: the file name in mono, then the answer badge', () => {
+test('one row per answer: the file name in mono, then the answer in words', () => {
   const { host } = setup()
-  expect([...host.querySelectorAll('th')].map((th) => th.textContent)).toEqual([en['mods.library'], en['mods.answer'], en['mods.actions']])
-  const rows = [...host.querySelectorAll<HTMLElement>('tbody tr')]
-  expect(rows.length).toBe(2)
-  const cells = (r: HTMLElement) => [...r.querySelectorAll('td')]
-  const file = nth(cells(nth(rows, 0)), 0).querySelector<HTMLElement>('.mod-file')!
-  expect(file.textContent).toBe('x.dll')
-  expect(file.style.fontFamily).toBe('var(--mantine-font-family-monospace)')
-  expect(nth(cells(nth(rows, 1)), 0).textContent).toBe(en['mods.unnamed'])
-  const badges = rows.map((r) => nth(cells(r), 1).querySelector<HTMLElement>('.mantine-Badge-root')!)
-  expect(badges.map((b) => b.textContent)).toEqual([en['mods.allowed'], en['mods.denied']])
-  expect(badges.map((b) => b.style.getPropertyValue('--badge-color'))).toEqual(['var(--ok-text)', 'var(--text-2)'])
+  const rows = within(host).getAllByRole('group')
+  expect(rows.map((r) => r.querySelector('.field-label')!.textContent)).toEqual(['x.dll', en['mods.unnamed']])
+  expect(rows.map((r) => r.querySelector('.field-hint')!.textContent)).toEqual([en['mods.allowed'], en['mods.denied']])
+  expect(rows.map((r) => r.querySelector('.mono') !== null)).toEqual([true, false])
   expect(host.textContent.includes(A)).toBe(false)
+})
+
+test('no answers: the empty line and no Clear all; a list that cannot be read says why instead', () => {
+  const { host } = setup({ answers: [] })
+  expect(host.textContent).toContain(en['mods.empty'])
+  expectAbsent(within(host).queryByRole('button', { name: en['mods.clearAll'] }))
+  const unread = setup({ answers: [], error: 'ACCESS_DENIED' }).host
+  expect(within(unread).getByRole('alert').textContent).toContain(en['error.ACCESS_DENIED'])
+  expect(unread.textContent).not.toContain(en['mods.empty'])
+})
+
+test('a failed clear stays in the panel', () => {
+  const { host } = setup({ failure: { dir: '/game', action: 'mods', error: 'GAME_IS_RUNNING' } })
+  expect(within(host).getByRole('alert').textContent).toBe(`${en['failed.mods']} ${en['error.GAME_IS_RUNNING']}`)
 })
 
 test('Forget and Copy hash sit on each row, named for its file', async () => {
   const { props, host } = setup()
-  const row = host.querySelector<HTMLElement>('tbody tr')!
+  const row = within(host).getByRole('group', { name: 'x.dll' })
   const forget = within(row).getByRole('button', { name: 'Forget x.dll' })
   expect(forget.textContent).toBe(en['mods.forget'])
-  expect(row.querySelector<HTMLElement>('.mod-actions')!.style.getPropertyValue('--group-wrap')).toBe('wrap')
   await user.click(forget)
   expect(props.onClear).toHaveBeenCalledWith(A)
+  const written = recordClipboard()
   await user.click(within(host).getByRole('button', { name: `Copy hash of ${en['mods.unnamed']}` }))
   await settle()
-  expect(props.onCopyHash).toHaveBeenCalledWith(B)
+  expect(written).toEqual([B])
 })
 
-test('Clear all is in the title bar, asks first and does nothing on cancel', async () => {
+test('Clear all is in the title bar', async () => {
   const { props, host } = setup()
-  const clearAll = within(titleBar(host)).getByRole('button', { name: en['mods.clearAll'] })
-  await user.click(clearAll)
-  await settle()
-  expect(props.confirm).toHaveBeenCalledWith('Forget all 2 answers? The game will ask again.')
-  expect(props.onClearAll).not.toHaveBeenCalled()
-  props.confirm.mockResolvedValue(true)
-  await user.click(clearAll)
-  await settle()
+  await user.click(within(titleBar(host)).getByRole('button', { name: en['mods.clearAll'] }))
   expect(props.onClearAll).toHaveBeenCalledTimes(1)
-})
-
-test('one answer is asked about in the singular', async () => {
-  const { props, host } = setup({ answers: [TWO[0]] })
-  await user.click(within(host).getByRole('button', { name: en['mods.clearAll'] }))
-  await settle()
-  expect(props.confirm).toHaveBeenCalledWith('Forget the 1 answer? The game will ask again.')
-})
-
-test('says once when the file last changed, and nothing when that is unknown', () => {
-  const { host } = setup()
-  expect(host.textContent.split('Last changed 3 days ago').length - 1).toBe(1)
-  expect(setup({ modifiedMs: null }).host.textContent).not.toContain('Last changed')
 })
 
 test('the panel never offers to allow', () => {
@@ -102,15 +89,6 @@ test('the panel never offers to allow', () => {
       .getAllByRole('button')
       .some((b) => /allow/i.test(b.textContent)),
   ).toBe(false)
-})
-
-test('no answers: the empty line under the headings, and no Clear all', () => {
-  const { host } = setup({ answers: [] })
-  const cells = host.querySelectorAll<HTMLElement>('tbody td')
-  expect([...cells].map((td) => td.textContent)).toEqual([en['mods.empty']])
-  expect(nth(cells, 0).getAttribute('colspan')).toBe('3')
-  expectAbsent(within(host).queryByRole('button', { name: en['mods.clearAll'] }))
-  expect(host.textContent).not.toContain('Last changed')
 })
 
 test.each([

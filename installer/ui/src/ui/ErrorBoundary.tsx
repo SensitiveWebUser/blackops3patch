@@ -7,11 +7,15 @@ import { IconAlertTriangle } from '@tabler/icons-react'
 import CopyButton from './CopyButton'
 import { t } from '../i18n'
 
+/** The message once, then the error's own stack and the component stack. */
 function describe(error: unknown, info: ErrorInfo | null) {
   const parts: string[] = []
   try {
     const e = error as { stack?: unknown; message?: unknown } | null | undefined
-    parts.push(String(e?.stack || e?.message || error))
+    const message = e?.message ? String(e.message) : ''
+    const stack = e?.stack ? String(e.stack) : ''
+    const headed = !message || stack.includes(`: ${message}`)
+    parts.push(stack && headed ? stack : [message, stack].filter(Boolean).join('\n') || String(error))
   } catch {
     parts.push('the error could not be converted to text')
   }
@@ -63,14 +67,14 @@ export default class ErrorBoundary extends Component<{ children?: ReactNode }, S
               <Text m={0} c="var(--text-2)">
                 {t('crash.body')}
               </Text>
-              <pre className="log-body" tabIndex={0} aria-label={t('crash.details')}>
+              <pre className="error-detail mono" tabIndex={0} aria-label={t('crash.details')}>
                 {detail}
               </pre>
             </Stack>
             <Group gap="sm" justify="flex-end">
               <CopyButton value={detail} label={t('crash.copy')} />
               <Button variant="filled" onClick={this.reset}>
-                {t('crash.retry')}
+                {t('action.retry')}
               </Button>
             </Group>
           </Stack>

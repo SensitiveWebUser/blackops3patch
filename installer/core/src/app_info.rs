@@ -6,7 +6,7 @@ pub const UPDATE_REPO: &str = match option_env!("BLACKOPS3PATCH_UPDATE_REPO") {
     None => "",
 };
 
-pub fn is_valid_repo(repo: &str) -> bool {
+fn is_valid_repo(repo: &str) -> bool {
     let segment = |s: &str| {
         !s.is_empty()
             && s != "."
@@ -20,7 +20,7 @@ pub fn is_valid_repo(repo: &str) -> bool {
     }
 }
 
-pub fn is_valid_tag(tag: &str) -> bool {
+fn is_valid_tag(tag: &str) -> bool {
     (1..=64).contains(&tag.len())
         && !tag.starts_with('.')
         && tag
@@ -28,7 +28,7 @@ pub fn is_valid_tag(tag: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
 }
 
-/// Never the response's `html_url`: a tampered body can pick only the tag, not the destination.
+/// The GitHub page of `tag`. Never open the response's `html_url` instead.
 pub fn release_page(repo: &str, tag: &str) -> Result<String, crate::ErrorCode> {
     if !is_valid_repo(repo) {
         return Err(crate::ErrorCode::ReleaseNotConfigured);
@@ -193,6 +193,5 @@ mod tests {
         assert!(!ui.contains("\"version\""), "package.json");
         let tauri = include_str!("../../src-tauri/tauri.conf.json");
         assert!(!tauri.contains("\"version\""), "tauri.conf.json");
-        assert!(!version::VERSION.is_empty());
     }
 }

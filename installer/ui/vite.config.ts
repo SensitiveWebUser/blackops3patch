@@ -4,7 +4,7 @@ import babel from '@rolldown/plugin-babel'
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import { defineConfig, type ConfigEnv, type Plugin, type UserConfig } from 'vite'
 
-export const COMPILER = { panicThreshold: 'all_errors' }
+export const COMPILER = { panicThreshold: 'all_errors', environment: { validateNoImpureFunctionsInRender: true } }
 
 export const noPreviewBackend = {
   name: 'no-preview-backend',

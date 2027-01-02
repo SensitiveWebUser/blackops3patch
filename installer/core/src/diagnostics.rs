@@ -11,7 +11,7 @@ use crate::guard::require_game_dir;
 
 pub const INSTALLER_ERROR_LOG: &str = "blackops3patch-installer-error.log";
 
-pub const TAIL_BYTES: u64 = 32 * 1024;
+const TAIL_BYTES: u64 = 32 * 1024;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,8 +24,7 @@ pub enum OpenTarget {
 
 pub fn resolve(target: OpenTarget, dir: Option<&Path>, exe_dir: &Path) -> io::Result<PathBuf> {
     let game_dir = || -> io::Result<&Path> {
-        let dir =
-            dir.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, crate::guard::NotAGameDir))?;
+        let dir = dir.ok_or_else(|| crate::ErrorCode::NotAGameDir.io(io::ErrorKind::NotFound))?;
         require_game_dir(dir)?;
         Ok(dir)
     };

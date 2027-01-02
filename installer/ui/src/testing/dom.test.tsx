@@ -4,7 +4,7 @@ import { test, expect } from 'bun:test'
 import { useEffect, useState } from 'react'
 import * as ipc from '../lib/ipc'
 import { useDom, text, expectAbsent, expectSame, openTab, panelOf } from './dom'
-import { fakeBackend } from './fakeBackend'
+import { fakeBackend, fails } from './fakeBackend'
 import { screen, within } from './render'
 import { t } from '../i18n'
 import { CFG, STATES } from './fixtures'
@@ -68,9 +68,7 @@ test('callsOf and on: a handler added later wins, and callsOf returns the args i
   expect(await ipc.installState('/a')).toEqual(STATES.foreign)
   await ipc.installState('/b')
   expect(b.callsOf('install_state')).toEqual([{ dir: '/a' }, { dir: '/b' }])
-  b.on('install', () => {
-    throw 'GAME_IS_RUNNING'
-  })
+  b.on('install', fails('GAME_IS_RUNNING'))
   await expect(ipc.install('/a')).rejects.toBe('GAME_IS_RUNNING')
 })
 
@@ -89,80 +87,6 @@ test('the folder picker returns picked', async () => {
   expect(await ipc.pickFolder('title')).toBe('D:\\Games\\BO3')
 })
 
-test('a radio button has the radio role and is named by its wrapping label', () => {
-  const host = mount(
-    <div>
-      <label>
-        <input type="radio" name="g" value="/a" defaultChecked /> /a
-      </label>
-      <label>
-        <input type="radio" name="g" value="/b" /> /b
-      </label>
-    </div>,
-  )
-  expect(
-    within(host)
-      .getAllByRole('radio')
-      .map((r) => (r as HTMLInputElement).value),
-  ).toEqual(['/a', '/b'])
-  expect((within(host).getByRole('radio', { name: '/b' }) as HTMLInputElement).value).toBe('/b')
-  expectAbsent(within(host).queryByRole('checkbox'))
-})
-
-test('an explicit role wins over the implicit one: a switch-looking checkbox is a switch, not a checkbox', () => {
-  const host = mount(
-    <div>
-      <input type="checkbox" role="switch" id="s" />
-      <label htmlFor="s">Debug log</label>
-    </div>,
-  )
-  expect((within(host).getByRole('switch', { name: 'Debug log' }) as HTMLInputElement).type).toBe('checkbox')
-  expectAbsent(within(host).queryByRole('checkbox'))
-})
-
-test('getByRole finds by implicit role and accessible name, and counts strictly', () => {
-  const host = mount(
-    <div>
-      <button>Save</button>
-      <button aria-label="Close">x</button>
-      <label>
-        Friends only <input type="checkbox" />
-      </label>
-      <label htmlFor="n">Player name</label>
-      <input id="n" />
-      <div hidden>
-        <button>Save</button>
-      </div>
-    </div>,
-  )
-  expect(within(host).getByRole('button', { name: 'Save' }).textContent).toBe('Save')
-  expect(within(host).getByRole('button', { name: 'Close' }).textContent).toBe('x')
-  expect((within(host).getByRole('checkbox', { name: 'Friends only' }) as HTMLInputElement).type).toBe('checkbox')
-  expect(within(host).getByLabelText('Player name').id).toBe('n')
-  expect(within(host).getAllByRole('button').length).toBe(2)
-  expectAbsent(within(host).queryByRole('link'))
-  expect(() => within(host).getByRole('button', { name: /./ })).toThrow('Found multiple elements')
-  expect(() => within(host).getByRole('link')).toThrow('Unable to find')
-  expect(() => within(host).getAllByRole('link')).toThrow('Unable to find')
-  expect(within(host.firstElementChild as HTMLElement).queryByText('Player name')?.tagName).toBe('LABEL')
-})
-
-test('aria-labelledby names an element before its own text, and an explicit role wins', () => {
-  const host = mount(
-    <div>
-      <span id="t1">Basic</span>
-      <span id="t2">settings</span>
-      <div role="tab" aria-labelledby="t1 t2">
-        ignored
-      </div>
-      <a href="#x">Read more</a>
-      <a>not a link</a>
-    </div>,
-  )
-  expect(within(host).getByRole('tab', { name: 'Basic settings' }).textContent).toBe('ignored')
-  expect(within(host).getAllByRole('link').length).toBe(1)
-})
-
 test('text collapses and trims whitespace', () => {
   const host = mount(<p> Friends{'\n'} only </p>)
   expect(text(host.firstChild!)).toBe('Friends only')
@@ -171,7 +95,7 @@ test('text collapses and trims whitespace', () => {
 test('user.type sets the value React sees; tabbing away blurs', async () => {
   let seen = ''
   let left = 0
-  const host = mount(
+  mount(
     <input
       aria-label="n"
       onChange={(e) => {
@@ -180,9 +104,10 @@ test('user.type sets the value React sees; tabbing away blurs', async () => {
       onBlur={() => left++}
     />,
   )
-  const el = within(host).getByLabelText('n')
+  const el = screen.getByRole('textbox', { name: 'n' })
   await user.type(el, 'Al')
   expect(seen).toBe('Al')
+  expectSame(document.activeElement, el)
   await user.tab()
   expect(left).toBe(1)
 })
@@ -278,19 +203,4 @@ test('openTab selects a tab by its catalogue name and panelOf finds the panel it
   expect(panel.getAttribute('role')).toBe('tabpanel')
   expect(panel.style.display).toBe('')
   expect(panelOf(host, 'basic').style.display).toBe('none')
-})
-
-test('screen and userEvent work under fake timers', async () => {
-  let seen = ''
-  mount(
-    <input
-      aria-label="Player name"
-      onChange={(e) => {
-        seen = e.target.value
-      }}
-    />,
-  )
-  await user.type(screen.getByRole('textbox', { name: 'Player name' }), 'Al')
-  expect(seen).toBe('Al')
-  expectSame(document.activeElement, screen.getByRole('textbox'))
 })

@@ -7,44 +7,23 @@ use std::time::{Duration, Instant};
 
 use contracts::files::{GAME_EXE, data_dir};
 
+use crate::error::ErrorCode;
+
 pub fn looks_like_game_dir(dir: &Path) -> bool {
     dir.join(GAME_EXE).is_file()
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NotAGameDir;
-
-impl std::fmt::Display for NotAGameDir {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the folder has no {GAME_EXE}")
-    }
-}
-
-impl std::error::Error for NotAGameDir {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LinkedGameDir;
-
-impl std::fmt::Display for LinkedGameDir {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the folder is reached through a link, which an elevated copy does not follow")
-    }
-}
-
-impl std::error::Error for LinkedGameDir {}
 
 pub fn require_game_dir(dir: &Path) -> io::Result<()> {
     require_game_dir_as(dir, crate::running_elevated())
 }
 
-/// Elevated, refuses any linked path component: a user-writable folder could be swapped for a
-/// junction to a system folder. Narrows that race, does not close it.
+/// When `elevated`, also refuses a folder with a link anywhere in its path.
 pub(crate) fn require_game_dir_as(dir: &Path, elevated: bool) -> io::Result<()> {
     if !looks_like_game_dir(dir) {
-        return Err(io::Error::new(io::ErrorKind::NotFound, NotAGameDir));
+        return Err(ErrorCode::NotAGameDir.io(io::ErrorKind::NotFound));
     }
     if elevated && dir.ancestors().any(is_link) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, LinkedGameDir));
+        return Err(ErrorCode::LinkedGameDir.io(io::ErrorKind::InvalidInput));
     }
     Ok(())
 }
@@ -61,7 +40,7 @@ pub(crate) fn ensure_data_dir_as(dir: &Path, elevated: bool) -> io::Result<PathB
         Err(e) => return Err(e),
     }
     if elevated && is_link(&data) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, LinkedGameDir));
+        return Err(ErrorCode::LinkedGameDir.io(io::ErrorKind::InvalidInput));
     }
     Ok(data)
 }
@@ -95,7 +74,7 @@ pub(crate) fn remove_entry(p: &Path) -> io::Result<()> {
     }
 }
 
-/// ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION. Windows only: on Linux 32/33 are EPIPE/EDOM.
+/// Whether it is ERROR_SHARING_VIOLATION or ERROR_LOCK_VIOLATION. Always false off Windows.
 pub fn is_file_in_use(e: &io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
 }
@@ -106,6 +85,11 @@ const PATIENCE: Duration = Duration::from_millis(1500);
 pub(crate) fn patiently<T>(op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let held = |e: &io::Error| cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33));
     retry_while(held, PATIENCE, op)
+}
+
+/// `patiently` for a read the window waits for: only while the file is in use, and not for long.
+pub(crate) fn briefly<T>(op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retry_while(is_file_in_use, Duration::from_millis(500), op)
 }
 
 fn retry_while<T>(
@@ -160,39 +144,45 @@ mod retry_tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::{ErrorCode, marked};
-    use crate::test_support::{stub_game_dir, tmpdir};
+    use crate::test_support::{folder_link, stub_game_dir, tmpdir};
 
     #[test]
     fn an_elevated_write_refuses_a_linked_folder() {
         let g = stub_game_dir("guard-linked-real");
         let base = tmpdir("guard-linked");
         let link = base.join("game");
-        std::os::unix::fs::symlink(&g, &link).unwrap();
         let parent_link = base.join("parent");
-        std::os::unix::fs::symlink(g.parent().unwrap(), &parent_link).unwrap();
+        if !folder_link(&g, &link) || !folder_link(g.parent().unwrap(), &parent_link) {
+            return;
+        }
         let via_parent = parent_link.join(g.file_name().unwrap());
 
         for linked in [&link, &via_parent] {
             let e = require_game_dir_as(linked, true).unwrap_err();
-            assert!(marked::<LinkedGameDir>(&e), "{}", linked.display());
-            assert_eq!(ErrorCode::from_io(&e), ErrorCode::LinkedGameDir);
+            assert_eq!(
+                ErrorCode::from_io(&e),
+                ErrorCode::LinkedGameDir,
+                "{}",
+                linked.display()
+            );
             assert_eq!(ErrorCode::from_install_io(&e), ErrorCode::LinkedGameDir);
             require_game_dir_as(linked, false).unwrap();
         }
         require_game_dir_as(&g, true).unwrap();
         let e = require_game_dir_as(&base, true).unwrap_err();
-        assert!(marked::<NotAGameDir>(&e));
+        assert_eq!(ErrorCode::from_io(&e), ErrorCode::NotAGameDir);
     }
 
     #[test]
     fn an_elevated_write_refuses_a_linked_patch_folder() {
         let g = stub_game_dir("guard-datalink");
         let elsewhere = tmpdir("guard-datalink-target");
-        std::os::unix::fs::symlink(&elsewhere, data_dir(&g)).unwrap();
+        if !folder_link(&elsewhere, &data_dir(&g)) {
+            return;
+        }
         let e = ensure_data_dir_as(&g, true).unwrap_err();
         assert_eq!(ErrorCode::from_io(&e), ErrorCode::LinkedGameDir);
         assert_eq!(ensure_data_dir_as(&g, false).unwrap(), data_dir(&g));

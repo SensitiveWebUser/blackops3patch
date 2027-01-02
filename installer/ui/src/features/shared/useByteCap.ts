@@ -6,10 +6,7 @@ import { capUtf8 } from '../../lib/trim'
 
 export type Limits = Pick<AppInfo, 'playername_max' | 'password_max'>
 
-/**
- * While an IME composes, raw text passes through: cutting mid-composition would end it. Native
- * listeners, because React only hears composition events if it found a DOM at import.
- */
+/** Caps the value at `max` bytes, but never while an IME composes. Must use native composition listeners. */
 export function useByteCap(max: number | undefined, onValue: (value: string) => void) {
   const ref = useRef<HTMLInputElement>(null)
   const composing = useRef(false)
@@ -38,6 +35,4 @@ export function useByteCap(max: number | undefined, onValue: (value: string) => 
   return { ref, onValueChange }
 }
 
-export function nearCap(used: number, max: number | undefined) {
-  return !!max && used * 5 >= max * 4
-}
+export const nearCap = (used: number, max: number) => used * 5 >= max * 4

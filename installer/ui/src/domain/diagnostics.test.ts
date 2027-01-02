@@ -42,23 +42,36 @@ test('report says what it does not know instead of guessing', () => {
   const none = diagnosticsReport({ info: null })
   expect(none).toContain('blackops3patch installer unknown (commit unknown)\n')
   expect(none).toContain('game build: unknown')
-  expect(none).toContain('patch: not installed')
+  expect(none).toContain('patch: not checked')
+})
+
+test('report never calls a folder wrong or unpatched when it was not seen', () => {
+  const body = (input: Parameters<typeof diagnosticsReport>[0]) =>
+    diagnosticsReport({ info: INFO, ...input })
+      .split('\n')
+      .slice(2, -1)
+  const all = (folder: string, words: string) => [
+    `game folder: ${folder}`,
+    'game build: unknown',
+    ...['patch', 'dsound proxy', 'conf', 'last start', 'last session'].map((name) => `${name}: ${words}`),
+  ]
+  expect(body({ state: null })).toEqual(all('not checked', 'not checked'))
+  expect(body({ state: STATES.noFolder, noFolder: true })).toEqual(all('none chosen', 'not checked'))
+  expect(body({ state: { ...STATES.noFolder, unread: { key: 'state.unread', args: { reason: '/home/alice' } } } })).toEqual(all('could not be read', 'could not be read'))
+  const updating = body({ state: { ...STATES.wrongFolder, updating: true } })
+  expect(updating).toContain('game folder: game file missing for now')
+  expect(updating).toContain('patch: installed, not compared')
 })
 
 test('report has a last session line with IDs only, never the reason text', () => {
   const lastSession: LastSessionReport = {
     session: {
       kind: 'checked',
-      at: '2026-11-23 14:02:11',
       counted: 20,
-      off: 1,
       not_active_count: 1,
       not_active: [{ id: 'STEAM-020', reason: 'hook hkX not installed' }],
-      online_refused: false,
       rows_missing: false,
     },
-    beta_activity: [],
-    activity_counted: true,
     log_modified_secs: 1,
     installed_secs: 1,
     launch_option_confirmed: false,
@@ -82,6 +95,7 @@ test('report has a last session line with IDs only, never the reason text', () =
   )
   expect(diagnosticsReport({ info: INFO, state: STATES.full })).toContain('last session: unknown')
   expect(diagnosticsReport({ info: INFO, state: STATES.full })).toContain('last start: no record\n')
+  expect(diagnosticsReport({ info: INFO, state: STATES.full, sessionUnread: true })).toContain('last start: could not be read\nlast session: could not be read\n')
 })
 
 test('report names a foreign dsound.dll, and says whether the conf is there', () => {

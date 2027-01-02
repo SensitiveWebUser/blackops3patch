@@ -42,14 +42,14 @@ const defaultSegmenter = (): Segmenter | null => {
   return grapheme
 }
 
-// Caps are bytes because the DLL's are, so `maxLength` (UTF-16 units) would be wrong. Cuts between
-// graphemes where Intl.Segmenter exists; null `segmenter` forces the code-point fallback.
+// Cuts to `maxBytes` of UTF-8, between graphemes where `Intl.Segmenter` exists. A null `segmenter`
+// forces the code-point fallback.
 export function capUtf8(s: string, maxBytes: number, { segmenter = defaultSegmenter() }: { segmenter?: Segmenter | null } = {}) {
   if (utf8Length(s) <= maxBytes) return s
-  const pieces = segmenter ? [...segmenter.segment(s)].map((x) => x.segment) : [...s]
   let out = ''
   let used = 0
-  for (const piece of pieces) {
+  for (const item of segmenter?.segment(s) ?? s) {
+    const piece = typeof item === 'string' ? item : item.segment
     const size = utf8Length(piece)
     if (used + size > maxBytes) break
     out += piece

@@ -27,8 +27,6 @@ pub const FREE_BETAS: &[&str] = &[
 ];
 pub const ENFORCED_BETAS: &[&str] = &["NET-057"];
 pub const RECORD_ONLY_BETAS: &[&str] = &["STEAM-035", "STEAM-037", "STEAM-040"];
-pub const UNCOUNTED_BETAS: &[&str] = &["CFG-017"];
-pub const SUMMARY_MODULE: &str = "protections";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]

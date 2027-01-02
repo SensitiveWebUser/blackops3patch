@@ -6,7 +6,6 @@ import assert from 'node:assert/strict'
 import { resolveLocale } from './index'
 
 const A = ['en', 'de', 'pt', 'pt-BR', 'zh-Hant']
-const hasMaximize = typeof Intl.Locale?.prototype.maximize === 'function'
 
 const CASES: [string | null | undefined, string[], string][] = [
   ['zh-Hant-TW', A, 'zh-Hant'],
@@ -29,9 +28,5 @@ const CASES: [string | null | undefined, string[], string][] = [
 ]
 
 for (const [req, avail, want] of CASES) {
-  if (req === 'zh-TW' && !hasMaximize) {
-    console.log('skipped resolveLocale("zh-TW"): this engine has no Intl.Locale.prototype.maximize')
-    continue
-  }
   test(`resolveLocale(${JSON.stringify(req)})`, () => assert.equal(resolveLocale(req, avail), want))
 }

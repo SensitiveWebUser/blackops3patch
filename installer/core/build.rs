@@ -2,7 +2,7 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 use std::path::PathBuf;
 
-include!("src/devdump_guard.rs");
+use contracts::files::{DEVDUMP_MARKER, PATCH_DLL, PROXY_DLL};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=BLACKOPS3PATCH_PAYLOAD_DIR");
@@ -15,7 +15,7 @@ fn main() {
         None => manifest.join("assets"),
     };
     let mut missing = Vec::new();
-    for name in [STAGED_PATCH_DLL, STAGED_PROXY_DLL] {
+    for name in [PATCH_DLL, PROXY_DLL] {
         let path = dir.join(name);
         println!("cargo:rerun-if-changed={}", path.display());
         match std::fs::metadata(&path) {
@@ -33,9 +33,13 @@ fn main() {
         );
         std::process::exit(1);
     }
-    let patch = dir.join(STAGED_PATCH_DLL);
+    let patch = dir.join(PATCH_DLL);
+    let marked = |image: &[u8]| {
+        let mut windows = image.windows(DEVDUMP_MARKER.len());
+        windows.any(|w| w == DEVDUMP_MARKER)
+    };
     match std::fs::read(&patch) {
-        Ok(bytes) if !has_devdump_marker(&bytes) => {}
+        Ok(bytes) if !marked(&bytes) => {}
         Ok(_) => {
             eprintln!(
                 "error: {} is a devdump build: it can dump the game's decrypted image \
@@ -51,8 +55,8 @@ fn main() {
         }
     }
     for (var, name) in [
-        ("BLACKOPS3PATCH_PATCH_DLL_PATH", STAGED_PATCH_DLL),
-        ("BLACKOPS3PATCH_PROXY_DLL_PATH", STAGED_PROXY_DLL),
+        ("BLACKOPS3PATCH_PATCH_DLL_PATH", PATCH_DLL),
+        ("BLACKOPS3PATCH_PROXY_DLL_PATH", PROXY_DLL),
     ] {
         println!("cargo:rustc-env={var}={}", dir.join(name).display());
     }

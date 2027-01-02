@@ -24,7 +24,11 @@ serde = { workspace = true }
 specta = { workspace = true, optional = true }
 specta-typescript = { workspace = true, optional = true }
 
+[build-dependencies]
+contracts = { workspace = true }
+
 [dev-dependencies]
+contracts = { workspace = true, features = ["test-support"] }
 pe = { workspace = true, features = ["test-support"] }
 logging = { workspace = true }
 serde_json = { workspace = true }

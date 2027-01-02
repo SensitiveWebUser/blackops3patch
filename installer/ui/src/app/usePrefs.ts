@@ -3,53 +3,41 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import * as ipc from '../lib/ipc'
 import { msg, setLocale } from '../i18n'
-import { logOncePerFailure } from './logOnce'
-import type { Log } from './useActivityLog'
+import type { Notify } from './useNotices'
 
 export type LoadedPrefs = Required<ipc.Prefs>
 export type SetPref = <K extends keyof LoadedPrefs>(key: K, value: LoadedPrefs[K]) => void
 
-const KEYS = ['locale', 'theme', 'checkupdatesonlaunch', 'autolaunchgame', 'lastseentag'] as const satisfies readonly (keyof ipc.Prefs)[]
-
-const UNSET: LoadedPrefs = Object.freeze({ locale: null, theme: null, checkupdatesonlaunch: null, autolaunchgame: null, lastseentag: null })
+const UNSET: LoadedPrefs = Object.freeze({ locale: null, theme: null, checkupdatesonlaunch: null, autolaunchgame: null })
+const KEYS = Object.keys(UNSET) as (keyof LoadedPrefs)[]
 
 const normalize = (p: ipc.Prefs | null | undefined) => Object.fromEntries(KEYS.map((k) => [k, p?.[k] ?? null])) as LoadedPrefs
 
-/** Changes before load settles are queued and applied on top of the file, not saved over it. */
-export function usePrefs({ log }: { log: Log }) {
+/**
+ * Nothing may be set before `ready`. After a failed read, the first save reads the file again and puts
+ * only what was changed here on top of it.
+ */
+export function usePrefs({ notify, settled }: { notify: Notify; settled: (topic: string) => void }) {
   const [prefs, setPrefs] = useState<LoadedPrefs>(UNSET)
   const [ready, setReady] = useState(false)
   const current = useRef(UNSET)
-  const loaded = useRef(false)
-  const early = useRef<Partial<LoadedPrefs>>({})
-  const lastFailed = useRef<string | null>(null)
-
+  const [unread, setUnread] = useState(false)
+  const unreadChanges = useRef<Partial<LoadedPrefs> | null>(null)
   const lastWrite = useRef(Promise.resolve())
-  const persist = (next: LoadedPrefs) => {
+
+  const apply = (next: LoadedPrefs) => {
     current.current = next
+    setLocale(next.locale)
     setPrefs(next)
-    lastWrite.current = lastWrite.current
-      .then(() => ipc.savePrefs(next))
-      .then(
-        () => {
-          lastFailed.current = null
-        },
-        (e) => logOncePerFailure(lastFailed, e, () => log(msg('prefs.saveFailed'), { tone: 'error', error: e })),
-      )
   }
 
-  const loadFailed = useEffectEvent((e: unknown) => log(msg('prefs.loadFailed'), { tone: 'error', error: e }))
+  const loadFailed = useEffectEvent((e: unknown) => {
+    unreadChanges.current = {}
+    setUnread(true)
+    notify('error', msg('prefs.loadFailed'), { topic: 'prefs.load', error: e })
+  })
   const loadedFrom = useEffectEvent((fromFile: LoadedPrefs) => {
-    const changes = early.current
-    early.current = {}
-    const next = { ...fromFile, ...changes }
-    loaded.current = true
-    setLocale(next.locale ?? null)
-    if (Object.keys(changes).length > 0) persist(next)
-    else {
-      current.current = next
-      setPrefs(next)
-    }
+    apply(fromFile)
     setReady(true)
   })
 
@@ -69,15 +57,26 @@ export function usePrefs({ log }: { log: Log }) {
     }
   }, [])
 
-  const setPref: SetPref = (key, value) => {
-    if (!loaded.current) {
-      early.current[key] = value
-      current.current = { ...current.current, [key]: value }
-      setPrefs(current.current)
-      return
+  const save = async () => {
+    if (unreadChanges.current) {
+      const fromFile = normalize(await ipc.loadPrefs())
+      apply({ ...fromFile, ...unreadChanges.current })
+      unreadChanges.current = null
+      settled('prefs.load')
     }
-    persist({ ...current.current, [key]: value })
+    await ipc.savePrefs(current.current)
   }
 
-  return { prefs, ready, setPref }
+  const setPref: SetPref = (key, value) => {
+    apply({ ...current.current, [key]: value })
+    if (unreadChanges.current) unreadChanges.current = { ...unreadChanges.current, [key]: value }
+    lastWrite.current = lastWrite.current.then(save).then(
+      () => settled('prefs.save'),
+      (e) => notify('error', msg('prefs.saveFailed'), { topic: 'prefs.save', error: e }),
+    )
+  }
+
+  const flushPrefs = () => lastWrite.current
+
+  return { prefs, ready, unread, setPref, flushPrefs }
 }

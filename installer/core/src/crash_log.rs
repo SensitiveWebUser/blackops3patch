@@ -10,7 +10,7 @@ use contracts::version::VERSION_FULL;
 
 use crate::guard::{not_found_ok, require_game_dir};
 
-pub const READ_BYTES: u64 = 256 * 1024;
+const READ_BYTES: u64 = 256 * 1024;
 pub const MAX_ENTRIES: usize = 50;
 pub const FIELD_MAX: usize = 400;
 
@@ -27,7 +27,6 @@ pub struct CrashEntry {
     pub script: Option<String>,
     pub script_message: Option<String>,
     pub panic: Option<String>,
-    pub fired: Option<String>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -52,48 +51,23 @@ pub fn read(dir: &Path) -> io::Result<CrashLogReport> {
 pub fn parse(text: &str) -> CrashLogReport {
     let mut entries: Vec<CrashEntry> = Vec::new();
     let mut open = false;
-    let mut legacy = false;
     let mut prev: &str = "";
     for raw in text.lines() {
         let line = raw.trim_end_matches('\r');
         if let Some(rest) = line.strip_prefix(fmt::ENTRY_LEAD) {
             entries.push(start(prev, versioned_time(rest)));
             open = true;
-            legacy = false;
-        } else if let Some(rest) = line.strip_prefix(fmt::ENTRY_LEAD_UNVERSIONED) {
-            entries.push(start(prev, legacy_time(rest)));
-            open = true;
-            legacy = true;
         } else if line.is_empty() {
-            open &= legacy;
-        } else if let Some(rest) = line.strip_prefix(fmt::PANIC) {
-            if !open || legacy {
-                entries.push(start(prev, None));
-                open = false;
-            }
-            set(&mut entries, |e| &mut e.panic, rest);
-        } else if let Some(rest) = line.strip_prefix("Script Exception Type: ") {
-            let mut e = start(prev, None);
-            e.script = Some(
-                if rest.starts_with("Client") {
-                    "Client"
-                } else {
-                    "Server"
-                }
-                .into(),
-            );
-            e.script_message = rest.split_once("Error Message: ").map(|(_, m)| clip(m));
-            entries.push(e);
             open = false;
-        } else if let Some((_, m)) = line
-            .strip_prefix("\t at: ")
-            .and_then(|r| r.split_once("Error Message: "))
-        {
-            if let Some(e) = entries.last_mut().filter(|e| e.script.is_some()) {
-                e.script_message.get_or_insert_with(|| clip(m));
+        } else if let Some(rest) = line.strip_prefix(fmt::PANIC) {
+            if !open {
+                entries.push(start(prev, None));
+            }
+            if let Some(e) = entries.last_mut() {
+                e.panic = Some(clip(rest));
             }
         } else if open {
-            field(&mut entries, line, legacy);
+            field(&mut entries, line);
         }
         prev = line;
     }
@@ -121,22 +95,11 @@ fn versioned_time(rest: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-fn legacy_time(rest: &str) -> Option<u64> {
-    let digits = rest.get(..16)?;
-    u64::from_str_radix(digits, 16).ok()
-}
-
 fn clip(s: &str) -> String {
     s.chars().take(FIELD_MAX).collect()
 }
 
-fn set(entries: &mut [CrashEntry], slot: fn(&mut CrashEntry) -> &mut Option<String>, value: &str) {
-    if let Some(e) = entries.last_mut() {
-        *slot(e) = Some(clip(value));
-    }
-}
-
-fn field(entries: &mut [CrashEntry], line: &str, legacy: bool) {
+fn field(entries: &mut [CrashEntry], line: &str) {
     let Some(e) = entries.last_mut() else {
         return;
     };
@@ -145,33 +108,14 @@ fn field(entries: &mut [CrashEntry], line: &str, legacy: bool) {
         e.code = Some(clip(code));
         e.exception = (!name.is_empty()).then(|| clip(name));
     } else if let Some(rest) = line.strip_prefix(fmt::MODULE) {
-        let name = if legacy { basename(rest) } else { rest };
-        e.module = Some(clip(name));
+        e.module = Some(clip(rest));
     } else if let Some(rest) = line.strip_prefix(fmt::CULPRIT) {
         e.culprit = Some(clip(rest));
     } else if let Some(rest) = line.strip_prefix(fmt::SCRIPT) {
         e.script = Some(clip(rest));
     } else if let Some(rest) = line.strip_prefix(fmt::SCRIPT_MESSAGE) {
         e.script_message = Some(clip(rest));
-    } else if let Some(rest) = line.strip_prefix(fmt::FIRED) {
-        e.fired = Some(clip(rest.trim_start()));
-    } else if legacy
-        && let Some(offset) = legacy_offset(line)
-        && let Some(m) = e.module.as_mut().filter(|m| !m.contains('+'))
-    {
-        *m = clip(&format!("{m}+0x{offset}"));
     }
-}
-
-fn basename(path: &str) -> &str {
-    path.rsplit(['\\', '/']).next().unwrap_or(path)
-}
-
-fn legacy_offset(line: &str) -> Option<String> {
-    let (_, rest) = line.split_once("]Exception at (")?;
-    let hex = rest.get(..16)?;
-    let v = u64::from_str_radix(hex, 16).ok()?;
-    Some(format!("{v:x}"))
 }
 
 #[cfg(test)]
@@ -200,10 +144,24 @@ protections fired: NET-034=3\r\n\
                 exception: Some("access violation".into()),
                 module: Some("BlackOps3.exe+0x1234567".into()),
                 culprit: Some("injected.dll+0xabc".into()),
-                fired: Some("NET-034=3".into()),
                 ..CrashEntry::default()
             }]
         );
+    }
+
+    #[test]
+    fn the_last_events_change_no_field() {
+        let events = [
+            "just before:",
+            "  12:23:01 LOBBY Module: x",
+            "  Module: x",
+            "  panic: x",
+            "  Crash log v2 1 (x)",
+            "\r\n",
+        ]
+        .join("\r\n");
+        let with_events = format!("{}{events}", V2.strip_suffix("\r\n").unwrap());
+        assert_eq!(parse(&with_events), parse(V2));
     }
 
     #[test]
@@ -242,29 +200,16 @@ blackops3patch 1.2.3\r\nCrash log v2 11 (x)\r\npanic: src/x.rs:42: boom\r\n\r\n"
     }
 
     #[test]
-    fn old_format_entries() {
-        let text = "blackops3patch 1.0.0\r\nCrash log 0000000069167100\r\n\r\n\
-NOTE: the [address] lines below are raw stack memory.\r\n\r\n\
-Game: 0000000140000000\r\n\
-Module: C:\\Users\\Jane Doe\\Games\\BlackOps3.exe\r\n\
-[0000000140000000]Exception at (0000000001234567) (RIP:0000000141234567) (Rsp: 000000000014FE00)\r\n\
-[000000000014FE00] 1111111111111111 2222222222222222\r\n\r\n\r\n\
-blackops3patch 1.0.0\r\npanic: src/y.rs:1: bad\r\n\
-Script Exception Type: ServerScript Fatal Exception at : 0000000142345678\r\n\t at: (null)+42345678Error Message: oops\r\n";
-        let r = parse(text);
-        assert_eq!(r.entries.len(), 3);
-        let crash = &r.entries[2];
-        assert_eq!(crash.time_secs, Some(0x6916_7100));
-        assert_eq!(crash.module.as_deref(), Some("BlackOps3.exe+0x1234567"));
-        assert_eq!(crash.code, None);
-        assert_eq!(crash.culprit, None);
-        assert_eq!(crash.panic, None, "the panic is its own entry");
-        assert_eq!(r.entries[1].panic.as_deref(), Some("src/y.rs:1: bad"));
-        assert_eq!(r.entries[1].version.as_deref(), Some("1.0.0"));
-        assert_eq!(r.entries[1].time_secs, None);
-        assert_eq!(r.entries[0].script.as_deref(), Some("Server"));
-        assert_eq!(r.entries[0].script_message.as_deref(), Some("oops"));
-        assert!(!format!("{r:?}").contains("Jane"));
+    fn a_panic_without_its_header_is_its_own_entry() {
+        let r = parse(&format!(
+            "{V2}blackops3patch 1.2.3\r\npanic: src/y.rs:1: bad\r\n"
+        ));
+        assert_eq!(r.entries.len(), 2);
+        let newest = &r.entries[0];
+        assert_eq!(newest.panic.as_deref(), Some("src/y.rs:1: bad"));
+        assert_eq!(newest.version.as_deref(), Some("1.2.3"));
+        assert_eq!(newest.time_secs, None);
+        assert_eq!(r.entries[1].panic, None);
     }
 
     #[test]
@@ -272,7 +217,7 @@ Script Exception Type: ServerScript Fatal Exception at : 0000000142345678\r\n\t 
         assert_eq!(parse("").entries, vec![]);
         let junk = "Crash log v\r\nCrash log vX Y\r\nCrash log \r\nCrash log zz\r\nException: \r\nModule: \u{FFFD}\r\n";
         let r = parse(junk);
-        assert_eq!(r.entries.len(), 4);
+        assert_eq!(r.entries.len(), 2);
         assert!(r.entries.iter().all(|e| e.time_secs.is_none()));
         let long = format!("Crash log v2 1 (x)\r\nModule: {}\r\n", "é".repeat(10_000));
         assert_eq!(
@@ -282,14 +227,6 @@ Script Exception Type: ServerScript Fatal Exception at : 0000000142345678\r\n\t 
                 .unwrap()
                 .chars()
                 .count(),
-            FIELD_MAX
-        );
-        let old = format!(
-            "Crash log 0000000065000000\nModule: {}\n[0]Exception at (0000000000000010) x\n",
-            "m".repeat(FIELD_MAX)
-        );
-        assert_eq!(
-            parse(&old).entries[0].module.as_ref().unwrap().len(),
             FIELD_MAX
         );
         let many: String = (0..MAX_ENTRIES + 5)

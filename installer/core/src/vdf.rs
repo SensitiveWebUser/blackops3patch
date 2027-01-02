@@ -149,23 +149,24 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_file_does_not_panic_or_hang() {
-        for bad in [
-            r#""path""#,
-            r#""path" ""#,
-            r#""path" "unterminated"#,
-            "\"pa",
-            "\"\"\"\"\"",
+    fn a_truncated_file_yields_what_it_holds() {
+        let none: &[&str] = &[];
+        for (cut, paths) in [
+            (r#""path""#, none),
+            (r#""path" ""#, &[""]),
+            (r#""path" "unterminated"#, &["unterminated"]),
+            ("\"pa", none),
+            ("\"\"\"\"\"", none),
         ] {
-            let _ = library_paths(bad);
+            assert_eq!(library_paths(cut), paths, "{cut}");
         }
     }
 
     #[test]
-    fn non_utf8_and_binary_noise_are_survivable() {
+    fn binary_noise_yields_nothing() {
         let noise: String = (0u32..2000)
             .map(|i| if i % 7 == 0 { '"' } else { '\u{263A}' })
             .collect();
-        let _ = library_paths(&noise);
+        assert!(library_paths(&noise).is_empty());
     }
 }

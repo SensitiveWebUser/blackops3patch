@@ -31,9 +31,13 @@ impl ResumeAction {
 pub struct StartupArgs {
     pub dir: Option<String>,
     pub resume: Option<ResumeAction>,
+    pub settings_unsaved: bool,
+    #[serde(skip)]
     pub wait_pid: Option<u32>,
     pub refused: Option<ErrorCode>,
 }
+
+const SETTINGS_UNSAVED: &str = "--settings-unsaved";
 
 pub fn parse_startup_args<I: IntoIterator<Item = String>>(args: I) -> StartupArgs {
     let mut out = StartupArgs::default();
@@ -42,6 +46,7 @@ pub fn parse_startup_args<I: IntoIterator<Item = String>>(args: I) -> StartupArg
         match arg.as_str() {
             "--dir" => out.dir = it.next(),
             "--wait-pid" => out.wait_pid = it.next().and_then(|v| v.parse().ok()),
+            SETTINGS_UNSAVED => out.settings_unsaved = true,
             "--resume" => out.resume = it.next().and_then(|v| ResumeAction::parse(&v)),
             _ => {}
         }
@@ -61,12 +66,22 @@ pub fn checked(mut args: StartupArgs) -> StartupArgs {
     args
 }
 
-pub fn elevation_params(dir: &str, resume: ResumeAction, pid: u32) -> String {
-    format!(
+pub fn elevation_params(
+    dir: &str,
+    resume: ResumeAction,
+    settings_unsaved: bool,
+    pid: u32,
+) -> String {
+    let mut params = format!(
         "--dir {} --resume {} --wait-pid {pid}",
         quote_arg(dir),
         resume.word()
-    )
+    );
+    if settings_unsaved {
+        params.push(' ');
+        params.push_str(SETTINGS_UNSAVED);
+    }
+    params
 }
 
 /// The inverse of CommandLineToArgvW for one argument; backslashes double only before a quote.
@@ -106,6 +121,7 @@ mod tests {
         let args = |dir: Option<String>| StartupArgs {
             dir,
             resume: Some(ResumeAction::Uninstall),
+            settings_unsaved: true,
             wait_pid: Some(7),
             refused: None,
         };
@@ -204,11 +220,16 @@ mod tests {
             r#"C:\odd"quote\BO3"#,
             "C:\\tab\there",
         ] {
-            for resume in [ResumeAction::Install, ResumeAction::Uninstall] {
-                let p = elevation_params(dir, resume, 4242);
+            for (resume, unsaved) in [
+                (ResumeAction::Install, false),
+                (ResumeAction::Install, true),
+                (ResumeAction::Uninstall, false),
+            ] {
+                let p = elevation_params(dir, resume, unsaved, 4242);
                 let back = parse_startup_args(split_like_commandlinetoargvw(&p));
                 assert_eq!(back.dir.as_deref(), Some(dir), "{p}");
                 assert_eq!(back.resume, Some(resume), "{p}");
+                assert_eq!(back.settings_unsaved, unsaved, "{p}");
                 assert_eq!(back.wait_pid, Some(4242));
             }
         }
@@ -228,7 +249,7 @@ mod tests {
         let un =
             parse_startup_args(["--dir", "D:\\BO3", "--resume", "uninstall"].map(String::from));
         assert_eq!(un.resume, Some(ResumeAction::Uninstall));
-        let p = elevation_params("D:\\BO3", ResumeAction::Uninstall, 1);
+        let p = elevation_params("D:\\BO3", ResumeAction::Uninstall, false, 1);
         assert!(p.contains("--resume uninstall"), "{p}");
         assert!(
             !p.contains("--resume install") && !p.contains("--resume-install"),

@@ -5,14 +5,18 @@ import { act, createElement, type ReactElement } from 'react'
 import userEvent from '@testing-library/user-event'
 import { cleanup, configure, fireEvent, getConfig, render, renderHook, within } from './render'
 import { fakeBackend, restoreFakeBackends, type FakeOptions } from './fakeBackend'
-import { t } from '../i18n'
+import { t, type Message } from '../i18n'
 import type { TabId } from '../app/tabs'
-import { entryText, type Log, type Tone } from '../app/useActivityLog'
+import { latestReply } from './releases'
+import { noticeText, type Notify, type Tone } from '../app/useNotices'
+import { setClipboardWriter } from '../lib/clipboard'
+import { clipboardWriteText } from '../lib/ipc'
 
 async function drain() {
   for (let i = 0; i < 50; i += 1) await Promise.resolve()
 }
 
+const realFetch = globalThis.fetch
 const unmounts = new WeakMap<Element, () => void>()
 
 export function useDom({ fakeTimers = false }: { fakeTimers?: boolean } = {}) {
@@ -24,6 +28,8 @@ export function useDom({ fakeTimers = false }: { fakeTimers?: boolean } = {}) {
   afterEach(() => {
     cleanup()
     restoreFakeBackends()
+    globalThis.fetch = realFetch
+    setClipboardWriter({ writeText: clipboardWriteText })
     if (fakeTimers) {
       jest.advanceTimersByTime(0)
       jest.clearAllTimers()
@@ -85,7 +91,7 @@ export function useDom({ fakeTimers = false }: { fakeTimers?: boolean } = {}) {
       })
     : session
 
-  return { win: window, mount, unmount, advance, settle, renderHook, mountApp, user }
+  return { mount, unmount, advance, settle, renderHook, mountApp, user }
 }
 
 export function nth<T>(list: ArrayLike<T>, i: number): T {
@@ -125,6 +131,8 @@ type User = ReturnType<typeof userEvent.setup>
 
 export const openTab = (user: User, host: HTMLElement, id: TabId) => user.click(within(host).getByRole('tab', { name: t(`tab.${id}`) }))
 
+export const panelNamed = (host: HTMLElement, title: string) => within(host).getByRole('region', { name: title })
+
 export function panelOf(host: HTMLElement, id: string) {
   const tab = host.querySelector(`[role="tab"][id$="-tab-${id}"]`)
   if (!tab) throw new Error(`panelOf(${id}): no such tab`)
@@ -141,13 +149,49 @@ export const compose = (el: Element, value: string) =>
     await drain()
   })
 
-export function logRecorder() {
-  const lines: { text: string; tone: Tone; error?: unknown }[] = []
-  const log: Log = (message, { tone = 'info', ...rest } = {}) => {
-    const words = typeof message === 'string' ? { text: message } : message
-    lines.push({ text: entryText({ id: 0, at: 0, tone, ...words, error: rest.error }), tone, ...rest })
+/** The window loses the focus and gets it back. */
+export const comeBack = (backend: { focusWindow: (...changes: boolean[]) => void }) =>
+  act(async () => {
+    backend.focusWindow(false, true)
+    await drain()
+  })
+
+export const statusCard = (host: HTMLElement) => host.querySelector<HTMLElement>('.basic-status')!
+
+export const field = (host: HTMLElement, label: string) => within(host).getByLabelText<HTMLInputElement>(label)
+
+export function noticeRecorder() {
+  const lines: { topic: string; text: string; tone: Tone; error?: unknown }[] = []
+  const notify: Notify = (tone, message, { topic, error }) => {
+    lines.push({ topic, text: noticeText({ text: [message].flat() as Message[], error }, t), tone, ...(error !== undefined && { error }) })
   }
-  return { lines, log }
+  const over: string[] = []
+  const settled = (topic: string) => over.push(topic)
+  return { lines, over, notify, settled }
 }
+
+/** Answers every request and lists the addresses asked for. `useDom` puts the real fetch back. */
+export function spyFetch(answer: () => Promise<unknown> = async () => latestReply('v9.9.9')): string[] {
+  const urls: string[] = []
+  globalThis.fetch = asFetch((url) => {
+    urls.push(String(url))
+    return answer()
+  })
+  return urls
+}
+
+/** Collects every text that is copied. `useDom` puts the real writer back. */
+export function recordClipboard(): string[] {
+  const written: string[] = []
+  setClipboardWriter({ writeText: async (value) => void written.push(value) })
+  return written
+}
+
+/** One text for each id in `aria-describedby`. */
+export const describedTexts = (el: Element) =>
+  (el.getAttribute('aria-describedby') ?? '')
+    .split(' ')
+    .filter(Boolean)
+    .map((id) => el.ownerDocument.getElementById(id)!.textContent)
 
 export const asFetch = (fn: (url: RequestInfo | URL, init?: RequestInit) => Promise<unknown>) => fn as unknown as typeof fetch

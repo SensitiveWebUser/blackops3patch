@@ -7,19 +7,9 @@ use std::path::Path;
 use contracts::files::{MODS_ANSWERS_FILE, data_file};
 use contracts::mods_answers::{self, Answers};
 
+use crate::error::ErrorCode;
 use crate::guard::{ensure_data_dir, not_found_ok, require_game_dir};
 use crate::safe_write;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InvalidHash;
-
-impl std::fmt::Display for InvalidHash {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("not a SHA-256 in hex")
-    }
-}
-
-impl std::error::Error for InvalidHash {}
 
 fn read_answers(path: &Path) -> io::Result<(Answers, bool)> {
     let read = not_found_ok(safe_write::read_capped(path, mods_answers::READ_CAP))?;
@@ -36,38 +26,24 @@ pub struct ModAnswer {
     pub name: String,
 }
 
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
-pub struct ModAnswerList {
-    pub entries: Vec<ModAnswer>,
-    #[cfg_attr(feature = "specta", specta(type = Option<u32>))]
-    pub modified_secs: Option<u64>,
+pub fn list_mod_answers(dir: &Path) -> io::Result<Vec<ModAnswer>> {
+    require_game_dir(dir)?;
+    let (a, _) = read_answers(&data_file(dir, MODS_ANSWERS_FILE))?;
+    Ok(a.entries()
+        .iter()
+        .map(|e| ModAnswer {
+            sha256: mods_answers::hex(&e.sha256),
+            answer: e.answer.as_str(),
+            name: String::from_utf8_lossy(&e.name).into_owned(),
+        })
+        .collect())
 }
 
-pub fn list_mod_answers(dir: &Path) -> io::Result<ModAnswerList> {
-    let path = data_file(dir, MODS_ANSWERS_FILE);
-    let (a, _) = read_answers(&path)?;
-    let modified_secs = crate::last_session::mtime_secs(&path);
-    Ok(ModAnswerList {
-        entries: a
-            .entries()
-            .iter()
-            .map(|e| ModAnswer {
-                sha256: mods_answers::hex(&e.sha256),
-                answer: e.answer.as_str(),
-                name: String::from_utf8_lossy(&e.name).into_owned(),
-            })
-            .collect(),
-        modified_secs,
-    })
-}
-
-/// False, file untouched, when there was no such answer. A file past the read cap is refused:
-/// rewriting the part read would drop every answer after it.
+/// False, file untouched, when there was no such answer. A file past the read cap is refused.
 pub fn clear_mod_answer(dir: &Path, sha256: &str) -> io::Result<bool> {
     require_game_dir(dir)?;
     let Some(h) = mods_answers::parse_hex(sha256.as_bytes()) else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, InvalidHash));
+        return Err(ErrorCode::InvalidHash.io(io::ErrorKind::InvalidInput));
     };
     let path = data_file(dir, MODS_ANSWERS_FILE);
     let (mut a, over) = read_answers(&path)?;
@@ -148,12 +124,20 @@ mod tests {
     }
 
     #[test]
+    fn list_refuses_a_folder_that_is_not_the_game() {
+        let d = crate::test_support::tmpdir("mods-not-game");
+        fixture(&d);
+        let e = list_mod_answers(&d).unwrap_err();
+        assert_eq!(ErrorCode::from_io(&e), ErrorCode::NotAGameDir);
+    }
+
+    #[test]
     fn list_reads_the_dll_s_file() {
         let d = tmp("list");
-        assert_eq!(list_mod_answers(&d).unwrap().entries, []);
+        assert_eq!(list_mod_answers(&d).unwrap(), []);
         fixture(&d);
         assert_eq!(
-            list_mod_answers(&d).unwrap().entries,
+            list_mod_answers(&d).unwrap(),
             [
                 ModAnswer {
                     sha256: A.into(),
@@ -170,34 +154,11 @@ mod tests {
     }
 
     #[test]
-    fn list_reports_the_file_time() {
-        let d = tmp("modtime");
-        assert_eq!(
-            list_mod_answers(&d).unwrap(),
-            ModAnswerList {
-                entries: vec![],
-                modified_secs: None
-            }
-        );
-        fixture(&d);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        assert!(
-            list_mod_answers(&d)
-                .unwrap()
-                .modified_secs
-                .is_some_and(|t| t.abs_diff(now) < 5)
-        );
-    }
-
-    #[test]
     fn clear_one_forgets_only_that_answer() {
         let d = tmp("one");
         fixture(&d);
         assert!(clear_mod_answer(&d, &A.to_uppercase()).unwrap());
-        let left = list_mod_answers(&d).unwrap().entries;
+        let left = list_mod_answers(&d).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].sha256, B);
         assert!(!clear_mod_answer(&d, A).unwrap());
@@ -222,7 +183,7 @@ mod tests {
         let e = clear_mod_answer(&d, A).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::FileTooLarge);
         assert_eq!(fs::read(&path).unwrap(), bytes, "untouched");
-        assert_eq!(list_mod_answers(&d).unwrap().entries.len(), 2);
+        assert_eq!(list_mod_answers(&d).unwrap().len(), 2);
     }
 
     #[test]
@@ -239,7 +200,7 @@ mod tests {
         assert!(!data_path(&d, MODS_ANSWERS_FILE).exists());
         fixture(&d);
         clear_mod_answers(&d).unwrap();
-        assert_eq!(list_mod_answers(&d).unwrap().entries, []);
+        assert_eq!(list_mod_answers(&d).unwrap(), []);
         let text = fs::read_to_string(data_path(&d, MODS_ANSWERS_FILE)).unwrap();
         assert!(text.starts_with('#'));
     }

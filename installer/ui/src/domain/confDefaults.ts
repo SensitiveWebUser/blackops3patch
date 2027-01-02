@@ -6,6 +6,7 @@ export const NO_STATE: InstallState = {
   dsound_installed: false,
   patch_installed: false,
   conf_exists: false,
+  conf_hidden_from_owner: false,
   is_game_dir: false,
   foreign_dsound: false,
   game_build: null,

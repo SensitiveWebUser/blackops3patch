@@ -1,34 +1,159 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Copyright (C) 2026 The BlackOps3Patch Authors */
 
-.setup-frame {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
-  padding: var(--sp-3);
-}
 .setup {
-  padding: 18px 4px 0;
+  --pad: var(--sp-4);
+  max-width: 520px;
+  margin-inline: auto;
+  padding-top: clamp(0px, 5vh - 20px, 40px);
+}
+.setup-top {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-bottom: 10px;
+}
+.setup-top h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.setup-top > .app-version {
+  align-self: flex-start;
+  margin-left: auto;
+  line-height: 26px;
+}
+.setup-mark {
+  flex: none;
+  color: var(--accent);
+}
+.setup > .build-warn {
+  margin-bottom: var(--sp-3);
+}
+.setup-steps {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: var(--sp-3) var(--pad);
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.setup-step {
+  position: relative;
+  min-width: 0;
+}
+.setup-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 34px;
+  bottom: -10px;
+  left: 12px;
+  width: 2px;
+  background: var(--line);
+}
+.setup-step[data-status="done"]:not(:last-child)::before {
+  background: var(--ok-text);
+}
+.setup-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 32px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  outline: none;
+}
+.setup-step[data-status="todo"] .setup-head {
+  font-weight: 400;
+  color: var(--text-2);
+}
+.setup-num {
+  flex: none;
+  border: 2px solid var(--control-line);
+  background: var(--surface);
+  color: var(--text-2);
+}
+.setup-step[data-status="cur"] .setup-num {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.setup-step[data-status="done"] .setup-num {
+  border-color: var(--ok-text);
+  background: var(--ok-text);
+  color: var(--surface);
+}
+.setup-sum {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--fs-hint);
+  font-weight: 400;
+  text-overflow: ellipsis;
 }
 .setup-bd {
-  padding: 0 var(--sp-3) var(--sp-3) 44px;
+  --pad: 0px;
+  display: grid;
+  gap: var(--sp-2);
+  padding: 4px 0 var(--sp-2) 38px;
+}
+.setup-bd .panel-row {
+  min-height: 0;
+  padding-block: 0;
+  border-top: 0;
+}
+.setup-bd .panel-row > .field-label {
+  line-height: inherit;
+}
+.setup-bd .panel-row.wide-row {
+  grid-template: "label" "ctl" / minmax(0, 1fr);
+  row-gap: 3px;
+}
+.setup-bd [data-tone="warn"] {
+  color: var(--warn-text);
+}
+.setup-bd .pane-lock {
+  margin: 0;
+}
+.setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+.setup-help {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.setup-gap {
+  flex: 1;
+}
+.setup-note {
+  color: var(--text-2);
+}
+.setup-ok {
+  color: var(--ok-text);
+  font-weight: 600;
 }
 
 @media (max-width: 480px) {
-  .setup-frame {
-    padding: var(--sp-2);
-  }
-  .setup {
-    padding-top: var(--sp-2);
-  }
   .setup-bd {
-    padding-left: var(--sp-3);
+    padding-left: 0;
+  }
+  .setup-step[aria-current]:not(:last-child)::before {
+    display: none;
   }
 }
 
 @media (forced-colors: active) {
-  .setup-step[data-status="cur"] {
-    border-color: Highlight;
+  .setup-step[aria-current] {
+    outline: 2px solid Highlight;
+    outline-offset: 4px;
   }
 }

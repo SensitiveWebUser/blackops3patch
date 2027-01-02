@@ -1,35 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { test, expect, afterEach } from 'bun:test'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { test, expect } from 'bun:test'
 import en from '../i18n/en'
 import { within } from '../testing/render'
-import { useDom, expectAbsent, asFetch } from '../testing/dom'
+import { useDom, expectAbsent, spyFetch } from '../testing/dom'
 import { INFO, PREFS, STATES, ANSWERED } from '../testing/fixtures'
-import { latestReply } from '../testing/releases'
+import { shippedSources } from '../testing/sources'
 
 const { mountApp, user } = useDom({ fakeTimers: true })
 
 const WITH_REPO = { ...INFO, update_repo: 'acme/proj' }
-const realFetch = globalThis.fetch
-let urls: string[] = []
-function spyFetch() {
-  urls = []
-  globalThis.fetch = asFetch(async (url) => {
-    urls.push(String(url))
-    return latestReply('v0.0.0')
-  })
-}
-afterEach(() => {
-  globalThis.fetch = realFetch
-})
 
 const flowOf = (host: HTMLElement) => host.querySelector<HTMLElement>('.setup')
-const press = (root: HTMLElement | null, key: 'setup.continue' | 'setup.done') => user.click(within(root!).getByRole('button', { name: en[key] }))
+const press = (root: HTMLElement | null, key: 'setup.continue' | 'setup.notNow') => user.click(within(root!).getByRole('button', { name: en[key] }))
 
-test('opted in, setup open: no request until Done, then exactly one', async () => {
-  spyFetch()
+test('opted in, setup open: no request until Not now, then exactly one', async () => {
+  const urls = spyFetch()
   const { host } = await mountApp({
     setup: 'auto',
     state: STATES.notInstalled,
@@ -42,14 +28,14 @@ test('opted in, setup open: no request until Done, then exactly one', async () =
   await press(flowOf(host), 'setup.continue')
   expect(flowOf(host)).not.toBeNull()
   expect(urls).toEqual([])
-  await press(flowOf(host), 'setup.done')
+  await press(flowOf(host), 'setup.notNow')
   expectAbsent(flowOf(host))
   expect(urls).toEqual(['https://api.github.com/repos/acme/proj/releases/latest'])
 })
 
-test('off or unanswered: never a request, with setup open or after Done', async () => {
+test('off or unanswered: never a request, with setup open or after Not now', async () => {
   for (const v of [false, null]) {
-    spyFetch()
+    const urls = spyFetch()
     const { host } = await mountApp({
       setup: 'auto',
       state: STATES.notInstalled,
@@ -58,29 +44,19 @@ test('off or unanswered: never a request, with setup open or after Done', async 
     })
     await press(flowOf(host), 'setup.continue')
     await press(flowOf(host), 'setup.continue')
-    await press(flowOf(host), 'setup.done')
+    await press(flowOf(host), 'setup.notNow')
     expectAbsent(flowOf(host))
     expect(urls).toEqual([])
   }
 })
 
 test('with setup closed and the choice off, mounting sends nothing', async () => {
-  spyFetch()
+  const urls = spyFetch()
   await mountApp({ state: STATES.full, info: WITH_REPO, prefs: ANSWERED })
   expect(urls).toEqual([])
 })
 
-test('checkForUpdate has one importer outside its own tests: useUpdateCheck', () => {
-  const root = join(import.meta.dir, '..')
-  const hits: string[] = []
-  const walk = (dir: string) => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      const p = join(dir, e.name)
-      if (e.isDirectory()) walk(p)
-      else if (/\.[jt]sx?$/.test(e.name) && !/\.test\./.test(e.name) && /\bcheckForUpdate\b/.test(readFileSync(p, 'utf8')))
-        hits.push(p.slice(root.length + 1).replace(/\.[jt]sx?$/, ''))
-    }
-  }
-  walk(root)
-  expect(hits.sort()).toEqual(['app/useUpdateCheck', 'lib/updates'])
+test('checkForUpdate has one importer outside its own tests: useUpdateCheck', async () => {
+  const users = (await shippedSources()).filter(({ text }) => /\bcheckForUpdate\b/.test(text))
+  expect(users.map(({ file }) => file).sort()).toEqual(['app/useUpdateCheck.ts', 'lib/updates.ts'])
 })

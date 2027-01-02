@@ -126,7 +126,7 @@ fn crash_log(dir: PathBuf) -> Result<core::CrashLogReport, core::ErrorCode> {
 
 #[tauri::command(async)]
 #[cfg_attr(test, specta::specta)]
-fn list_mod_answers(dir: PathBuf) -> Result<core::ModAnswerList, core::ErrorCode> {
+fn list_mod_answers(dir: PathBuf) -> Result<Vec<core::ModAnswer>, core::ErrorCode> {
     core::list_mod_answers(&dir).map_err(io_code)
 }
 
@@ -188,7 +188,7 @@ fn launch_game(app: tauri::AppHandle, dir: PathBuf) -> Result<(), core::ErrorCod
         .map_err(|_| core::ErrorCode::LaunchFailed)
 }
 
-/// The webview sends only a tag and holds no `opener:*` permission, so it cannot open other URLs.
+/// Opens the release page of `tag`. The webview may send only a tag, never a URL.
 #[tauri::command]
 #[cfg_attr(test, specta::specta)]
 fn open_release_page(app: tauri::AppHandle, tag: String) -> Result<(), core::ErrorCode> {
@@ -256,15 +256,18 @@ fn prefs_path(app: &tauri::AppHandle) -> Result<PathBuf, core::ErrorCode> {
 #[tauri::command(async)]
 #[cfg_attr(test, specta::specta)]
 fn load_prefs(app: tauri::AppHandle) -> Result<core::Prefs, core::ErrorCode> {
-    Ok(core::prefs::load_as(
-        &prefs_path(&app)?,
-        core::running_elevated(),
-    ))
+    core::prefs::load_as(&prefs_path(&app)?, core::running_elevated())
+        .map_err(|e| core::ErrorCode::from_prefs_io(&e))
 }
 
 #[tauri::command(async)]
 #[cfg_attr(test, specta::specta)]
-fn save_prefs(app: tauri::AppHandle, prefs: core::Prefs) -> Result<(), core::ErrorCode> {
+fn save_prefs(
+    lock: tauri::State<'_, ConfLock>,
+    app: tauri::AppHandle,
+    prefs: core::Prefs,
+) -> Result<(), core::ErrorCode> {
+    let _held = lock.hold();
     core::prefs::save_as(&prefs_path(&app)?, &prefs, core::running_elevated())
         .map_err(|e| core::ErrorCode::from_prefs_io(&e))
 }
@@ -277,7 +280,7 @@ fn read_startup_args() -> core::StartupArgs {
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[cfg_attr(test, specta::specta)]
 fn startup_args() -> core::StartupArgs {
     core::startup::checked(read_startup_args())
@@ -285,12 +288,15 @@ fn startup_args() -> core::StartupArgs {
 
 #[tauri::command]
 #[cfg_attr(test, specta::specta)]
-fn elevate(dir: String, resume: core::ResumeAction) -> Result<bool, core::ErrorCode> {
-    core::relaunch_elevated(&dir, resume).map_err(io_code)
+fn elevate(
+    dir: String,
+    resume: core::ResumeAction,
+    settings_unsaved: bool,
+) -> Result<bool, core::ErrorCode> {
+    core::relaunch_elevated(&dir, resume, settings_unsaved).map_err(io_code)
 }
 
-/// Every command once: the invoke handler and the TypeScript bindings both expand this list.
-/// `specta::specta` is test-only, so the bindings export adds nothing to the exe.
+/// The one list of commands: the invoke handler and the TypeScript bindings both expand it.
 macro_rules! commands {
     ($($m:ident)::+) => {
         $($m)::+![
@@ -325,7 +331,7 @@ macro_rules! commands {
 
 fn report(what: &str, detail: &str) {
     let line = format!("blackops3patch installer: {what}: {detail}\n");
-    eprint!("{line}");
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
     if core::running_elevated() {
         return;
     }
@@ -341,11 +347,12 @@ fn report(what: &str, detail: &str) {
     }
 }
 
-/// The page saves a waiting edit, then closes the window. Its listener blocks the close even when the
-/// page has died, so the window goes anyway, later than the page's own limit.
+const PAGE_CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// Closes the window if the page has not. The wait must stay longer than the page's own limit.
 fn close_without_the_page(window: tauri::Window) {
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::thread::sleep(PAGE_CLOSE_WAIT);
         let _ = window.destroy();
     });
 }
@@ -362,7 +369,7 @@ struct Closing {
     reopen: AtomicBool,
 }
 
-/// The process exit kills the worker threads, and half an install or uninstall has no rollback.
+/// Waits for a running action to end. Must run before the process exits.
 fn finish_actions(app: &tauri::AppHandle) {
     use tauri::Manager;
     if !app.state::<ConfLock>().close(EXIT_WAIT) {
@@ -371,7 +378,7 @@ fn finish_actions(app: &tauri::AppHandle) {
     app.state::<Closing>().done.store(true, Ordering::SeqCst);
 }
 
-/// Waits on a thread: a second launch hands over to the event loop, which must keep running.
+/// Waits for a running action on a thread of its own, then exits. Must never wait on this thread.
 fn exit_requested(app: &tauri::AppHandle, api: &tauri::ExitRequestApi) {
     use tauri::Manager;
     let closing = app.state::<Closing>();
@@ -417,7 +424,7 @@ fn main() {
             ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
         ] {
             if std::env::var_os(key).is_none() {
-                // SAFETY: first thing in main, before any other thread exists.
+                // SAFETY: no other thread has been started yet.
                 unsafe { std::env::set_var(key, value) };
             }
         }
@@ -500,6 +507,30 @@ mod tests {
         assert!(lock.close(Duration::from_secs(30)));
         assert!(done.load(Ordering::SeqCst), "the action was cut short");
         assert!(lock.0.try_lock().is_err(), "a later action could start");
+    }
+
+    #[test]
+    fn a_report_is_logged_when_nothing_reads_the_terminal() {
+        const CHILD: &str = "BO3P_TEST_REPORT";
+        if std::env::var_os(CHILD).is_some() {
+            return report("test", "kept");
+        }
+        let exe = std::env::current_exe().unwrap();
+        let log = exe.with_file_name(core::diagnostics::INSTALLER_ERROR_LOG);
+        let _ = std::fs::remove_file(&log);
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let name = "tests::a_report_is_logged_when_nothing_reads_the_terminal";
+        let child = std::process::Command::new(&exe)
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .stderr(writer)
+            .output()
+            .unwrap();
+        let logged = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(&log);
+        assert!(child.status.success(), "{child:?}");
+        assert!(core::running_elevated() || logged.contains("test: kept"));
     }
 
     #[test]

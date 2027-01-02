@@ -32,7 +32,7 @@ test('the window has no header or banner; one main landmark and a visually hidde
   expect(nth(h1s, 0).classList.contains('mantine-VisuallyHidden-root')).toBe(true)
   expect(nth(h1s, 0).closest('main')).not.toBe(null)
   expect(host.querySelector('main .tabs-root')).not.toBe(null)
-  expect(host.querySelector('main footer')).toBe(null)
+  expect(host.querySelector('footer')).toBe(null)
 })
 
 test('the arrows move and wrap, Home and End jump, and focus follows the selection', async () => {
@@ -92,22 +92,14 @@ test('each control lives on one pane', async () => {
   await openTab(user, host, 'advanced')
   expect(within(panel('advanced')).getByRole('button', { name: en['install.uninstall'] })).toBeTruthy()
   expect(within(panel('advanced')).getByLabelText(en['settings.theme'])).toBeTruthy()
+  expect(within(panel('advanced')).getByLabelText(en['settings.checkOnLaunch'])).toBeTruthy()
 })
 
-test('no visible setting carries more than one hint line', async () => {
+test('no setting carries more than one hint line', async () => {
   const { host } = await mountApp({ state: STATES.full, prefs: ANSWERED })
-  for (const id of ['basic', 'advanced', 'labs'] as const) {
-    await openTab(user, host, id)
-    const controls = host.querySelectorAll('input:not([type=radio]), select')
-    expect(controls.length).toBeGreaterThan(0)
-    for (const c of controls) expect((c.getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean).length).toBeLessThanOrEqual(1)
-  }
-})
-
-test('the check-on-launch row uses settings.checkOnLaunch', async () => {
-  const { host } = await mountApp({ state: STATES.full, prefs: ANSWERED })
-  await openTab(user, host, 'advanced')
-  expect(within(panelOf(host, 'advanced')).getByLabelText(en['settings.checkOnLaunch'])).toBeTruthy()
+  const controls = host.querySelectorAll('input:not([type=radio]), select')
+  expect(controls.length).toBeGreaterThan(0)
+  for (const c of controls) expect((c.getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean).length).toBeLessThanOrEqual(1)
 })
 
 test("Basic offers Play only as the status panel's action", async () => {

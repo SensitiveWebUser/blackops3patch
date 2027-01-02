@@ -7,9 +7,11 @@ use std::path::Path;
 use contracts::conf;
 
 use crate::config::strip_line_breakers;
+use crate::error::ErrorCode;
+use crate::guard::briefly;
 
 pub const PREFS_FILE: &str = "preferences.conf";
-pub const PREFS_MAX_BYTES: u64 = 64 * 1024;
+const PREFS_MAX_BYTES: u64 = 64 * 1024;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -19,7 +21,6 @@ pub struct Prefs {
     pub theme: Option<Theme>,
     pub checkupdatesonlaunch: Option<bool>,
     pub autolaunchgame: Option<bool>,
-    pub lastseentag: Option<String>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -51,7 +52,6 @@ const LOCALE: &[u8] = b"locale";
 const THEME: &[u8] = b"theme";
 const CHECK_UPDATES: &[u8] = b"checkupdatesonlaunch";
 const AUTOLAUNCH: &[u8] = b"autolaunchgame";
-const LAST_TAG: &[u8] = b"lastseentag";
 
 fn text(file: &[u8], key: &[u8]) -> Option<String> {
     let v = std::str::from_utf8(conf::last_value(file, key)?).ok()?;
@@ -73,7 +73,6 @@ pub fn from_bytes(file: &[u8]) -> Prefs {
         theme: text(file, THEME).and_then(|v| Theme::parse(&v)),
         checkupdatesonlaunch: on_off(file, CHECK_UPDATES),
         autolaunchgame: on_off(file, AUTOLAUNCH),
-        lastseentag: text(file, LAST_TAG),
     }
 }
 
@@ -98,16 +97,18 @@ pub fn to_bytes(p: &Prefs) -> Vec<u8> {
     if let Some(v) = p.autolaunchgame {
         line(AUTOLAUNCH, word(v));
     }
-    if let Some(v) = &p.lastseentag {
-        line(LAST_TAG, v);
-    }
     out
 }
 
-fn load(path: &Path) -> Prefs {
-    match crate::safe_write::read_capped(path, PREFS_MAX_BYTES) {
-        Ok((bytes, false)) => from_bytes(&bytes),
-        _ => Prefs::default(),
+/// Defaults for a missing, oversized or linked file. Any other failure is an error.
+fn load(path: &Path) -> io::Result<Prefs> {
+    match briefly(|| crate::safe_write::read_capped(path, PREFS_MAX_BYTES)) {
+        Ok((bytes, false)) => Ok(from_bytes(&bytes)),
+        Ok((_, true)) => Ok(Prefs::default()),
+        Err(e) => match ErrorCode::from_io(&e) {
+            ErrorCode::NotFound | ErrorCode::LinkedFile => Ok(Prefs::default()),
+            _ => Err(e),
+        },
     }
 }
 
@@ -117,9 +118,9 @@ fn save(path: &Path, p: &Prefs) -> io::Result<()> {
     crate::safe_write::replace(path, &to_bytes(p))
 }
 
-pub fn load_as(path: &Path, elevated: bool) -> Prefs {
+pub fn load_as(path: &Path, elevated: bool) -> io::Result<Prefs> {
     if elevated {
-        return Prefs::default();
+        return Ok(Prefs::default());
     }
     load(path)
 }
@@ -137,7 +138,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::test_support::set_mode;
-    use crate::test_support::tmpdir;
+    use crate::test_support::{names, tmpdir};
 
     #[test]
     fn round_trip() {
@@ -146,13 +147,32 @@ mod tests {
             theme: Some(Theme::Dark),
             checkupdatesonlaunch: Some(false),
             autolaunchgame: Some(true),
-            lastseentag: Some("v1.2.0".into()),
         };
         assert_eq!(
             to_bytes(&p),
-            b"locale=de\ntheme=dark\ncheckupdatesonlaunch=off\nautolaunchgame=on\nlastseentag=v1.2.0\n"
+            b"locale=de\ntheme=dark\ncheckupdatesonlaunch=off\nautolaunchgame=on\n"
         );
         assert_eq!(from_bytes(&to_bytes(&p)), p);
+    }
+
+    #[test]
+    fn an_older_file_with_a_key_no_longer_used_still_loads() {
+        let d = tmpdir("prefs-old-key");
+        let p = d.join(PREFS_FILE);
+        std::fs::write(
+            &p,
+            b"locale=de\ntheme=dark\nlastseentag=v0.2.0\ncheckupdatesonlaunch=on\nautolaunchgame=off\n",
+        )
+        .unwrap();
+        let want = Prefs {
+            locale: Some("de".into()),
+            theme: Some(Theme::Dark),
+            checkupdatesonlaunch: Some(true),
+            autolaunchgame: Some(false),
+        };
+        assert_eq!(load(&p).unwrap(), want);
+        save(&p, &want).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), to_bytes(&want));
     }
 
     #[test]
@@ -172,10 +192,10 @@ mod tests {
     #[test]
     fn values_cannot_split_lines() {
         let p = Prefs {
-            lastseentag: Some("v1\nlocale=xx".into()),
+            locale: Some("en\ntheme=dark".into()),
             ..Default::default()
         };
-        assert_eq!(from_bytes(&to_bytes(&p)).locale, None);
+        assert_eq!(from_bytes(&to_bytes(&p)).theme, None);
     }
 
     #[test]
@@ -204,16 +224,28 @@ mod tests {
     }
 
     #[test]
-    fn load_never_fails() {
+    fn a_missing_or_oversized_file_gives_defaults_and_an_unreadable_one_an_error() {
         let d = tmpdir("prefs-load");
-        assert_eq!(load(&d.join("missing/preferences.conf")), Prefs::default());
+        let missing = load(&d.join("missing/preferences.conf"));
+        assert_eq!(missing.unwrap(), Prefs::default());
         std::fs::create_dir_all(d.join("isadir/preferences.conf")).unwrap();
-        assert_eq!(load(&d.join("isadir/preferences.conf")), Prefs::default());
+        assert!(load(&d.join("isadir/preferences.conf")).is_err());
         let big = d.join("big.conf");
         let mut bytes = b"theme=dark\n".to_vec();
         bytes.resize((PREFS_MAX_BYTES + 1) as usize, b'a');
         std::fs::write(&big, bytes).unwrap();
-        assert_eq!(load(&big), Prefs::default());
+        assert_eq!(load(&big).unwrap(), Prefs::default());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_by_another_program_is_waited_for() {
+        let d = tmpdir("prefs-held");
+        let p = d.join(PREFS_FILE);
+        std::fs::write(&p, b"theme=dark\n").unwrap();
+        let let_go = crate::test_support::held_briefly(&p);
+        assert_eq!(load(&p).unwrap().theme, Some(Theme::Dark));
+        let_go.join().unwrap();
     }
 
     #[cfg(unix)]
@@ -243,14 +275,8 @@ mod tests {
             ..Default::default()
         };
         save(&p, &light).unwrap();
-        assert_eq!(load(&p).theme, Some(Theme::Light));
-        let names: Vec<_> = std::fs::read_dir(p.parent().unwrap())
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
-        assert_eq!(names, [PREFS_FILE]);
+        assert_eq!(load(&p).unwrap().theme, Some(Theme::Light));
+        assert_eq!(names(p.parent().unwrap()), [PREFS_FILE]);
     }
 
     #[cfg(unix)]
@@ -267,7 +293,7 @@ mod tests {
             crate::ErrorCode::LinkedFile
         );
         assert_eq!(std::fs::read(&target).unwrap(), b"theme=dark\n");
-        assert_eq!(load(&p), Prefs::default());
+        assert_eq!(load(&p).unwrap(), Prefs::default());
     }
 
     #[test]
@@ -284,8 +310,8 @@ mod tests {
             "an elevated save created the folder"
         );
         save_as(&p, &dark, false).unwrap();
-        assert_eq!(load_as(&p, false).theme, Some(Theme::Dark));
-        assert_eq!(load_as(&p, true), Prefs::default());
+        assert_eq!(load_as(&p, false).unwrap().theme, Some(Theme::Dark));
+        assert_eq!(load_as(&p, true).unwrap(), Prefs::default());
         let before = std::fs::read(&p).unwrap();
         save_as(&p, &Prefs::default(), true).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), before);

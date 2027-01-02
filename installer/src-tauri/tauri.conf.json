@@ -3,9 +3,7 @@
   "identifier": "com.blackops3patch.installer",
   "build": {
     "frontendDist": "../ui/dist",
-    "beforeBuildCommand": "bun run --cwd ../ui build",
-    "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "bun run --cwd ../ui dev"
+    "devUrl": "http://localhost:5173"
   },
   "app": {
     "windows": [{ "label": "main", "title": "BlackOps3Patch", "width": 600, "height": 540, "minWidth": 420, "minHeight": 400, "maxWidth": 900, "maxHeight": 800, "resizable": true, "maximizable": false, "center": true }],
@@ -14,5 +12,5 @@
       "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
-  "bundle": { "active": false, "copyright": "Copyright (C) 2026 The BlackOps3Patch Authors", "license": "AGPL-3.0-or-later", "icon": ["icons/icon.png", "icons/icon.ico"] }
+  "bundle": { "copyright": "Copyright (C) 2026 The BlackOps3Patch Authors", "icon": ["icons/icon.png", "icons/icon.ico"] }
 }
