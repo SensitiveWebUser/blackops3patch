@@ -16,6 +16,10 @@ concurrency:
 
 cache-mode: none
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   ci-green:
     name: CI is green for the tagged commit
@@ -41,14 +45,9 @@ jobs:
   gate:
     name: Source checks
     runs-on: ubuntu-24.04
-    container: debian:bookworm@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+    container: debian:bookworm@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
     timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
     env:
-      CI: "true"
-      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-posix
       CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc-posix
       AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
     steps:
@@ -57,15 +56,15 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git unzip xz-utils gcc libc6-dev \
+            ca-certificates curl git unzip gcc libc6-dev \
             gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install rustup and the pinned toolchain
         env:
-          RUSTUP_VERSION: 1.29.3
-          RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+          RUSTUP_VERSION: 1.29.4
+          RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/rustup-init" \
             "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
@@ -77,21 +76,27 @@ jobs:
           "$HOME/.cargo/bin/rustup" toolchain install
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
           no-cache: true
+      - name: Let git read the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: cargo xtask check
         run: cargo xtask check
+      - uses: ./.github/actions/cargo-deny
+      - name: No known advisory in the crates
+        run: cargo deny --locked check advisories
+      - name: No known advisory in the npm packages
+        run: |
+          for dir in installer/ui website; do
+            (cd "$dir" && bun audit)
+          done
 
   build:
     name: Build the assets in the release container
     needs: ci-green
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    defaults:
-      run:
-        shell: bash
     env:
-      CI: "true"
       TAG: ${{ github.ref_name }}
     steps:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
@@ -173,6 +178,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
         run: |
           gh run download "$RUN_ID" --name release-assets --dir dist
@@ -191,7 +197,11 @@ jobs:
           changes="$(sed -e '/^<!--.*-->$/d' -e "/^## What's Changed/d" -e 's/^### /## /' <<< "$changes")"
           notes="$(cat dist/RELEASE-NOTES.md)"
           printf '%s\n' "${intro}${notes/@CHANGES@/"$changes"}" > notes.md
-          gh release create "$TAG" "${flags[@]}" \
+          if [ "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" != "$SHA" ]; then
+            echo "tag $TAG was moved or deleted during this run; these files are from $SHA" >&2
+            exit 1
+          fi
+          gh release create "$TAG" --verify-tag "${flags[@]}" \
             --title "$title" \
             --notes-file notes.md \
             dist/BlackOps3Patch.exe dist/BlackOps3Patch \

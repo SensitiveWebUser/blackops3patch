@@ -36,9 +36,21 @@ jobs:
           tree() { gh api "repos/$REPO/commits/$1" --jq .commit.tree.sha; }
           main="$(gh api "repos/$REPO/commits/main" --jq .sha)"
           ahead="$(gh api "repos/$REPO/compare/main...deps" --jq .ahead_by)"
-          if [ "$ahead" != 0 ]; then
-            gh api -X POST "repos/$REPO/merges" -f base=deps -f head="$main" --silent
+          if [ "$ahead" = 0 ]; then
+            gh api -X PATCH "repos/$REPO/git/refs/heads/deps" -f sha="$main" -F force=false --silent
+            exit 0
           fi
-          if [ "$ahead" = 0 ] || [ "$(tree deps)" = "$(tree "$main")" ]; then
-            gh api -X PATCH "repos/$REPO/git/refs/heads/deps" -f sha="$main" -F force=true --silent
+          gh api -X POST "repos/$REPO/merges" -f base=deps -f head="$main" --silent
+          deps="$(gh api "repos/$REPO/commits/deps" --jq .sha)"
+          deps_tree="$(tree "$deps")"
+          main_tree="$(tree "$main")"
+          if [ "$deps_tree" = "$main_tree" ]; then
+            repo_id="$(gh api "repos/$REPO" --jq .node_id)"
+            # shellcheck disable=SC2016
+            gh api graphql --silent -f repo="$repo_id" -f before="$deps" -f after="$main" -f query='
+              mutation($repo: ID!, $before: GitObjectID!, $after: GitObjectID!) {
+                updateRefs(input: {repositoryId: $repo, refUpdates: [
+                  {name: "refs/heads/deps", beforeOid: $before, afterOid: $after, force: true}
+                ]}) { clientMutationId }
+              }'
           fi

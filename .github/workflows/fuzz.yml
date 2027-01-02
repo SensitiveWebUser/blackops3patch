@@ -16,7 +16,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CI: "true"
 
 jobs:
   fuzz:
@@ -30,6 +29,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      - run: cargo test --locked -p blackops3patch --lib sim_lock_order_under_load_10s -- --ignored
       - run: cargo xtask fuzz --seconds "$SECONDS_EACH" --seed "$GITHUB_RUN_NUMBER"
         env:
           SECONDS_EACH: ${{ inputs.seconds }}

@@ -161,6 +161,34 @@ mod tests {
     }
 
     #[test]
+    fn the_documents_and_the_installer_quote_the_texts() {
+        let readme = include_str!("../../../../../README.md");
+        let protocol = include_str!("../../../../../docs/PEER-AUTH.md");
+        for t in [
+            WRONG_PASSWORD,
+            NEEDS_PASSWORD,
+            HAS_NO_PASSWORD,
+            BUSY,
+            FAILED,
+        ] {
+            assert!(readme.contains(&format!("\"{t}\"")), "README.md: {t}");
+            assert!(protocol.contains(&format!("| {t} |")), "PEER-AUTH.md: {t}");
+        }
+        let quoted = "lobby password does not match";
+        assert!(WRONG_PASSWORD.contains(quoted));
+        let ui = include_str!("../../../../../installer/ui/src/i18n/en.ts");
+        assert!(ui.contains(&format!("\"{quoted}\"")));
+        let blocked = "Online play is blocked this session";
+        assert!(readme.contains(&format!("\"{blocked}.\"")));
+        for t in [
+            crate::report::PEER_AUTH_UNAVAILABLE_TEXT,
+            crate::report::PEER_AUTH_WORKER_TEXT,
+        ] {
+            assert!(t.starts_with(blocked));
+        }
+    }
+
+    #[test]
     fn gate_lets_one_notice_through_per_period() {
         let g = NoticeGate::new();
         assert!(g.claim(5));

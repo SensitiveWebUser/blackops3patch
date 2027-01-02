@@ -10,7 +10,6 @@ tracing
 tracing-core
 tracing-attributes
 log
-once_cell
 pin-project-lite
 
 proc-macro2

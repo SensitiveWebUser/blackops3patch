@@ -19,10 +19,10 @@ AGPL-3.0-or-later.
 
 ```bash
 ./build                         # release build in the container, into out/
-./build --check --test          # the gate and every test, in the container
+./build --check --test          # the gate and the tests, in the container
 ./build --help                  # every option
 cargo xtask check               # the gate: run it before every commit
-cargo xtask test                # every test
+cargo xtask test                # the tests, but not the installer window's
 cargo xtask protections --run   # check the protection manifests and run their tests
 ```
 
