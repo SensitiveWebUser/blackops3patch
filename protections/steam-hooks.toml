@@ -605,6 +605,8 @@ tests = [
   "crates/blackops3patch/src/lua/consent/tests.rs#a_timeout_is_no_answer_and_the_next_load_waits_then_rechecks",
   "crates/blackops3patch/src/lua/consent/tests.rs#a_load_waiting_on_a_box_gives_up_as_not_asked_and_the_close_comes_after",
   "crates/blackops3patch/src/lua/consent/tests.rs#only_one_box_is_up_at_a_time",
+  "crates/blackops3patch/src/lua/consent/tests.rs#a_library_question_never_waits_for_a_link_box",
+  "crates/blackops3patch/src/lua/consent/tests.rs#a_load_that_gave_up_behind_a_link_box_is_cleared_when_it_closes",
   "crates/blackops3patch/src/lua/consent/tests.rs#a_yes_counts_only_once_it_is_confirmed",
   "crates/blackops3patch/src/lua/consent/tests.rs#a_yes_that_is_not_confirmed_refuses_for_this_session_only",
   "crates/blackops3patch/src/lua/consent/tests.rs#confirm_text_names_the_same_file_and_says_what_each_button_does",
@@ -751,18 +753,21 @@ activity = "summary"
 
 [[protection]]
 id = "STEAM-033"
-title = "Open only web links from Engine.OpenURL, and only after the player says Yes"
+title = "Open only web links from Engine.OpenURL, and only after the player agrees"
 guards = "Scripts opening files, shares or programs as links"
 rust = [
   "crates/blackops3patch/src/lua/open_url.rs#validate",
   "crates/blackops3patch/src/lua/open_url.rs#is_url_byte",
   "crates/blackops3patch/src/lua/open_url.rs#is_plain_host",
   "crates/blackops3patch/src/lua/open_url.rs#handle",
+  "crates/blackops3patch/src/lua/open_url.rs#answer",
   "crates/blackops3patch/src/lua/open_url.rs#inspect",
   "crates/blackops3patch/src/lua/open_url.rs#open_url_gate",
   "crates/blackops3patch/src/lua/open_url.rs#hk_engine_open_url",
   "crates/blackops3patch/src/lua/open_url.rs#prompt_text",
-  "crates/blackops3patch/src/report.rs#yes_no",
+  "crates/blackops3patch/src/lua/consent/prompt.rs#start",
+  "crates/blackops3patch/src/lua/consent/live.rs#start_link_question",
+  "crates/blackops3patch/src/report.rs#ok_cancel",
 ]
 tests = [
   "crates/blackops3patch/src/lua/open_url.rs#accepts_web_links_and_upgrades_http",
@@ -774,14 +779,20 @@ tests = [
   "crates/blackops3patch/src/protections/activity.rs#class_codes_and_names_are_pinned",
   "crates/blackops3patch/src/lua/open_url.rs#the_hook_is_protective_and_at_its_address",
   "crates/blackops3patch/src/attacks/modes.rs#every_switch_does_what_its_mode_says",
-  "crates/blackops3patch/src/lua/open_url.rs#yes_opens_the_upgraded_link_after_asking_with_the_host",
-  "crates/blackops3patch/src/lua/open_url.rs#anything_but_yes_opens_nothing",
+  "crates/blackops3patch/src/lua/open_url.rs#a_link_is_only_asked_about_when_the_script_returns",
+  "crates/blackops3patch/src/lua/open_url.rs#a_link_that_cannot_be_asked_about_is_dropped",
+  "crates/blackops3patch/src/lua/open_url.rs#the_pause_ends_after_its_time",
+  "crates/blackops3patch/src/lua/open_url.rs#ok_opens_the_upgraded_link_after_asking_with_the_host",
+  "crates/blackops3patch/src/lua/open_url.rs#anything_but_ok_opens_nothing_and_begins_the_pause",
   "crates/blackops3patch/src/lua/open_url.rs#refused_classes_are_never_asked_or_opened_in_any_mode",
   "crates/blackops3patch/src/lua/open_url.rs#a_shell_failure_is_reported",
   "crates/blackops3patch/src/lua/open_url.rs#the_log_line_carries_the_class_only",
   "crates/blackops3patch/src/lua/open_url.rs#the_gate_blocks_every_refused_class",
   "crates/blackops3patch/src/lua/open_url.rs#validate_only_returns_safe_https",
   "crates/blackops3patch/src/lua/open_url.rs#validate_on_near_valid_links",
+  "crates/blackops3patch/src/lua/consent/tests.rs#starting_a_box_never_waits_and_only_one_is_up",
+  "crates/blackops3patch/src/lua/consent/tests.rs#a_box_starts_only_when_ready_and_sees_what_the_last_one_left",
+  "crates/blackops3patch/src/lua/consent/tests.rs#a_link_is_dropped_while_a_library_question_is_up",
   "crates/game-data/src/addr.rs#pinned_rvas",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
 ]

@@ -237,14 +237,17 @@ fn child() {
             assert_eq!(answer, None);
             std::process::exit(REFUSED);
         }
-        "link-enter" => {
-            answer_over_a_game(WM_KEYDOWN, ENTER);
-            assert_eq!(crate::report::yes_no("test"), Some(Answer::Deny));
+        "link-letters" => {
+            open_window();
+            let typed = type_letters_then(ENTER);
+            let ok = crate::report::ok_cancel("test");
+            assert!(typed.load(Ordering::SeqCst), "a letter closed the box");
+            assert!(!ok);
             std::process::exit(REFUSED);
         }
-        "link-yes" => {
-            answer_over_a_game(WM_COMMAND, IDYES as WPARAM);
-            assert_eq!(crate::report::yes_no("test"), Some(Answer::Allow));
+        "link-ok" => {
+            answer_over_a_game(WM_COMMAND, IDOK as WPARAM);
+            assert!(crate::report::ok_cancel("test"));
             std::process::exit(ALLOWED);
         }
         "no-window" => {
@@ -334,13 +337,13 @@ fn letter_keys_cannot_confirm_a_library_and_esc_is_no_answer() {
 }
 
 #[test]
-fn enter_refuses_a_link() {
-    expect("link-enter", REFUSED);
+fn a_link_question_ignores_letter_keys_and_enter_refuses() {
+    expect("link-letters", REFUSED);
 }
 
 #[test]
-fn yes_allows_a_link() {
-    expect("link-yes", ALLOWED);
+fn ok_allows_a_link() {
+    expect("link-ok", ALLOWED);
 }
 
 #[test]

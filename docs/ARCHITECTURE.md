@@ -103,8 +103,8 @@ that fired and the last events.
 | Activation | Installs everything, once |
 | Settings watcher | Re-reads the settings every second, waits for a settings file that could not be read at start, writes log summaries, re-applies what the game undoes, follows the lobby for the log |
 | Auth worker | All handshake arithmetic |
-| Message boxes | Show boxes, one at a time on each thread, and keep them in front of the game |
-| Game threads | Run the detours. A question about a link or a native library can hold one for up to 60 seconds |
+| Message boxes | Show boxes, one at a time on each thread, and keep them in front of the game. The one for a link also opens it. A link and a native library are never asked about at the same time |
+| Game threads | Run the detours. A question about a native library can hold one for up to 60 seconds. While a link question is open, a library without an answer is refused at once |
 
 **Settings at start.** Activation reads the settings twice and never waits for them: before it checks the game
 version, for the log, the protection modes and the settings that count only from game start, and again after the

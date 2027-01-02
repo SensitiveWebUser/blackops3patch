@@ -482,31 +482,54 @@ fn steam_024_the_debug_server_has_no_way_back() {
 
 #[test]
 fn steam_033_a_script_opens_only_a_web_link_the_player_allowed() {
-    use crate::lua::consent::Prompted;
-    use crate::lua::open_url::{OpenUrlEnv, OpenUrlInput, Outcome, handle};
-    use contracts::mods_answers::Answer;
+    use crate::lua::open_url::{OpenUrlEnv, OpenUrlInput, Outcome, WebUrl, answer, handle};
     use std::cell::RefCell;
-    struct Player(Answer, RefCell<Vec<String>>);
+    #[derive(Default)]
+    struct Player {
+        says_ok: bool,
+        box_open: bool,
+        asked: RefCell<Vec<String>>,
+        opened: RefCell<Vec<String>>,
+    }
     impl OpenUrlEnv for Player {
-        fn ask(&self, _: &str) -> Prompted {
-            Prompted::Answered(self.0)
+        fn start(&self, web: WebUrl) -> bool {
+            if !self.box_open {
+                let _ = answer(&web, self);
+            }
+            !self.box_open
         }
+        fn ask(&self, host: &str) -> bool {
+            self.asked.borrow_mut().push(host.to_owned());
+            self.says_ok
+        }
+        fn pause(&self) {}
         fn open(&self, url: &str) -> bool {
-            self.1.borrow_mut().push(url.to_owned());
+            self.opened.borrow_mut().push(url.to_owned());
             true
         }
         fn gate(&self, _: &OpenUrlInput) {}
     }
-    let opened = |answer, link: &[u8]| {
-        let p = Player(answer, RefCell::default());
-        let r = handle(Some(link), &p);
-        let links = p.1.into_inner();
+    let opened = |says_ok, link: &[u8]| {
+        let p = Player {
+            says_ok,
+            ..Player::default()
+        };
+        let asked = handle(Some(link), &p) == Outcome::Asking;
+        let links = p.opened.into_inner();
         assert!(links.iter().all(|l| l.starts_with("https://")), "{links:?}");
-        (r == Outcome::Opened, links.len())
+        (asked, links.len())
     };
-    assert_eq!(opened(Answer::Allow, b"https://example.com/a"), (true, 1));
-    assert_eq!(opened(Answer::Allow, b"http://example.com/a"), (true, 1));
-    assert_eq!(opened(Answer::Deny, b"https://example.com/a"), (false, 0));
+    assert_eq!(opened(true, b"https://example.com/a"), (true, 1));
+    assert_eq!(opened(true, b"http://example.com/a"), (true, 1));
+    assert_eq!(opened(false, b"https://example.com/a"), (true, 0));
+    let busy = Player {
+        says_ok: true,
+        box_open: true,
+        ..Player::default()
+    };
+    let second = handle(Some(b"https://example.com/b"), &busy);
+    assert_eq!(second, Outcome::NotAsked);
+    assert!(busy.asked.borrow().is_empty() && busy.opened.borrow().is_empty());
     for link in [
         &b"file:///C:/Windows/System32/calc.exe"[..],
         b"C:\\Windows\\System32\\calc.exe",
@@ -518,7 +541,7 @@ fn steam_033_a_script_opens_only_a_web_link_the_player_allowed() {
         b"",
     ] {
         let text = String::from_utf8_lossy(link);
-        assert_eq!(opened(Answer::Allow, link), (false, 0), "{text}");
+        assert_eq!(opened(true, link), (false, 0), "{text}");
     }
 }
 

@@ -336,30 +336,25 @@ fn show_box(text: &str, flags: u32) -> i32 {
     crate::front::message_box(text, CAPTION, flags)
 }
 
+/// True only for OK. Neither button may have a letter key.
 #[cfg(windows)]
-fn yes_or_no(button: i32) -> Option<contracts::mods_answers::Answer> {
-    use contracts::mods_answers::Answer;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{IDNO, IDYES};
-    match button {
-        IDYES => Some(Answer::Allow),
-        IDNO => Some(Answer::Deny),
-        _ => None,
-    }
-}
-
-/// The answer to a Yes or No box. `None` if it was not shown.
-#[cfg(windows)]
-pub fn yes_no(text: &str) -> Option<contracts::mods_answers::Answer> {
-    yes_or_no(show_box(text, sys::YES_NO_FLAGS))
+pub fn ok_cancel(text: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IDOK;
+    show_box(text, sys::OK_CANCEL_FLAGS) == IDOK
 }
 
 /// A Yes or No box. A Yes counts only once confirmed in an OK or Cancel box.
 #[cfg(windows)]
 pub fn yes_then_ok(text: &str, confirm: &str) -> Option<contracts::mods_answers::Answer> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::IDOK;
+    use contracts::mods_answers::Answer;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDNO, IDOK, IDYES};
     let ask = |text, flags| crate::front::plain_box(text, CAPTION, flags);
     crate::front::show_in_front(|| {
-        let first = yes_or_no(ask(text, sys::YES_NO_FLAGS));
+        let first = match ask(text, sys::YES_NO_FLAGS) {
+            IDYES => Some(Answer::Allow),
+            IDNO => Some(Answer::Deny),
+            _ => None,
+        };
         crate::lua::consent::confirmed(first, || ask(confirm, sys::OK_CANCEL_FLAGS) == IDOK)
     })
 }

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use contracts::mods_answers::Answer;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::hooks::Hook;
 use crate::lua::LuaCFn;
-use crate::lua::consent::{PROMPT_TIMEOUT_MS, Prompted};
 use crate::protections::{
     Decision, Evidence, Protection, Switch, Telemetry, gate_each, input_class, registry,
 };
@@ -15,6 +14,8 @@ pub const NO_RESULTS: i32 = 0;
 pub const MAX_URL_LEN: usize = 512;
 
 pub const HTTPS: &str = "https://";
+
+pub const PAUSE_AFTER_NO_MS: u64 = 30_000;
 
 pub static OPEN_URL: Hook<LuaCFn> =
     Hook::new("hkEngine_OpenURL", game_data::addr::LUA_ENGINE_OPEN_URL).protective();
@@ -129,22 +130,47 @@ fn strip_prefix_ci<'a>(s: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
 }
 
 pub fn prompt_text(host: &str) -> String {
-    format!(
-        "A mod wants to open {host} in your browser. Open it?\n\nNo answer within {} seconds \
-         counts as No.",
-        PROMPT_TIMEOUT_MS / 1000
-    )
+    format!("A mod wants to open {host} in your browser. Open it?")
+}
+
+pub struct Pause(AtomicU64);
+
+impl Default for Pause {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pause {
+    pub const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    /// Whether links are asked about again: for a time after a refused one they are not.
+    pub fn over(&self, now_ms: u64) -> bool {
+        now_ms >= self.0.load(Ordering::Acquire)
+    }
+
+    pub fn begin(&self, now_ms: u64) {
+        self.0
+            .store(now_ms.saturating_add(PAUSE_AFTER_NO_MS), Ordering::Release);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
+    Asking,
+    NotAsked,
     Opened,
     OpenFailed,
     Refused(OpenUrlClass),
 }
 
 pub trait OpenUrlEnv {
-    fn ask(&self, host: &str) -> Prompted;
+    /// Has [`answer`] run for the link on another thread. False if the link is dropped.
+    fn start(&self, web: WebUrl) -> bool;
+    fn ask(&self, host: &str) -> bool;
+    fn pause(&self);
     fn open(&self, url: &str) -> bool;
     fn gate(&self, i: &OpenUrlInput);
 }
@@ -156,13 +182,24 @@ fn refuse(class: OpenUrlClass, env: &impl OpenUrlEnv) -> Outcome {
     Outcome::Refused(class)
 }
 
-/// One `Engine.OpenURL` call. The gate only logs: refusals and the Yes rule hold in every mode.
+/// One `Engine.OpenURL` call. Never waits for the player.
 pub fn handle(arg: Option<&[u8]>, env: &impl OpenUrlEnv) -> Outcome {
-    let web = match validate(arg) {
-        Ok(w) => w,
-        Err(class) => return refuse(class, env),
-    };
-    if env.ask(&web.host) != Prompted::Answered(Answer::Allow) {
+    match validate(arg) {
+        Err(class) => refuse(class, env),
+        Ok(web) => {
+            if env.start(web) {
+                Outcome::Asking
+            } else {
+                Outcome::NotAsked
+            }
+        }
+    }
+}
+
+/// Asks, then opens the link only after OK. The gate only logs: this holds in every mode.
+pub fn answer(web: &WebUrl, env: &impl OpenUrlEnv) -> Outcome {
+    if !env.ask(&web.host) {
+        env.pause();
         return refuse(OpenUrlClass::Declined, env);
     }
     env.gate(&OpenUrlInput { refused: None });
@@ -180,30 +217,42 @@ pub use sys::hk_engine_open_url;
 mod sys {
     use super::*;
     use core::ffi::{CStr, c_void};
-    use std::time::Duration;
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     use crate::front::wide;
     use crate::hooks::fn_at;
-    use crate::lua::consent::OnePrompt;
+    use crate::lua::consent::live::start_link_question;
     use crate::lua::require_loaders::first_argument;
+    use crate::net::live::now_ms;
     use crate::paths::proc_address;
     use crate::protections::LiveTelemetry;
 
-    static PROMPT: OnePrompt = OnePrompt::new();
+    static PAUSE: Pause = Pause::new();
 
     struct Live;
 
     impl OpenUrlEnv for Live {
-        fn ask(&self, host: &str) -> Prompted {
-            let text = prompt_text(host);
-            PROMPT.ask(
-                Duration::from_millis(PROMPT_TIMEOUT_MS),
-                || None,
-                move || crate::report::yes_no(&text),
-                || {},
-                || {},
+        fn start(&self, web: WebUrl) -> bool {
+            start_link_question(
+                || PAUSE.over(now_ms()),
+                move || {
+                    if answer(&web, &Live) == Outcome::OpenFailed {
+                        logging::warn!(
+                            "protect: STEAM-033: the browser could not be started for an approved link"
+                        );
+                    }
+                },
             )
+        }
+
+        fn ask(&self, host: &str) -> bool {
+            crate::report::ok_cancel(&prompt_text(host))
+        }
+
+        fn pause(&self) {
+            PAUSE.begin(now_ms());
         }
 
         fn open(&self, url: &str) -> bool {
@@ -219,44 +268,58 @@ mod sys {
     pub unsafe extern "system" fn hk_engine_open_url(state: *mut c_void) -> i32 {
         // SAFETY: the game calls this hook with its own live `lua_State`.
         let arg = unsafe { first_argument(state) };
-        if handle(arg.map(CStr::to_bytes), &Live) == Outcome::OpenFailed {
-            logging::warn!(
-                "protect: STEAM-033: the browser could not be started for an approved link"
-            );
-        }
+        let _ = handle(arg.map(CStr::to_bytes), &Live);
         NO_RESULTS
     }
 
-    type ShellExecuteWFn = unsafe extern "system" fn(
-        *mut c_void,
-        *const u16,
-        *const u16,
-        *const u16,
-        *const u16,
-        i32,
-    ) -> *mut c_void;
+    type ShellExecuteExWFn = unsafe extern "system" fn(*mut SHELLEXECUTEINFOW) -> i32;
+    type CoInitializeExFn = unsafe extern "system" fn(*const c_void, u32) -> i32;
+    type CoUninitializeFn = unsafe extern "system" fn();
 
-    const SE_ERR_MAX: usize = 32;
+    struct Com(CoUninitializeFn);
 
+    impl Com {
+        /// COM for this thread, until the result is dropped.
+        fn start() -> Option<Self> {
+            let init = proc_address(c"ole32.dll", c"CoInitializeEx");
+            // SAFETY: `CoInitializeEx`'s signature.
+            let init = unsafe { fn_at::<CoInitializeExFn>(init) }?;
+            let end = proc_address(c"ole32.dll", c"CoUninitialize");
+            // SAFETY: `CoUninitialize`'s signature.
+            let end = unsafe { fn_at::<CoUninitializeFn>(end) }?;
+            let mode = COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE;
+            // SAFETY: the reserved argument must be null.
+            let started = unsafe { init(core::ptr::null(), mode as u32) } >= 0;
+            started.then_some(Self(end))
+        }
+    }
+
+    impl Drop for Com {
+        fn drop(&mut self) {
+            // SAFETY: `start` initialised COM on this thread, and this ends it once.
+            unsafe { (self.0)() }
+        }
+    }
+
+    /// Only for a thread of our own: it sets the thread's COM mode.
     fn shell_open(url: &str) -> bool {
-        let f = proc_address(c"shell32.dll", c"ShellExecuteW");
-        // SAFETY: `ShellExecuteW`'s signature.
-        let Some(f) = (unsafe { fn_at::<ShellExecuteWFn>(f) }) else {
+        let f = proc_address(c"shell32.dll", c"ShellExecuteExW");
+        // SAFETY: `ShellExecuteExW`'s signature.
+        let Some(f) = (unsafe { fn_at::<ShellExecuteExWFn>(f) }) else {
             return false;
         };
+        let _com = Com::start();
         let (verb, file) = (wide("open"), wide(url));
-        // SAFETY: NUL-terminated strings that outlive the call; the null arguments are allowed.
-        let r = unsafe {
-            f(
-                core::ptr::null_mut(),
-                verb.as_ptr(),
-                file.as_ptr(),
-                core::ptr::null(),
-                core::ptr::null(),
-                SW_SHOWNORMAL,
-            )
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpVerb: verb.as_ptr(),
+            lpFile: file.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
         };
-        r as usize > SE_ERR_MAX
+        // SAFETY: a filled-in structure whose NUL-terminated strings outlive the call.
+        unsafe { f(&mut info) != 0 }
     }
 }
 
@@ -264,7 +327,7 @@ mod sys {
 mod tests {
     use super::*;
     use crate::protections::activity::ClassTable;
-    use core::cell::RefCell;
+    use core::cell::{Cell, RefCell};
     use proptest::prelude::*;
 
     use crate::hooks::Slot;
@@ -425,8 +488,7 @@ mod tests {
     fn prompt_names_only_the_host() {
         assert_eq!(
             prompt_text("example.com"),
-            "A mod wants to open example.com in your browser. Open it?\n\nNo answer within 60 \
-             seconds counts as No."
+            "A mod wants to open example.com in your browser. Open it?"
         );
         let w = ok("https://example.com/secret?token=1");
         assert!(!prompt_text(&w.host).contains("secret"));
@@ -439,35 +501,57 @@ mod tests {
     }
 
     struct Fake {
-        answer: Prompted,
+        says_ok: bool,
+        slot_free: bool,
         shell_ok: bool,
         sw: Switch,
         t: Recording,
+        started: RefCell<Vec<WebUrl>>,
         asked: RefCell<Vec<String>>,
+        pauses: Cell<u32>,
         opened: RefCell<Vec<String>>,
         gated: RefCell<Vec<Option<OpenUrlClass>>>,
     }
 
     impl Fake {
-        fn new(answer: Prompted, mode: Mode) -> Self {
+        fn new(says_ok: bool, mode: Mode) -> Self {
             let t = Recording::new();
             t.now.set(1);
             Fake {
-                answer,
+                says_ok,
+                slot_free: true,
                 shell_ok: true,
                 sw: switch("STEAM-033", mode),
                 t,
+                started: RefCell::default(),
                 asked: RefCell::default(),
+                pauses: Cell::new(0),
                 opened: RefCell::default(),
                 gated: RefCell::default(),
             }
         }
+
+        /// Runs the box's thread for the one link that was started.
+        fn answered(&self) -> Outcome {
+            let web = self.started.borrow_mut().pop().expect("a started link");
+            assert!(self.started.borrow().is_empty());
+            answer(&web, self)
+        }
     }
 
     impl OpenUrlEnv for Fake {
-        fn ask(&self, host: &str) -> Prompted {
+        fn start(&self, web: WebUrl) -> bool {
+            if self.slot_free {
+                self.started.borrow_mut().push(web);
+            }
+            self.slot_free
+        }
+        fn ask(&self, host: &str) -> bool {
             self.asked.borrow_mut().push(host.into());
-            self.answer
+            self.says_ok
+        }
+        fn pause(&self) {
+            self.pauses.set(self.pauses.get() + 1);
         }
         fn open(&self, url: &str) -> bool {
             self.opened.borrow_mut().push(url.into());
@@ -480,36 +564,72 @@ mod tests {
     }
 
     const MODES: [Mode; 3] = [Mode::Off, Mode::Observe, Mode::Enforce];
-    const YES: Prompted = Prompted::Answered(Answer::Allow);
 
     #[test]
-    fn yes_opens_the_upgraded_link_after_asking_with_the_host() {
+    fn a_link_is_only_asked_about_when_the_script_returns() {
         for mode in MODES {
-            let f = Fake::new(YES, mode);
-            assert_eq!(handle(Some(b"http://example.com/a"), &f), Outcome::Opened);
-            assert_eq!(*f.asked.borrow(), ["example.com"]);
-            assert_eq!(*f.opened.borrow(), ["https://example.com/a"]);
-            assert_eq!(*f.gated.borrow(), [None]);
+            let f = Fake::new(true, mode);
+            assert_eq!(handle(Some(b"http://example.com/a"), &f), Outcome::Asking);
+            assert!(f.asked.borrow().is_empty());
+            assert!(f.opened.borrow().is_empty());
+            assert!(f.gated.borrow().is_empty());
         }
     }
 
     #[test]
-    fn anything_but_yes_opens_nothing() {
+    fn a_link_that_cannot_be_asked_about_is_dropped() {
         for mode in MODES {
-            for answer in [
-                Prompted::Answered(Answer::Deny),
-                Prompted::NoAnswer,
-                Prompted::NotAsked,
-            ] {
-                let f = Fake::new(answer, mode);
-                assert_eq!(
-                    handle(Some(b"https://example.com"), &f),
-                    Outcome::Refused(OpenUrlClass::Declined),
-                    "{mode:?} {answer:?}"
-                );
-                assert!(f.opened.borrow().is_empty());
-                assert_eq!(*f.gated.borrow(), [Some(OpenUrlClass::Declined)]);
+            let mut f = Fake::new(true, mode);
+            f.slot_free = false;
+            for _ in 0..1000 {
+                assert_eq!(handle(Some(b"https://example.com"), &f), Outcome::NotAsked);
             }
+            assert!(f.asked.borrow().is_empty());
+            assert!(f.opened.borrow().is_empty());
+            assert!(f.gated.borrow().is_empty());
+            assert!(f.t.lines().is_empty());
+        }
+    }
+
+    #[test]
+    fn the_pause_ends_after_its_time() {
+        let p = Pause::new();
+        assert!(p.over(0));
+        p.begin(1_000);
+        assert!(!p.over(1_000));
+        assert!(!p.over(1_000 + PAUSE_AFTER_NO_MS - 1));
+        assert!(p.over(1_000 + PAUSE_AFTER_NO_MS));
+        p.begin(u64::MAX - 1);
+        assert!(!p.over(u64::MAX - 1));
+        assert!(p.over(u64::MAX));
+    }
+
+    #[test]
+    fn ok_opens_the_upgraded_link_after_asking_with_the_host() {
+        for mode in MODES {
+            let f = Fake::new(true, mode);
+            assert_eq!(handle(Some(b"http://example.com/a"), &f), Outcome::Asking);
+            assert_eq!(f.answered(), Outcome::Opened);
+            assert_eq!(*f.asked.borrow(), ["example.com"]);
+            assert_eq!(*f.opened.borrow(), ["https://example.com/a"]);
+            assert_eq!(*f.gated.borrow(), [None]);
+            assert_eq!(f.pauses.get(), 0);
+        }
+    }
+
+    #[test]
+    fn anything_but_ok_opens_nothing_and_begins_the_pause() {
+        for mode in MODES {
+            let f = Fake::new(false, mode);
+            assert_eq!(handle(Some(b"https://example.com"), &f), Outcome::Asking);
+            assert_eq!(
+                f.answered(),
+                Outcome::Refused(OpenUrlClass::Declined),
+                "{mode:?}"
+            );
+            assert!(f.opened.borrow().is_empty());
+            assert_eq!(*f.gated.borrow(), [Some(OpenUrlClass::Declined)]);
+            assert_eq!(f.pauses.get(), 1);
         }
     }
 
@@ -526,34 +646,34 @@ mod tests {
         ];
         for mode in MODES {
             for (arg, class) in inputs {
-                let f = Fake::new(YES, mode);
+                let f = Fake::new(true, mode);
                 assert_eq!(handle(arg, &f), Outcome::Refused(class), "{mode:?}");
+                assert!(f.started.borrow().is_empty());
                 assert!(f.asked.borrow().is_empty());
                 assert!(f.opened.borrow().is_empty());
                 assert_eq!(*f.gated.borrow(), [Some(class)]);
+                assert_eq!(f.pauses.get(), 0);
             }
         }
     }
 
     #[test]
     fn a_shell_failure_is_reported() {
-        let mut f = Fake::new(YES, Mode::Enforce);
+        let mut f = Fake::new(true, Mode::Enforce);
         f.shell_ok = false;
-        assert_eq!(
-            handle(Some(b"https://example.com"), &f),
-            Outcome::OpenFailed
-        );
+        assert_eq!(handle(Some(b"https://example.com"), &f), Outcome::Asking);
+        assert_eq!(f.answered(), Outcome::OpenFailed);
     }
 
     #[test]
     fn the_log_line_carries_the_class_only() {
-        let f = Fake::new(YES, Mode::Enforce);
+        let f = Fake::new(true, Mode::Enforce);
         let _ = handle(Some(b"file:///C:/secret.txt"), &f);
         assert_eq!(
             f.t.lines(),
             ["protect: STEAM-033 enforce: blocked class=open-url-not-web (fired 1)"]
         );
-        let f = Fake::new(YES, Mode::Off);
+        let f = Fake::new(true, Mode::Off);
         let _ = handle(Some(b"file:///C:/secret.txt"), &f);
         assert!(f.t.lines().is_empty());
     }
