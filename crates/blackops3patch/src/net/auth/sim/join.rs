@@ -3,9 +3,9 @@
 
 use netauth::handshake::RejectReason;
 use netauth::limits::{
-    CTL_DG, CTL_MARKER, DG_LIMIT_IP, HS_TIMEOUT_MS, OLD_SESSION_GRACE_MS, PATH_GAP_MS, REKEY_AT,
-    TRAILER,
+    DG_LIMIT_IP, HS_TIMEOUT_MS, OLD_SESSION_GRACE_MS, PATH_GAP_MS, REKEY_AT, TRAILER,
 };
+use netauth::path::{Ctl, classify};
 use netauth::session::{Kind, SessionState};
 use netauth_engine::driver::FailKind;
 use netauth_engine::engine::IDLE_TICK_MS;
@@ -15,10 +15,8 @@ use netauth_engine::testkit::fixture::INIT;
 
 use super::*;
 
-fn join(pw_h: Option<&[u8]>, pw_j: Option<&[u8]>) -> (Net, usize, usize, Option<(u64, u64)>) {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), pw_h);
-    let j = net.add(xuid(2), pw_j);
+fn join(pw: Option<&[u8]>) -> (Net, usize, usize, (u64, u64)) {
+    let (mut net, h, j) = Net::two(pw);
     let msg: Vec<u8> = (0..200u32).map(|i| (i * 7) as u8).collect();
     let t0 = net.now;
     assert!(net.send_im(j, xuid(1), LOBBY_IM, &msg));
@@ -28,24 +26,16 @@ fn join(pw_h: Option<&[u8]>, pw_j: Option<&[u8]>) -> (Net, usize, usize, Option<
         if live_at.is_none() && net.p(j).live(xuid(1)) {
             live_at = Some(net.now);
         }
-        if !net.p(h).got.lock().unwrap().is_empty() || net.p(j).has_failed() {
+        if !net.p(h).got.lock().unwrap().is_empty() {
             break;
         }
     }
+    let live = live_at.expect("joined");
     let got = net.p(h).take_got();
-    let lat = live_at.map(|l| {
-        assert_eq!(
-            got,
-            [Got {
-                from: xuid(2),
-                im_type: Some(LOBBY_IM),
-                bytes: msg.clone(),
-                at: got[0].at,
-            }]
-        );
-        (l - t0, got[0].at - t0)
-    });
-    (net, h, j, lat)
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].from, got[0].im_type), (xuid(2), Some(LOBBY_IM)));
+    assert_eq!(got[0].bytes, msg);
+    (net, h, j, (live - t0, got[0].at - t0))
 }
 
 fn assert_latency(net: &Net, (live, delivered): (u64, u64)) {
@@ -78,8 +68,8 @@ fn datagrams_both_ways(net: &mut Net, h: usize, j: usize) {
 
 #[test]
 fn sim_join_public() {
-    let (mut net, h, j, lat) = join(None, None);
-    assert_latency(&net, lat.expect("joined"));
+    let (mut net, h, j, lat) = join(None);
+    assert_latency(&net, lat);
     net.lobby(&[h, j]);
     datagrams_both_ways(&mut net, h, j);
     assert!(net.p(h).fires().is_empty() && net.p(j).fires().is_empty());
@@ -87,8 +77,8 @@ fn sim_join_public() {
 
 #[test]
 fn sim_join_with_password() {
-    let (mut net, h, j, lat) = join(Some(b"hunter2"), Some(b"hunter2"));
-    assert_latency(&net, lat.expect("joined"));
+    let (mut net, h, j, lat) = join(Some(b"hunter2"));
+    assert_latency(&net, lat);
     net.lobby(&[h, j]);
     datagrams_both_ways(&mut net, h, j);
     assert!(net.p(h).fires().is_empty() && net.p(j).fires().is_empty());
@@ -169,9 +159,7 @@ fn sim_wrong_password_join_fails_cleanly() {
 
 #[test]
 fn sim_mid_match_join() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), Some(b"pw"));
-    let m1 = net.add(xuid(2), Some(b"pw"));
+    let (mut net, h, m1) = Net::two(Some(b"pw"));
     let m2 = net.add(xuid(3), Some(b"pw"));
     net.connect(m1, h);
     net.connect(m2, h);
@@ -219,9 +207,7 @@ fn sim_mid_match_join() {
 
 #[test]
 fn sim_host_migration() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), None);
-    let m1 = net.add(xuid(2), None);
+    let (mut net, h, m1) = Net::two(None);
     let m2 = net.add(xuid(3), None);
     net.connect(m1, h);
     net.connect(m2, h);
@@ -255,11 +241,7 @@ fn sim_host_migration() {
 
 #[test]
 fn sim_lobby_to_game() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), Some(b"pw"));
-    let j = net.add(xuid(2), Some(b"pw"));
-    net.connect(j, h);
-    net.lobby(&[h, j]);
+    let (mut net, h, j) = Net::lobby_of_two(Some(b"pw"));
     let inits = net.hs_count(INIT);
     let (ah, aj) = (net.p(h).adr, net.p(j).adr);
     assert_eq!(net.send_dg(j, &ah, b"\xFF\xFF\xFF\xFFgetchallenge"), 1);
@@ -298,11 +280,7 @@ fn captured(net: &Net, from: usize, to: usize) -> Vec<Wire> {
 
 #[test]
 fn sim_restart() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), Some(b"pw"));
-    let j = net.add(xuid(2), Some(b"pw"));
-    net.connect(j, h);
-    net.lobby(&[h, j]);
+    let (mut net, h, j) = Net::lobby_of_two(Some(b"pw"));
     let ah = net.p(h).adr;
     for i in 0..10u8 {
         net.send_dg(j, &ah, &game_dg(80, i));
@@ -338,26 +316,21 @@ fn sim_restart() {
 
 #[test]
 fn sim_host_restart() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), Some(b"pw"));
-    let j = net.add(xuid(2), Some(b"pw"));
+    let (mut net, h, j) = Net::two(Some(b"pw"));
     net.connect(j, h);
     net.frames(ms(30_000));
     net.restart(h, Some(b"pw"));
-    net.p(h).take_got();
     net.send_im(j, xuid(1), LOBBY_IM, b"one request");
     net.frames(ms(5_000));
     let got = net.p(h).take_got();
     assert_eq!(got.len(), 1, "once, without the game asking again");
-    assert!(got[0].bytes.ends_with(b"one request"));
+    assert_eq!(got[0].bytes, b"one request");
     assert!(net.p(j).live(xuid(1)) && net.p(h).live(xuid(2)));
 }
 
 #[test]
 fn sim_rekey() {
-    let mut net = Net::new();
-    let a = net.add(xuid(1), Some(b"pw"));
-    let b = net.add(xuid(2), Some(b"pw"));
+    let (mut net, a, b) = Net::two(Some(b"pw"));
     net.connect(a, b);
     net.lobby(&[a, b]);
     let (old_idx, ..) = net.p(b).s.live(xuid(1)).unwrap();
@@ -408,9 +381,7 @@ fn sim_rekey() {
 
 #[test]
 fn sim_replay_across_sessions() {
-    let mut net = Net::new();
-    let a = net.add(xuid(1), None);
-    let b = net.add(xuid(2), None);
+    let (mut net, a, b) = Net::two(None);
     net.connect(a, b);
     net.lobby(&[a, b]);
     let ab = net.p(b).adr;
@@ -431,7 +402,6 @@ fn sim_replay_across_sessions() {
     net.restart(a, None);
     net.restart(b, None);
     net.connect(a, b);
-    net.p(b).take_got();
     let fires = net.p(b).fires().len();
     for w in &caps {
         net.inject(a, w.clone());
@@ -461,11 +431,7 @@ fn sim_replay_across_sessions() {
 
 #[test]
 fn sim_password_change_keeps_members() {
-    let mut net = Net::new();
-    let h = net.add(xuid(1), Some(b"one"));
-    let m = net.add(xuid(2), Some(b"one"));
-    net.connect(m, h);
-    net.lobby(&[h, m]);
+    let (mut net, h, m) = Net::lobby_of_two(Some(b"one"));
     let (old_idx, _, _, g1) = net.p(h).s.live(xuid(2)).unwrap();
     let inits = net.hs_count(INIT);
     let g2 = net.p(h).s.password(b"two");
@@ -517,27 +483,22 @@ fn sim_password_change_keeps_members() {
     assert_eq!(net.p(h).s.live(xuid(2)).unwrap().2, Kind::Member);
 }
 
-const CHALLENGE: u8 = 1;
-const RESPONSE: u8 = 2;
-
-fn is_control(d: &[u8], kind: u8) -> bool {
-    d.len() == CTL_DG && d[..5] == CTL_MARKER && d[5] == kind
+fn is_control(d: &[u8], kind: Ctl) -> bool {
+    classify(d).is_some_and(|c| c.ctl == kind)
 }
 
 #[test]
 fn sim_first_datagrams_wait_for_the_path_proof() {
-    let mut delays: Vec<u64> = Vec::new();
+    let mut last = 0u64;
     for lose in 0..=3usize {
-        let mut net = Net::new();
-        let h = net.add(xuid(1), None);
-        let j = net.add(xuid(2), None);
+        let (mut net, h, j) = Net::two(None);
         net.connect(j, h);
         let ah = net.p(h).adr;
         let lost = std::rc::Rc::new(std::cell::Cell::new(0));
         let count = lost.clone();
         net.tap = Box::new(move |w, from| match w {
             Wire::Dg { data, .. }
-                if from == j && count.get() < lose && is_control(data, RESPONSE) =>
+                if from == j && count.get() < lose && is_control(data, Ctl::Response) =>
             {
                 count.set(count.get() + 1);
                 Tap::Drop
@@ -557,7 +518,7 @@ fn sim_first_datagrams_wait_for_the_path_proof() {
         }
         let at = at.expect("delivered");
         assert_eq!(lost.get(), lose);
-        let since = at - delays.last().copied().unwrap_or(0);
+        let since = at - last;
         if lose == 0 {
             assert!((2 * net.link.dg_ms..=300).contains(&at), "{at} ms");
         } else {
@@ -566,23 +527,26 @@ fn sim_first_datagrams_wait_for_the_path_proof() {
         }
         assert!(net.p(h).fires().is_empty() && net.p(j).fires().is_empty());
         assert!(net.p(h).refused(Refusal::PathUnverified) > 0);
-        delays.push(at);
+        last = at;
     }
-    eprintln!("first datagram delivered after (ms, by lost proofs): {delays:?}");
 }
 
 #[test]
 fn sim_a_join_request_sent_once_reaches_the_host() {
-    for (lose_first_challenge, max_ms) in [(false, 300), (true, 700)] {
-        let mut net = Net::new();
-        let h = net.add(xuid(1), None);
-        let j = net.add(xuid(2), None);
+    for (lose_first_challenge, within) in [(false, 0..=300), (true, PATH_GAP_MS..=700)] {
+        let (mut net, h, j) = Net::two(None);
         net.connect(j, h);
         let ah = net.p(h).adr;
-        let mut lost = !lose_first_challenge;
+        let lost = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = lost.clone();
         net.tap = Box::new(move |w, from| match w {
-            Wire::Dg { data, .. } if from == h && !lost && is_control(data, CHALLENGE) => {
-                lost = true;
+            Wire::Dg { data, .. }
+                if from == h
+                    && lose_first_challenge
+                    && !seen.get()
+                    && is_control(data, Ctl::Challenge) =>
+            {
+                seen.set(true);
                 Tap::Drop
             }
             _ => Tap::Pass,
@@ -594,16 +558,83 @@ fn sim_a_join_request_sent_once_reaches_the_host() {
         net.frame();
         assert_eq!(net.send_dg(j, &ah, &next), 1);
         net.frames(ms(2000));
+        assert_eq!(lost.get(), lose_first_challenge);
         let got = net.p(h).take_got();
         let bytes: Vec<&[u8]> = got.iter().map(|g| &g.bytes[..]).collect();
         assert_eq!(bytes, [&join[..], &next[..]], "{lose_first_challenge}");
         let at = got[0].at - t0;
-        assert!(at <= max_ms, "{lose_first_challenge}: {at} ms");
+        assert!(within.contains(&at), "{lose_first_challenge}: {at} ms");
         assert!(net.p(h).fires().is_empty() && net.p(j).fires().is_empty());
         assert_eq!(net.p(h).env().told(Event::AddressVerified), 1);
         assert_eq!(net.p(h).refused(Refusal::HeldStale), 0);
-        eprintln!(
-            "join request handed back after {at} ms (first challenge lost: {lose_first_challenge})"
-        );
     }
+}
+
+#[test]
+fn the_mark_is_set_on_the_thread_that_assembles() {
+    let mut net = Net::new();
+    let h = net.add(xuid(1), None);
+    let peers = [net.add(xuid(2), None), net.add(xuid(3), None)];
+    let ah = net.p(h).adr;
+    for &p in &peers {
+        net.connect(p, h);
+    }
+    net.lobby(&[h, peers[0], peers[1]]);
+    for (n, &p) in (0u8..).zip(&peers) {
+        let from = net.p(p).local;
+        assert_eq!(net.send_dg(p, &ah, &record(xuid(1), from, &[n; 40])), 1);
+        assert_eq!(net.send_dg(p, &ah, &game_dg(40, n)), 1);
+    }
+    net.frames(ms(1000));
+    let mut got = net.p(h).take_got();
+    got.retain(|g| g.bytes[0] == netauth::geometry::E0_MARKER);
+    assert_eq!(got.len(), 2, "the datagrams read after them took nothing");
+    assert_eq!(sender::current(), Sender::Unknown, "the receiving thread");
+    let read = std::thread::spawn(move || {
+        assemble(&got, 0, |m| {
+            let elsewhere = std::thread::spawn(sender::current).join().unwrap();
+            assert_eq!(elsewhere, Sender::Unknown);
+            (m.bytes[0], m.sender)
+        })
+    });
+    let (mut read, refused) = read.join().unwrap();
+    read.sort_unstable_by_key(|r| r.0);
+    assert_eq!(
+        read,
+        [(0, Sender::Peer(xuid(2))), (1, Sender::Peer(xuid(3)))]
+    );
+    assert_eq!(refused, 0);
+}
+
+#[test]
+fn sim_only_a_friends_own_request_brings_a_party() {
+    use crate::net::vouch::{Vouched, on_party};
+    let mut net = Net::new();
+    let h = net.add(xuid(1), None);
+    let (friend, stranger) = (net.add(xuid(2), None), net.add(xuid(3), None));
+    let ah = net.p(h).adr;
+    for p in [friend, stranger] {
+        net.connect(p, h);
+    }
+    for p in [friend, stranger] {
+        let from = net.p(p).local;
+        let request = record(xuid(1), from, &[from as u8; 60]);
+        assert_eq!(net.send_dg(p, &ah, &request), 1);
+    }
+    net.frames(ms(1000));
+    let got = net.p(h).take_got();
+    assert_eq!(got.len(), 2, "both hold a session");
+
+    let vouched = Vouched::new();
+    let (read, _) = assemble(&got, 0, |m| {
+        let Sender::Peer(leader) = m.sender else {
+            panic!("no sender");
+        };
+        let party = [leader, xuid(10 + leader % 10)];
+        on_party(leader, party.into_iter(), |x| x == xuid(2), &vouched, T0);
+    });
+    assert_eq!(read.len(), 2);
+    let brought = |n| vouched.holds(xuid(n), T0);
+    assert!(brought(10 + xuid(2) % 10), "the friend's party is expected");
+    assert!(!brought(10 + xuid(3) % 10), "the stranger's is not");
 }

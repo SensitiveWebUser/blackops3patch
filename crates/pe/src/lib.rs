@@ -10,6 +10,10 @@
 
 use core::fmt;
 
+use header::*;
+
+pub mod header;
+
 pub const MAX_ENTRIES: usize = 65_536;
 
 pub trait Source {
@@ -64,8 +68,6 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct HeaderIds {
     pub time_date_stamp: u32,
@@ -73,15 +75,6 @@ pub struct HeaderIds {
     pub entry_point: u32,
 }
 
-const E_LFANEW: usize = 0x3c;
-const COFF_FROM_NT: usize = 4;
-const OPT_FROM_NT: usize = 24;
-const OPT_ENTRY_POINT: usize = 16;
-const OPT_SIZE_OF_IMAGE: usize = 56;
-const OPT_SIZE_OF_HEADERS: usize = 60;
-const OPT_NUMBER_OF_RVA_AND_SIZES: usize = 108;
-const OPT_DATA_DIRECTORIES: usize = 112;
-const SECTION_HEADER_SIZE: usize = 40;
 const MACHINE_AMD64: u16 = 0x8664;
 const MAGIC_PE32_PLUS: u16 = 0x20B;
 const DIR_EXPORT: usize = 0;
@@ -89,31 +82,13 @@ const DIR_IMPORT: usize = 1;
 const DIR_EXCEPTION: usize = 3;
 const DIR_LOAD_CONFIG: usize = 10;
 const LOAD_CONFIG_DEPENDENT_LOAD_FLAGS: u32 = 78;
-const OPT_IMAGE_BASE: usize = 24;
 const RUNTIME_FUNCTION_SIZE: u32 = 12;
 const UNW_FLAG_CHAININFO: u8 = 0x4;
 const RUNTIME_FUNCTION_INDIRECT: u32 = 0x1;
-pub const MAX_UNWIND_CHAIN: usize = 32;
+const MAX_UNWIND_CHAIN: usize = 32;
 const DATA_DIRECTORIES: usize = 16;
 const ORDINAL_FLAG: u64 = 1 << 63;
 pub const MAX_NAME: usize = 4096;
-
-fn read_array<const N: usize, S: Source + ?Sized>(src: &S, at: usize) -> Option<[u8; N]> {
-    let mut b = [0u8; N];
-    src.read_at(at, &mut b).then_some(b)
-}
-
-fn read_u16<S: Source + ?Sized>(src: &S, at: usize) -> Option<u16> {
-    read_array(src, at).map(u16::from_le_bytes)
-}
-
-fn read_u32<S: Source + ?Sized>(src: &S, at: usize) -> Option<u32> {
-    read_array(src, at).map(u32::from_le_bytes)
-}
-
-fn add(a: usize, b: usize) -> Result<usize, Error> {
-    a.checked_add(b).ok_or(Error::Truncated)
-}
 
 fn rva_index(base: u32, index: usize, stride: u32) -> Result<u32, Error> {
     u32::try_from(index)
@@ -124,15 +99,10 @@ fn rva_index(base: u32, index: usize, stride: u32) -> Result<u32, Error> {
 }
 
 fn nt_offset<S: Source + ?Sized>(src: &S) -> Result<usize, Error> {
-    let mut mz = [0u8; 2];
-    if !src.read_at(0, &mut mz) {
-        return Err(Error::Truncated);
-    }
-    if &mz != b"MZ" {
+    if &read_array(src, 0)? != b"MZ" {
         return Err(Error::BadDosMagic);
     }
-    let raw = read_u32(src, E_LFANEW).ok_or(Error::Truncated)?;
-    let lfanew = i32::from_le_bytes(raw.to_le_bytes());
+    let lfanew = i32::from_le_bytes(read_array(src, E_LFANEW)?);
     usize::try_from(lfanew)
         .ok()
         .filter(|&v| v > 0)
@@ -140,39 +110,34 @@ fn nt_offset<S: Source + ?Sized>(src: &S) -> Result<usize, Error> {
 }
 
 fn check_nt<S: Source + ?Sized>(src: &S, nt: usize) -> Result<(), Error> {
-    let mut sig = [0u8; 4];
-    if !src.read_at(nt, &mut sig) {
-        return Err(Error::Truncated);
-    }
-    if &sig != b"PE\0\0" {
+    if &read_array(src, nt)? != b"PE\0\0" {
         return Err(Error::BadNtSignature);
     }
-    let machine = read_u16(src, add(nt, COFF_FROM_NT)?).ok_or(Error::Truncated)?;
-    if machine != MACHINE_AMD64 {
+    if read_u16(src, offset(nt, COFF_FROM_NT)?)? != MACHINE_AMD64 {
         return Err(Error::NotAmd64);
     }
     Ok(())
 }
 
-fn read_ids<S: Source + ?Sized>(src: &S, nt: usize) -> Option<HeaderIds> {
-    let coff = nt.checked_add(COFF_FROM_NT)?;
-    let opt = nt.checked_add(OPT_FROM_NT)?;
-    Some(HeaderIds {
-        time_date_stamp: read_u32(src, coff.checked_add(4)?)?,
-        entry_point: read_u32(src, opt.checked_add(OPT_ENTRY_POINT)?)?,
-        size_of_image: read_u32(src, opt.checked_add(OPT_SIZE_OF_IMAGE)?)?,
+fn read_ids<S: Source + ?Sized>(src: &S, nt: usize) -> Result<HeaderIds, Error> {
+    let coff = offset(nt, COFF_FROM_NT)?;
+    let opt = offset(nt, OPT_FROM_NT)?;
+    Ok(HeaderIds {
+        time_date_stamp: read_u32(src, offset(coff, COFF_TIME_DATE_STAMP)?)?,
+        entry_point: read_u32(src, offset(opt, OPT_ENTRY_POINT)?)?,
+        size_of_image: read_u32(src, offset(opt, OPT_SIZE_OF_IMAGE)?)?,
     })
 }
 
 pub fn header_ids<S: Source + ?Sized>(src: &S) -> Option<HeaderIds> {
     let nt = nt_offset(src).ok()?;
     check_nt(src, nt).ok()?;
-    read_ids(src, nt)
+    read_ids(src, nt).ok()
 }
 
 pub fn header_ids_lenient<S: Source + ?Sized>(src: &S) -> Option<HeaderIds> {
     let nt = nt_offset(src).ok()?;
-    read_ids(src, nt)
+    read_ids(src, nt).ok()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -201,7 +166,13 @@ pub struct Export {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Import {
     pub dll: Vec<u8>,
-    pub functions: Vec<Vec<u8>>,
+    pub functions: Vec<ImportedFunction>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ImportedFunction {
+    Name(Vec<u8>),
+    Ordinal(u16),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -214,7 +185,6 @@ pub struct RuntimeFunction {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct UnwindInfo {
     pub version: u8,
-    pub flags: u8,
     pub size_of_prolog: u8,
     pub count_of_codes: u8,
     pub chained: Option<RuntimeFunction>,
@@ -241,58 +211,43 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
     pub fn parse(src: &'a S, layout: Layout) -> Result<Self, Error> {
         let nt = nt_offset(src)?;
         check_nt(src, nt)?;
-        let coff = add(nt, COFF_FROM_NT)?;
-        let opt = add(nt, OPT_FROM_NT)?;
-        let u16_at = |at: usize| read_u16(src, at).ok_or(Error::Truncated);
-        let u32_at = |at: usize| read_u32(src, at).ok_or(Error::Truncated);
+        let coff = offset(nt, COFF_FROM_NT)?;
+        let opt = offset(nt, OPT_FROM_NT)?;
 
-        let number_of_sections = u16_at(add(coff, 2)?)?;
-        let size_of_optional_header = u16_at(add(coff, 16)?)?;
-        if u16_at(opt)? != MAGIC_PE32_PLUS {
+        let number_of_sections = read_u16(src, offset(coff, COFF_NUMBER_OF_SECTIONS)?)?;
+        let size_of_optional_header = read_u16(src, offset(coff, COFF_SIZE_OF_OPTIONAL_HEADER)?)?;
+        if read_u16(src, opt)? != MAGIC_PE32_PLUS {
             return Err(Error::NotPe32Plus);
         }
-        let size_of_image = u32_at(add(opt, OPT_SIZE_OF_IMAGE)?)?;
-        let size_of_headers = u32_at(add(opt, OPT_SIZE_OF_HEADERS)?)?;
-        let image_base = read_array(src, add(opt, OPT_IMAGE_BASE)?)
-            .map(u64::from_le_bytes)
-            .ok_or(Error::Truncated)?;
-        let dir_count = u32_at(add(opt, OPT_NUMBER_OF_RVA_AND_SIZES)?)?;
+        let size_of_image = read_u32(src, offset(opt, OPT_SIZE_OF_IMAGE)?)?;
+        let size_of_headers = read_u32(src, offset(opt, OPT_SIZE_OF_HEADERS)?)?;
+        let image_base = u64::from_le_bytes(read_array(src, offset(opt, OPT_IMAGE_BASE)?)?);
+        let dir_count = read_u32(src, offset(opt, OPT_NUMBER_OF_RVA_AND_SIZES)?)?;
 
         let mut directories = [(0u32, 0u32); DATA_DIRECTORIES];
-        let mut at = add(opt, OPT_DATA_DIRECTORIES)?;
+        let mut at = offset(opt, OPT_DATA_DIRECTORIES)?;
         for (i, slot) in directories.iter_mut().enumerate() {
             if usize::try_from(dir_count).is_ok_and(|n| i >= n) {
                 break;
             }
-            *slot = (u32_at(at)?, u32_at(add(at, 4)?)?);
-            at = add(at, 8)?;
+            *slot = (read_u32(src, at)?, read_u32(src, offset(at, 4)?)?);
+            at = offset(at, 8)?;
         }
 
         let mut sections = Vec::with_capacity(usize::from(number_of_sections));
-        let mut at = add(opt, usize::from(size_of_optional_header))?;
+        let mut at = offset(opt, usize::from(size_of_optional_header))?;
         for _ in 0..number_of_sections {
-            let mut h = [0u8; SECTION_HEADER_SIZE];
-            if !src.read_at(at, &mut h) {
-                return Err(Error::Truncated);
-            }
-            let field = |o: usize| {
-                h.get(o..o.saturating_add(4))
-                    .and_then(|b| <[u8; 4]>::try_from(b).ok())
-                    .map_or(0, u32::from_le_bytes)
-            };
-            let mut name = [0u8; 8];
-            if let Some(n) = h.get(..8) {
-                name.copy_from_slice(n);
-            }
+            let header: [u8; SECTION_HEADER_SIZE] = read_array(src, at)?;
+            let header = header.as_slice();
             sections.push(Section {
-                name,
-                virtual_size: field(8),
-                virtual_address: field(12),
-                raw_size: field(16),
-                raw_offset: field(20),
-                characteristics: field(36),
+                name: read_array(header, 0)?,
+                virtual_size: read_u32(header, SEC_VIRTUAL_SIZE)?,
+                virtual_address: read_u32(header, SEC_VIRTUAL_ADDRESS)?,
+                raw_size: read_u32(header, SEC_SIZE_OF_RAW_DATA)?,
+                raw_offset: read_u32(header, SEC_POINTER_TO_RAW_DATA)?,
+                characteristics: read_u32(header, SEC_CHARACTERISTICS)?,
             });
-            at = add(at, SECTION_HEADER_SIZE)?;
+            at = offset(at, SECTION_HEADER_SIZE)?;
         }
 
         Ok(Self {
@@ -349,19 +304,8 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
         }
     }
 
-    fn read(&self, rva: u32, out: &mut [u8]) -> Result<(), Error> {
-        let off = self.rva_to_offset(rva)?;
-        if self.src.read_at(off, out) {
-            Ok(())
-        } else {
-            Err(Error::Truncated)
-        }
-    }
-
     fn array_rva<const N: usize>(&self, rva: u32) -> Result<[u8; N], Error> {
-        let mut b = [0u8; N];
-        self.read(rva, &mut b)?;
-        Ok(b)
+        read_array(self.src, self.rva_to_offset(rva)?)
     }
 
     fn u16_rva(&self, rva: u32) -> Result<u16, Error> {
@@ -372,6 +316,10 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
         self.array_rva(rva).map(u32::from_le_bytes)
     }
 
+    fn field(&self, base: u32, at: u32) -> Result<u32, Error> {
+        self.u32_rva(base.checked_add(at).ok_or(Error::RvaOutsideImage(base))?)
+    }
+
     fn u64_rva(&self, rva: u32) -> Result<u64, Error> {
         self.array_rva(rva).map(u64::from_le_bytes)
     }
@@ -380,23 +328,20 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
         let start = self.rva_to_offset(rva)?;
         let mut out = Vec::new();
         let mut chunk = [0u8; 64];
+        let mut step = chunk.len();
         while out.len() < MAX_NAME {
-            let at = add(start, out.len())?;
-            let got: &[u8] = if self.src.read_at(at, &mut chunk) {
-                &chunk
-            } else {
-                let mut one = [0u8; 1];
-                if !self.src.read_at(at, &mut one) {
-                    return Err(Error::UnterminatedName);
+            let at = offset(start, out.len())?;
+            let got = chunk.get_mut(..step).ok_or(Error::Truncated)?;
+            if !self.src.read_at(at, got) {
+                if step == 1 {
+                    break;
                 }
-                if let Some(c) = chunk.first_mut() {
-                    *c = one[0];
-                }
-                chunk.get(..1).unwrap_or(&[])
-            };
+                step = 1;
+                continue;
+            }
             match got.iter().position(|&c| c == 0) {
                 Some(end) => {
-                    out.extend_from_slice(got.get(..end).unwrap_or(&[]));
+                    out.extend(got.iter().take(end));
                     return Ok(out);
                 }
                 None => out.extend_from_slice(got),
@@ -406,15 +351,13 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
     }
 
     fn name_is(&self, rva: u32, want: &[u8]) -> Result<bool, Error> {
-        if want.len() < MAX_NAME {
-            let off = self.rva_to_offset(rva)?;
-            let mut buf = [0u8; 256];
-            if let Some(len) = want.len().checked_add(1)
-                && let Some(b) = buf.get_mut(..len)
-                && self.src.read_at(off, b)
-            {
-                return Ok(b.get(..want.len()) == Some(want) && b.last() == Some(&0));
-            }
+        let off = self.rva_to_offset(rva)?;
+        let mut buf = [0u8; 256];
+        if let Some(len) = want.len().checked_add(1)
+            && let Some(b) = buf.get_mut(..len)
+            && self.src.read_at(off, b)
+        {
+            return Ok(b.get(..want.len()) == Some(want) && b.last() == Some(&0));
         }
         Ok(self.name(rva)? == want)
     }
@@ -428,18 +371,16 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
 
     pub fn exports(&self) -> Result<Vec<Export>, Error> {
         let (dir, _) = self.directory(DIR_EXPORT).ok_or(Error::NoExportDirectory)?;
-        let field = |o: u32| self.u32_rva(dir.checked_add(o).ok_or(Error::RvaOutsideImage(dir))?);
-        let number_of_functions = field(20)?;
-        let number_of_names = field(24)?;
-        if usize::try_from(number_of_names).map_or(true, |n| n > MAX_ENTRIES) {
-            return Err(Error::TooManyEntries);
-        }
-        let base = field(16)?;
-        let functions = field(28)?;
-        let names = field(32)?;
-        let ordinals = field(36)?;
+        let number_of_functions = self.field(dir, 20)?;
+        let count = usize::try_from(self.field(dir, 24)?)
+            .ok()
+            .filter(|&n| n <= MAX_ENTRIES)
+            .ok_or(Error::TooManyEntries)?;
+        let base = self.field(dir, 16)?;
+        let functions = self.field(dir, 28)?;
+        let names = self.field(dir, 32)?;
+        let ordinals = self.field(dir, 36)?;
 
-        let count = usize::try_from(number_of_names).map_err(|_| Error::TooManyEntries)?;
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let name_rva = self.u32_rva(rva_index(names, i, 4)?)?;
@@ -485,16 +426,15 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
     }
 
     fn runtime_function_at(&self, rva: u32) -> Result<RuntimeFunction, Error> {
-        let field = |o: u32| self.u32_rva(rva.checked_add(o).ok_or(Error::RvaOutsideImage(rva))?);
         Ok(RuntimeFunction {
-            begin: field(0)?,
-            end: field(4)?,
-            unwind_info: field(8)?,
+            begin: self.field(rva, 0)?,
+            end: self.field(rva, 4)?,
+            unwind_info: self.field(rva, 8)?,
         })
     }
 
-    /// The `.pdata` entry covering `rva`, by binary search as the loader does (so an unsorted
-    /// table gives what Windows gives). Chains are not followed.
+    /// The `.pdata` entry covering `rva`, by binary search over a sorted table. Chains are not
+    /// followed.
     pub fn runtime_function(&self, rva: u32) -> Result<Option<RuntimeFunction>, Error> {
         let Some((dir, size)) = self.exception_directory() else {
             return Ok(None);
@@ -522,9 +462,7 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
         if at & RUNTIME_FUNCTION_INDIRECT != 0 {
             return Err(Error::BadUnwindInfo(at));
         }
-        let mut h = [0u8; 4];
-        self.read(at, &mut h)?;
-        let [version_flags, size_of_prolog, count_of_codes, _frame] = h;
+        let [version_flags, size_of_prolog, count_of_codes, _frame] = self.array_rva(at)?;
         let version = version_flags & 0x7;
         let flags = version_flags >> 3;
         if !matches!(version, 1 | 2) {
@@ -542,7 +480,6 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
         };
         Ok(UnwindInfo {
             version,
-            flags,
             size_of_prolog,
             count_of_codes,
             chained,
@@ -574,11 +511,10 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
         };
         for i in 0..MAX_ENTRIES {
             let d = rva_index(dir, i, 20)?;
-            let field = |o: u32| self.u32_rva(d.checked_add(o).ok_or(Error::RvaOutsideImage(d))?);
             let desc = Descriptor {
-                original_first_thunk: field(0)?,
-                name: field(12)?,
-                first_thunk: field(16)?,
+                original_first_thunk: self.field(d, 0)?,
+                name: self.field(d, 12)?,
+                first_thunk: self.field(d, 16)?,
             };
             if desc.name == 0 {
                 return Ok(None);
@@ -599,7 +535,7 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
             let functions = if table == 0 {
                 Vec::new()
             } else {
-                self.thunk_names(table, &mut left)?
+                self.imported_functions(table, &mut left)?
             };
             out.push(Import { dll, functions });
             Ok(None::<()>)
@@ -607,33 +543,7 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
         Ok(out)
     }
 
-    pub fn import_ordinals(&self, dll: &[u8]) -> Result<Vec<u16>, Error> {
-        let mut out = Vec::new();
-        let mut left = MAX_ENTRIES;
-        self.each_descriptor(|d| {
-            if !self.name(d.name)?.eq_ignore_ascii_case(dll) {
-                return Ok(None::<()>);
-            }
-            let table = self.thunk_table(d);
-            if table == 0 {
-                return Ok(None);
-            }
-            for i in 0..MAX_ENTRIES {
-                take_entry(&mut left)?;
-                let thunk = self.u64_rva(rva_index(table, i, 8)?)?;
-                if thunk == 0 {
-                    return Ok(None);
-                }
-                if thunk & ORDINAL_FLAG != 0 {
-                    out.push(u16::try_from(thunk & u64::from(u16::MAX)).unwrap_or(0));
-                }
-            }
-            Err(Error::TooManyEntries)
-        })?;
-        Ok(out)
-    }
-
-    /// Without OFT a file's unbound IAT holds the names; a mapped IAT holds addresses (0: none).
+    /// The table that holds the import names; 0 when a mapped image no longer has one.
     fn thunk_table(&self, d: Descriptor) -> u32 {
         match (d.original_first_thunk, self.layout) {
             (0, Layout::File) => d.first_thunk,
@@ -642,7 +552,11 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
         }
     }
 
-    fn thunk_names(&self, table: u32, left: &mut usize) -> Result<Vec<Vec<u8>>, Error> {
+    fn imported_functions(
+        &self,
+        table: u32,
+        left: &mut usize,
+    ) -> Result<Vec<ImportedFunction>, Error> {
         let mut functions = Vec::new();
         for i in 0..MAX_ENTRIES {
             take_entry(left)?;
@@ -651,9 +565,10 @@ impl<'a, S: Source + ?Sized> Pe<'a, S> {
                 return Ok(functions);
             }
             functions.push(if thunk & ORDINAL_FLAG != 0 {
-                Vec::new()
+                let [low, high, ..] = thunk.to_le_bytes();
+                ImportedFunction::Ordinal(u16::from_le_bytes([low, high]))
             } else {
-                self.name(hint_name_rva(thunk)?)?
+                ImportedFunction::Name(self.name(hint_name_rva(thunk)?)?)
             });
         }
         Err(Error::TooManyEntries)

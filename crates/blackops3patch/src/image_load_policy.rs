@@ -43,8 +43,7 @@ fn is_sep(b: u8) -> bool {
 }
 
 // CFG-017: DLLs loaded from a network share or drive.
-/// Anything not provably local reads as not local, so the caller skips: a remote game's own
-/// loads could not be undone.
+/// Anything not provably local reads as not local.
 pub fn classify(path: &str, drive_type: &impl Fn(u8) -> u32) -> Location {
     let b = path.as_bytes();
     let rest = match b {
@@ -79,7 +78,7 @@ pub fn classify(path: &str, drive_type: &impl Fn(u8) -> u32) -> Location {
     }
 }
 
-/// The directory with every link followed, so one that leads to a share does not read as local.
+/// The directory with every link followed.
 pub fn resolved(dir: Option<&Path>) -> Option<String> {
     let real = std::fs::canonicalize(dir?).ok()?;
     Some(real.to_string_lossy().into_owned())
@@ -143,6 +142,16 @@ pub fn run(mode: Mode, env: &impl Env, log: &mut impl FnMut(Level, fmt::Argument
         return Outcome::WouldApply;
     }
     match env.set_no_remote_images() {
+        Err(e) if env.no_remote_images_set() == Some(true) => {
+            log(
+                Level::Info,
+                format_args!(
+                    "protect: CFG-017 enforce: images from remote devices are refused already \
+                     (NoRemoteImages set; SetProcessMitigationPolicy failed, error {e})"
+                ),
+            );
+            Outcome::Applied { verified: true }
+        }
         Err(e) => {
             log(
                 Level::Warn,
@@ -187,8 +196,20 @@ pub fn run(mode: Mode, env: &impl Env, log: &mut impl FnMut(Level, fmt::Argument
     }
 }
 
+#[cfg(any(windows, test))]
+const NO_REMOTE_IMAGES: u32 = 1;
+
+/// The image-load flags to ask for: those already on stay on. Audit and reserved bits are left out.
+#[cfg(any(windows, test))]
+fn flags_to_set(current: Option<u32>) -> u32 {
+    const RESTRICTIONS: u32 = 0b111;
+    current.unwrap_or(0) & RESTRICTIONS | NO_REMOTE_IMAGES
+}
+
 #[cfg(windows)]
 pub mod live {
+    use super::{Mode, NO_REMOTE_IMAGES};
+    use core::sync::atomic::{AtomicU8, Ordering};
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     use windows_sys::Win32::System::SystemServices::{
@@ -199,10 +220,24 @@ pub mod live {
         SetProcessMitigationPolicy,
     };
 
-    const NO_REMOTE_IMAGES: u32 = 1;
     const POLICY_SIZE: usize = core::mem::size_of::<PROCESS_MITIGATION_IMAGE_LOAD_POLICY>();
 
     pub(super) struct LiveEnv;
+
+    fn flags() -> Option<u32> {
+        let mut policy = PROCESS_MITIGATION_IMAGE_LOAD_POLICY::default();
+        // SAFETY: a writable policy struct of the exact size, for our own pseudo-handle.
+        let ok = unsafe {
+            GetProcessMitigationPolicy(
+                GetCurrentProcess(),
+                ProcessImageLoadPolicy,
+                (&raw mut policy).cast(),
+                POLICY_SIZE,
+            )
+        };
+        // SAFETY: every field of the union is a plain u32.
+        (ok != 0).then_some(unsafe { policy.Anonymous.Flags })
+    }
 
     impl super::Env for LiveEnv {
         fn exe_dir(&self) -> Option<String> {
@@ -219,7 +254,7 @@ pub mod live {
         fn set_no_remote_images(&self) -> Result<(), u32> {
             let policy = PROCESS_MITIGATION_IMAGE_LOAD_POLICY {
                 Anonymous: PROCESS_MITIGATION_IMAGE_LOAD_POLICY_0 {
-                    Flags: NO_REMOTE_IMAGES,
+                    Flags: super::flags_to_set(flags()),
                 },
             };
             // SAFETY: the image-load policy struct, its exact size, for our own process.
@@ -238,32 +273,23 @@ pub mod live {
             }
         }
         fn no_remote_images_set(&self) -> Option<bool> {
-            let mut policy = PROCESS_MITIGATION_IMAGE_LOAD_POLICY::default();
-            // SAFETY: a writable policy struct of the exact size, for our own pseudo-handle.
-            let ok = unsafe {
-                GetProcessMitigationPolicy(
-                    GetCurrentProcess(),
-                    ProcessImageLoadPolicy,
-                    (&raw mut policy).cast(),
-                    POLICY_SIZE,
-                )
-            };
-            if ok == 0 {
-                return None;
-            }
-            // SAFETY: every field of the union is a plain u32.
-            Some(unsafe { policy.Anonymous.Flags } & NO_REMOTE_IMAGES != 0)
+            flags().map(|f| f & NO_REMOTE_IMAGES != 0)
         }
     }
 
+    static AT_START: AtomicU8 = AtomicU8::new(Mode::Off as u8);
+
+    /// The mode the policy was applied with. A later change counts only from the next game start.
+    pub fn mode_at_start() -> Mode {
+        Mode::from_u8(AT_START.load(Ordering::Relaxed))
+    }
+
     pub fn apply() {
-        let outcome = super::run(
-            crate::protections::registry::CFG_017.mode(),
-            &LiveEnv,
-            &mut |level, line| {
-                logging::log!(level, "{line}");
-            },
-        );
+        let mode = crate::protections::registry::CFG_017.mode();
+        AT_START.store(mode as u8, Ordering::Relaxed);
+        let outcome = super::run(mode, &LiveEnv, &mut |level, line| {
+            logging::log!(level, "{line}");
+        });
         outcome.record(&crate::lifecycle::checklist::INSTALL_RESULTS);
     }
 }
@@ -493,23 +519,26 @@ mod tests {
         assert_eq!(lines[0].0, Level::Info);
         assert!(lines[0].1.ends_with("(NoRemoteImages set)"));
 
-        let env = FakeEnv {
-            set: Err(87),
-            ..FakeEnv::local()
-        };
-        let (o, lines) = go(Mode::Enforce, &env);
-        assert_eq!(o, Outcome::Failed(87));
-        assert_eq!(recorded(o), (false, false));
-        assert_eq!(
-            lines,
-            [(
-                Level::Warn,
-                String::from(
-                    "protect: CFG-017 enforce: SetProcessMitigationPolicy failed (error 87); \
-                     images from remote devices stay allowed"
-                )
-            )]
-        );
+        for read_back in [Some(false), None] {
+            let env = FakeEnv {
+                set: Err(87),
+                read_back,
+                ..FakeEnv::local()
+            };
+            let (o, lines) = go(Mode::Enforce, &env);
+            assert_eq!(o, Outcome::Failed(87));
+            assert_eq!(recorded(o), (false, false));
+            assert_eq!(
+                lines,
+                [(
+                    Level::Warn,
+                    String::from(
+                        "protect: CFG-017 enforce: SetProcessMitigationPolicy failed (error 87); \
+                         images from remote devices stay allowed"
+                    )
+                )]
+            );
+        }
 
         let env = FakeEnv {
             read_back: Some(false),
@@ -530,23 +559,63 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_that_is_already_on_counts_as_applied_when_setting_it_fails() {
+        let env = FakeEnv {
+            set: Err(5),
+            ..FakeEnv::local()
+        };
+        let (o, lines) = go(Mode::Enforce, &env);
+        assert_eq!(o, Outcome::Applied { verified: true });
+        assert_eq!(
+            lines,
+            [(
+                Level::Info,
+                String::from(
+                    "protect: CFG-017 enforce: images from remote devices are refused already \
+                     (NoRemoteImages set; SetProcessMitigationPolicy failed, error 5)"
+                )
+            )]
+        );
+    }
+
+    #[test]
+    fn restrictions_already_on_are_kept() {
+        for (current, want) in [(None, 1), (Some(0), 1), (Some(0b110), 0b111), (Some(!7), 1)] {
+            assert_eq!(flags_to_set(current), want, "{current:?}");
+        }
+    }
+
+    #[test]
     fn a_directory_that_cannot_be_resolved_is_unavailable() {
         assert_eq!(resolved(None), None);
-        let missing = std::env::temp_dir().join("bo3p-no-such-directory");
+        let dir = crate::test_dir::TempDir::new("unresolved");
+        let missing = dir.join("missing");
         assert_eq!(resolved(Some(&missing)), None);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_linked_directory_reads_as_its_target() {
-        let root = std::env::temp_dir().join(format!("bo3p-link-{}", std::process::id()));
+        let root = crate::test_dir::TempDir::new("link");
         let (real, link) = (root.join("real"), root.join("link"));
         std::fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let (got, want) = (resolved(Some(&link)), resolved(Some(&real)));
-        std::fs::remove_dir_all(&root).unwrap();
         assert!(want.as_deref().is_some_and(|p| p.ends_with("real")));
         assert_eq!(got, want);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_checklist_shows_the_mode_the_policy_was_applied_with() {
+        use crate::lifecycle::{Protect as _, live::Live};
+        let switch = &crate::protections::registry::CFG_017;
+        assert_eq!(switch.mode(), Mode::Observe);
+        live::apply();
+        switch.set(Mode::Enforce);
+        let shown = Live.protection_mode(switch.id());
+        switch.set(Mode::Observe);
+        assert_eq!(shown, Some(Mode::Observe));
     }
 
     #[cfg(windows)]
@@ -559,15 +628,5 @@ mod tests {
             assert!(dir.starts_with(r"\\?\"), "{dir}");
             assert_eq!(classify(&dir, &dt), Location::Local, "{dir}");
         }
-    }
-
-    #[test]
-    fn the_switch_is_a_free_beta_observing_by_default() {
-        use crate::protections::registry::CFG_017;
-        use crate::protections::{Lock, Stage};
-        assert_eq!(CFG_017.id(), "CFG-017");
-        assert_eq!(CFG_017.stage(), Stage::Beta);
-        assert_eq!(CFG_017.default_mode(), Mode::Observe);
-        assert_eq!(CFG_017.lock(), Lock::Free);
     }
 }

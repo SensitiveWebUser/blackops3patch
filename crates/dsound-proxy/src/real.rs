@@ -3,20 +3,13 @@
 
 use crate::{MAX_PATH, real_proc_missing_line};
 use core::ffi::CStr;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub trait RealOs {
     fn system_directory(&mut self) -> ([u16; MAX_PATH], u32);
     fn load_library(&mut self, path: &[u16]) -> Option<usize>;
     fn get_proc(&mut self, module: usize, name: &CStr) -> Option<usize>;
     fn log(&mut self, line: &str);
-}
-
-#[derive(Debug, Default)]
-pub struct RealState {
-    pub module: Option<usize>,
-    pub failure_logged: bool,
 }
 
 pub const REAL_MODULE_FAILED_LINE: &str = "forwarder: could not load the system dsound.dll.\r\n";
@@ -32,45 +25,40 @@ pub fn system_dsound_path(dir: &[u16], len: u32) -> Option<Vec<u16>> {
     Some(path)
 }
 
-pub fn real_module(state: &mut RealState, os: &mut impl RealOs) -> Option<usize> {
-    if state.module.is_none() {
-        let (dir, len) = os.system_directory();
-        if let Some(path) = system_dsound_path(&dir, len) {
-            state.module = os.load_library(&path);
-        }
-        if state.module.is_none() && !state.failure_logged {
-            state.failure_logged = true;
-            os.log(REAL_MODULE_FAILED_LINE);
-        }
-    }
-    state.module
-}
-
 #[derive(Debug, Default)]
 pub struct Resolver {
-    state: Mutex<RealState>,
+    module: AtomicUsize,
+    load_failure_logged: AtomicBool,
     proc_failure_logged: AtomicBool,
 }
 
 impl Resolver {
     pub const fn new() -> Self {
         Resolver {
-            state: Mutex::new(RealState {
-                module: None,
-                failure_logged: false,
-            }),
+            module: AtomicUsize::new(0),
+            load_failure_logged: AtomicBool::new(false),
             proc_failure_logged: AtomicBool::new(false),
         }
     }
 
+    /// The system DLL, loaded on first use. Never holds a lock across the load.
+    fn real_module(&self, os: &mut impl RealOs) -> Option<usize> {
+        let loaded = self.module.load(Ordering::Acquire);
+        if loaded != 0 {
+            return Some(loaded);
+        }
+        let (dir, len) = os.system_directory();
+        let module = system_dsound_path(&dir, len).and_then(|path| os.load_library(&path));
+        if let Some(module) = module {
+            self.module.store(module, Ordering::Release);
+        } else if !self.load_failure_logged.swap(true, Ordering::Relaxed) {
+            os.log(REAL_MODULE_FAILED_LINE);
+        }
+        module
+    }
+
     pub fn real_proc(&self, os: &mut impl RealOs, name: &CStr) -> Option<usize> {
-        let module = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            real_module(&mut state, os)
-        }?;
+        let module = self.real_module(os)?;
         let proc = os.get_proc(module, name);
         if proc.is_none() && !self.proc_failure_logged.swap(true, Ordering::Relaxed) {
             os.log(&real_proc_missing_line(&name.to_string_lossy()));
@@ -96,6 +84,7 @@ mod tests {
         sys_len: Option<u32>,
         load_ok: bool,
         procs: Vec<&'static str>,
+        during_load: Option<fn()>,
     }
 
     impl Default for Fake {
@@ -106,6 +95,7 @@ mod tests {
                 sys_len: None,
                 load_ok: true,
                 procs: Vec::new(),
+                during_load: None,
             }
         }
     }
@@ -122,6 +112,9 @@ mod tests {
         }
         fn load_library(&mut self, path: &[u16]) -> Option<usize> {
             self.ev.push(Ev::Load(String::from_utf16(path).unwrap()));
+            if let Some(f) = self.during_load {
+                f();
+            }
             self.load_ok.then_some(0x1000)
         }
         fn get_proc(&mut self, module: usize, name: &CStr) -> Option<usize> {
@@ -170,6 +163,26 @@ mod tests {
                 Ev::Proc("DirectSoundCreate".into()),
             ]
         );
+    }
+
+    #[test]
+    fn another_thread_gets_its_export_while_the_load_waits() {
+        static R: Resolver = Resolver::new();
+        fn other_thread() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(R.real_proc(&mut fake(None), c"GetDeviceID")));
+            let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+            assert_eq!(got, Ok(Some(0x2000)));
+        }
+        fn fake(during_load: Option<fn()>) -> Fake {
+            Fake {
+                procs: vec!["GetDeviceID"],
+                during_load,
+                ..Fake::default()
+            }
+        }
+        let mut f = fake(Some(other_thread));
+        assert_eq!(R.real_proc(&mut f, c"GetDeviceID"), Some(0x2000));
     }
 
     #[test]

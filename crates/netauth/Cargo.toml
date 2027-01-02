@@ -19,8 +19,8 @@ test-support = []
 [dependencies]
 siphasher = { workspace = true }
 curve25519-dalek = { workspace = true, features = ["zeroize"] }
-sha2 = { workspace = true }
-blake2 = { workspace = true }
+sha2 = { workspace = true, features = ["zeroize"] }
+blake2 = { workspace = true, features = ["zeroize"] }
 subtle = { workspace = true }
 zeroize = { workspace = true }
 game-data = { workspace = true }

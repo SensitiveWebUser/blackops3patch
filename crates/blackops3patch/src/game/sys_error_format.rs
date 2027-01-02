@@ -25,7 +25,6 @@ pub struct ArgRegs {
     pub rdx: usize,
 }
 
-/// `global == 0` never matches, so a null format is never re-issued.
 pub fn is_global_error_message(fmt: usize, global: usize) -> bool {
     global != 0 && fmt == global
 }
@@ -49,10 +48,7 @@ pub fn sys_error_route(
         .iter()
         .flatten()
         .any(|&g| is_global_error_message(regs.rcx, g));
-    let evidence = hit.then_some(Evidence {
-        class: SysErrorFormatClass::ErrorTextAsFormat,
-        value: None,
-    });
+    let evidence = hit.then_some(Evidence::of(SysErrorFormatClass::ErrorTextAsFormat));
     if sanitize(evidence) && hit {
         reissue_as_literal(regs, literal_fmt)
     } else {
@@ -77,7 +73,7 @@ mod sys {
         let Some(original) = SYS_ERROR.original() else {
             return 0;
         };
-        // SAFETY: from this function's contract.
+        // SAFETY: `saved` points at two readable slots by this function's contract.
         let (rcx, rdx) = unsafe { (saved.read(), saved.add(1).read()) };
         let global = |rva| game_ptr(rva).map(|p| p.as_ptr() as usize);
         let out = sys_error_route(
@@ -89,7 +85,7 @@ mod sys {
             LITERAL_TEXT_FORMAT.as_ptr() as usize,
             |ev| sanitized(&registry::STEAM_030, ev, &RESOLVER_TELEMETRY),
         );
-        // SAFETY: from this function's contract.
+        // SAFETY: `saved` points at two writable slots by this function's contract.
         unsafe {
             saved.write(out.rcx);
             saved.add(1).write(out.rdx);
@@ -98,17 +94,19 @@ mod sys {
     }
 
     // STEAM-030: Server error text used as a format string.
-    /// Variadic args can't be forwarded from Rust, so this thunk spills the argument registers,
-    /// lets the resolver rewrite them, reloads and *jumps* to the trampoline with the caller's
-    /// stack. `sub rsp, 0x68` realigns to 16; no unwind data (`panic = "abort"`).
+    /// Lets `sys_error_resolve` rewrite the first two arguments, then jumps to the original with
+    /// the rest untouched. Must jump, never call, and keep `rsp` 16-aligned for the resolver call.
     #[unsafe(naked)]
     pub unsafe extern "system" fn hk_sys_error(_fmt: *const c_char) {
         core::arch::naked_asm!(
+            ".seh_proc {stub}",
             "mov [rsp + 0x08], rcx",
             "mov [rsp + 0x10], rdx",
             "mov [rsp + 0x18], r8",
             "mov [rsp + 0x20], r9",
             "sub rsp, 0x68",
+            ".seh_stackalloc 0x68",
+            ".seh_endprologue",
             "movups [rsp + 0x20], xmm0",
             "movups [rsp + 0x30], xmm1",
             "movups [rsp + 0x40], xmm2",
@@ -129,6 +127,8 @@ mod sys {
             "jmp rax",
             "2:",
             "ret",
+            ".seh_endproc",
+            stub = sym hk_sys_error,
             resolve = sym sys_error_resolve,
         );
     }
@@ -137,9 +137,8 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::{
-        CountOnly, InputClass, Lock, Mode, Stage, Switch, registry, sanitized,
-    };
+    use crate::protections::recording::switch;
+    use crate::protections::{CountOnly, Mode, registry, sanitized};
     use proptest::prelude::*;
 
     const GLOBAL: usize = 0x7FF6_1000;
@@ -149,8 +148,7 @@ mod tests {
     const OTHER_ARG: usize = 0x55;
 
     fn route(fmt: usize, globals: Globals, mode: Mode) -> ArgRegs {
-        let sw = Switch::new("STEAM-030", Stage::Beta, Mode::Enforce, Lock::Free);
-        let _ = sw.set(mode);
+        let sw = switch("STEAM-030", mode);
         sys_error_route(
             ArgRegs {
                 rcx: fmt,
@@ -311,47 +309,67 @@ mod tests {
     }
 
     #[test]
-    fn class_name_is_error_text_as_format() {
-        assert_eq!(
-            SysErrorFormatClass::ErrorTextAsFormat.name(),
-            "error-text-as-format"
-        );
-    }
-
-    #[test]
     fn steam_030_switch_matches_id() {
         assert_eq!(registry::STEAM_030.id(), "STEAM-030");
     }
 
+    #[cfg(windows)]
     #[test]
-    fn the_registered_switch_reissues_the_global() {
-        let out = sys_error_route(
-            ArgRegs {
-                rcx: GLOBAL,
-                rdx: OTHER_ARG,
-            },
-            BOTH,
-            LITERAL,
-            |ev| sanitized(&registry::STEAM_030, ev, &CountOnly),
-        );
+    fn the_detour_passes_every_argument_on_and_needs_an_original() {
+        use crate::hooks::Slot as _;
+        use std::sync::Mutex;
+        type Ints = unsafe extern "system" fn(usize, usize, usize, usize, usize, usize);
+        type Floats = unsafe extern "system" fn(f64, f64, f64, f64, f64, f64);
+        static INTS: Mutex<Vec<[usize; 6]>> = Mutex::new(Vec::new());
+        static FLOATS: Mutex<Vec<[f64; 6]>> = Mutex::new(Vec::new());
+        unsafe extern "system" fn ints(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) {
+            INTS.lock().unwrap().push([a, b, c, d, e, f]);
+        }
+        unsafe extern "system" fn floats(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) {
+            FLOATS.lock().unwrap().push([a, b, c, d, e, f]);
+        }
+        let detour = hk_sys_error as SysErrorFn;
+        // SAFETY: the detour only passes on what it was called with, so it takes the fake's type.
+        let (as_ints, as_floats) = unsafe {
+            (
+                core::mem::transmute::<SysErrorFn, Ints>(detour),
+                core::mem::transmute::<SysErrorFn, Floats>(detour),
+            )
+        };
+        // SAFETY: each fake is published for a call of its own type, and null clears the slot.
+        unsafe {
+            SYS_ERROR.publish(ints as Ints as *mut _);
+            as_ints(0x11, 0x22, 0x33, 0x44, 0x55, 0x66);
+            SYS_ERROR.publish(floats as Floats as *mut _);
+            as_floats(1.5, 2.5, 3.5, 4.5, 5.5, 6.5);
+            SYS_ERROR.publish(core::ptr::null_mut());
+            as_ints(1, 2, 3, 4, 5, 6);
+        }
         assert_eq!(
-            out,
-            ArgRegs {
-                rcx: LITERAL,
-                rdx: GLOBAL
-            }
+            *INTS.lock().unwrap(),
+            [[0x11, 0x22, 0x33, 0x44, 0x55, 0x66]]
         );
+        assert_eq!(*FLOATS.lock().unwrap(), [[1.5, 2.5, 3.5, 4.5, 5.5, 6.5]]);
     }
 
     proptest! {
         #[test]
         fn steam_030_route_never_panics(
-            rcx in any::<usize>(),
+            from in 0..5usize,
+            any_rcx in any::<usize>(),
             rdx in any::<usize>(),
-            globals in any::<Globals>(),
+            globals in prop::array::uniform2(
+                prop_oneof![1 => Just(None), 1 => Just(Some(0)), 4 => any::<usize>().prop_map(Some)],
+            ),
             literal in any::<usize>(),
             apply in any::<bool>(),
         ) {
+            let rcx = match from {
+                0 | 1 => globals[from].unwrap_or(0),
+                2 => globals[0].unwrap_or(0).wrapping_add(1),
+                3 => 0,
+                _ => any_rcx,
+            };
             let regs = ArgRegs { rcx, rdx };
             let out = sys_error_route(regs, globals, literal, |_| apply);
             let hit = apply && globals.iter().flatten().any(|&g| g != 0 && g == rcx);

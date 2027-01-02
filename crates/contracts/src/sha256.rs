@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use zeroize::Zeroize as _;
+
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -19,8 +21,7 @@ const H0: [u32; 8] = [
 const BLOCK: usize = 64;
 
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
-fn compress(state: &mut [u32; 8], block: &[u8; BLOCK]) {
-    let mut w = [0u32; 64];
+fn compress(state: &mut [u32; 8], w: &mut [u32; 64], block: &[u8; BLOCK]) {
     for (wi, chunk) in w.iter_mut().zip(block.as_chunks::<4>().0) {
         *wi = u32::from_be_bytes(*chunk);
     }
@@ -33,14 +34,14 @@ fn compress(state: &mut [u32; 8], block: &[u8; BLOCK]) {
             .wrapping_add(s1);
     }
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-    for (k, wi) in K.iter().zip(w) {
+    for (k, wi) in K.iter().zip(w.iter()) {
         let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
         let ch = (e & f) ^ (!e & g);
         let t1 = h
             .wrapping_add(s1)
             .wrapping_add(ch)
             .wrapping_add(*k)
-            .wrapping_add(wi);
+            .wrapping_add(*wi);
         let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
         let maj = (a & b) ^ (a & c) ^ (b & c);
         let t2 = s0.wrapping_add(maj);
@@ -58,10 +59,10 @@ fn compress(state: &mut [u32; 8], block: &[u8; BLOCK]) {
     }
 }
 
-#[derive(Clone)]
 pub struct Sha256 {
     state: [u32; 8],
     buf: [u8; BLOCK],
+    schedule: [u32; 64],
     buffered: usize,
     total: u64,
 }
@@ -77,6 +78,7 @@ impl Sha256 {
         Self {
             state: H0,
             buf: [0; BLOCK],
+            schedule: [0; 64],
             buffered: 0,
             total: 0,
         }
@@ -98,13 +100,12 @@ impl Sha256 {
             if self.buffered < BLOCK {
                 return;
             }
-            let block = self.buf;
-            compress(&mut self.state, &block);
+            compress(&mut self.state, &mut self.schedule, &self.buf);
             self.buffered = 0;
         }
         let (blocks, rest) = data.as_chunks::<BLOCK>();
         for block in blocks {
-            compress(&mut self.state, block);
+            compress(&mut self.state, &mut self.schedule, block);
         }
         if let Some(dst) = self.buf.get_mut(..rest.len()) {
             dst.copy_from_slice(rest);
@@ -112,30 +113,35 @@ impl Sha256 {
         self.buffered = rest.len();
     }
 
-    pub fn finish(mut self) -> [u8; 32] {
+    /// The digest. Wipes the input and starts over.
+    pub fn finish(&mut self) -> [u8; 32] {
+        const LEN_AT: usize = BLOCK - 8;
         let bits = self.total.wrapping_mul(8);
-        let mut tail = [0u8; 2 * BLOCK];
-        if let Some(dst) = tail.get_mut(..self.buffered) {
-            dst.copy_from_slice(self.buf.get(..self.buffered).unwrap_or(&[]));
+        if let Some((end, rest)) = self
+            .buf
+            .get_mut(self.buffered..)
+            .and_then(<[u8]>::split_first_mut)
+        {
+            *end = 0x80;
+            rest.fill(0);
         }
-        if let Some(b) = tail.get_mut(self.buffered) {
-            *b = 0x80;
+        if self.buffered >= LEN_AT {
+            compress(&mut self.state, &mut self.schedule, &self.buf);
+            self.buf.fill(0);
         }
-        let tail_len = if self.buffered < BLOCK - 8 {
-            BLOCK
-        } else {
-            2 * BLOCK
-        };
-        if let Some(len) = tail.get_mut(tail_len.saturating_sub(8)..tail_len) {
-            len.copy_from_slice(&bits.to_be_bytes());
+        if let Some(len) = self.buf.last_chunk_mut::<8>() {
+            *len = bits.to_be_bytes();
         }
-        for block in tail.as_chunks::<BLOCK>().0.iter().take(tail_len / BLOCK) {
-            compress(&mut self.state, block);
-        }
+        compress(&mut self.state, &mut self.schedule, &self.buf);
         let mut out = [0u8; 32];
         for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
             o.copy_from_slice(&s.to_be_bytes());
         }
+        self.buf.zeroize();
+        self.schedule.zeroize();
+        self.state = H0;
+        self.buffered = 0;
+        self.total = 0;
         out
     }
 }
@@ -193,6 +199,20 @@ mod tests {
             ),
         ] {
             assert_eq!(hex(sha256(&vec![b'a'; n])), want, "length {n}");
+        }
+    }
+
+    #[test]
+    fn finish_wipes_the_input_and_starts_over() {
+        for n in [1, 55, 56, 63, 64, 65, 130] {
+            let data = vec![b'p'; n];
+            let mut h = Sha256::new();
+            h.update(&data);
+            let first = h.finish();
+            assert_eq!(h.buf, [0; BLOCK], "length {n}");
+            assert_eq!(h.schedule, [0; 64], "length {n}");
+            h.update(&data);
+            assert_eq!(h.finish(), first, "length {n}");
         }
     }
 

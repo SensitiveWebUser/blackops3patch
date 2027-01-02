@@ -4,9 +4,9 @@
 use game_data::layout::asset_stream as layout;
 use game_data::{Memory, MemoryExt};
 
+use crate::game::asset_stream::read_block;
 use crate::hooks::Hook;
 use crate::protections::steam::asset_pointer::AssetPointer;
-use crate::protections::steam::asset_stream::Block;
 
 pub type ResolveFn = unsafe extern "system" fn(usize);
 
@@ -26,22 +26,11 @@ pub fn describe(
 ) -> Option<AssetPointer> {
     let v = mem.u64(stored).ok()?.wrapping_sub(1);
     let index = u32::try_from(v >> layout::STORED_BLOCK_SHIFT).ok()?;
-    let block = || {
-        let n = usize::try_from(index)
-            .ok()
-            .filter(|&n| n < layout::BLOCKS)?;
-        let table = mem.ptr(blocks).ok().filter(|&t| t != 0)?;
-        let at = n.checked_mul(layout::BLOCK_STRIDE)?.checked_add(table)?;
-        Some(Block {
-            base: mem.ptr(at.checked_add(layout::BLOCK_BASE)?).ok()?,
-            size: mem.u64(at.checked_add(layout::BLOCK_SIZE)?).ok()?,
-        })
-    };
     Some(AssetPointer {
         index,
         offset: v & layout::STORED_OFFSET_MASK,
         reads,
-        block: block(),
+        block: read_block(mem, blocks, index),
     })
 }
 
@@ -97,9 +86,9 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hooks::Slot;
     use crate::protections::Protection;
     use crate::protections::steam::asset_pointer::{AssetPointerClass, AssetPointers};
+    use crate::protections::steam::asset_stream::Block;
     use game_data::memory::fake::FakeMemory;
 
     const BLOCKS: usize = 0x1000;
@@ -182,17 +171,6 @@ mod tests {
                 AssetPointers::inspect(&p).map(|e| e.class),
                 Some(AssetPointerClass::NoBlock)
             );
-        }
-    }
-
-    #[test]
-    fn the_hooks_target_the_resolvers_and_are_not_protective() {
-        for (hook, rva) in [
-            (&RESOLVE_ADDRESS, game_data::addr::LOAD_RESOLVE_ADDRESS),
-            (&RESOLVE_ALIAS, game_data::addr::LOAD_RESOLVE_ALIAS),
-        ] {
-            assert_eq!(hook.target(), rva);
-            assert!(!Slot::protective(hook));
         }
     }
 }

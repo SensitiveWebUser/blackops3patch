@@ -9,14 +9,7 @@ use anyhow::{Context, Result, bail};
 use crate::notices::{self, NOTICE_FILE, Package, Packages, UNKNOWN};
 use crate::{Workspace, capture, plan, report, source_checks};
 
-const SKIPPED_DIRS: [&str; 6] = [
-    "src",
-    "tests",
-    "examples",
-    "benches",
-    "docs",
-    "node_modules",
-];
+const SKIPPED_DIRS: [&str; 5] = ["tests", "examples", "benches", "docs", "node_modules"];
 
 impl Workspace {
     fn shipped_crates(&self) -> Result<BTreeSet<Package>> {
@@ -32,7 +25,7 @@ impl Workspace {
 
     fn ui_runtime(&self) -> Result<BTreeSet<Package>> {
         let lock = self.read_text(&format!("{}/bun.lock", plan::UI_DIR))?;
-        Ok(notices::bun_runtime(&lock).into_iter().collect())
+        notices::bun_runtime(&lock).map_err(anyhow::Error::msg)
     }
 
     pub(crate) fn notice_problems(&self) -> Result<Vec<String>> {
@@ -48,21 +41,8 @@ impl Workspace {
         let mut acc = Accum::default();
         let c = self.crate_entries(&registry_dirs()?, &mut acc)?;
         let b = self.js_entries(&mut acc)?;
-        let Accum {
-            texts,
-            missing,
-            mut details,
-            unknown,
-        } = acc;
-        let texts = notices::fold_standard(texts);
-        let missing: BTreeMap<Package, String> = missing
-            .into_iter()
-            .map(|p| {
-                let d = details.remove(&p).unwrap_or_default();
-                (p, d)
-            })
-            .collect();
-        let text = notices::render(&c, &b, &texts, &missing);
+        let texts = notices::fold_standard(acc.texts);
+        let text = notices::render(&c, &b, &texts, &acc.missing);
         let path = self.root.join(NOTICE_FILE);
         std::fs::write(&path, &text).with_context(|| format!("writing {}", path.display()))?;
         eprintln!(
@@ -72,9 +52,9 @@ impl Workspace {
             c.len(),
             b.len(),
             texts.len(),
-            missing.len()
+            acc.missing.len()
         );
-        report("licence lookup", &unknown)?;
+        report("licence lookup", &acc.unknown)?;
         let stale = self.notice_problems()?;
         if !stale.is_empty() {
             bail!("{}", stale.join("\n"));
@@ -164,8 +144,7 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
 #[derive(Default)]
 struct Accum {
     texts: BTreeMap<String, BTreeSet<Package>>,
-    missing: BTreeSet<Package>,
-    details: BTreeMap<Package, String>,
+    missing: BTreeMap<Package, String>,
     unknown: Vec<String>,
 }
 
@@ -178,11 +157,15 @@ impl Accum {
         by: &str,
         why: &str,
     ) -> Result<()> {
-        self.details.insert(
-            pkg.clone(),
-            format!("{}; copyright its authors{by}", licence.unwrap_or(UNKNOWN)),
-        );
-        collect(dir, pkg, &mut self.texts, &mut self.missing)?;
+        let found = match dir {
+            Some(dir) => collect(dir, pkg, &mut self.texts)?,
+            None => false,
+        };
+        if !found {
+            let licence = licence.unwrap_or(UNKNOWN);
+            let detail = format!("{licence}; copyright its authors{by}");
+            self.missing.insert(pkg.clone(), detail);
+        }
         if licence.is_none() {
             self.unknown.push(format!("{} {}: {why}", pkg.0, pkg.1));
         }
@@ -190,19 +173,16 @@ impl Accum {
     }
 }
 
+/// Adds the licence files in the package folder `dir` to `texts`: at the top, one folder down, and
+/// anywhere under `src`. Returns whether it has one.
 fn collect(
-    dir: Option<&Path>,
+    dir: &Path,
     pkg: &Package,
     texts: &mut BTreeMap<String, BTreeSet<Package>>,
-    missing: &mut BTreeSet<Package>,
-) -> Result<()> {
-    let Some(dir) = dir else {
-        missing.insert(pkg.clone());
-        return Ok(());
-    };
+) -> Result<bool> {
     let mut found = false;
-    let mut dirs = vec![(dir.to_path_buf(), 0)];
-    while let Some((d, depth)) = dirs.pop() {
+    let mut dirs = vec![(dir.to_path_buf(), true)];
+    while let Some((d, descend)) = dirs.pop() {
         let rd = std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))?;
         let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
         entries.sort();
@@ -212,8 +192,8 @@ fn collect(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if p.is_dir() {
-                if depth == 0 && !name.starts_with('.') && !SKIPPED_DIRS.contains(&name.as_str()) {
-                    dirs.push((p, 1));
+                if descend && !name.starts_with('.') && !SKIPPED_DIRS.contains(&name.as_str()) {
+                    dirs.push((p, d != dir || name == "src"));
                 }
             } else if notices::is_licence_file(&name)
                 && let Ok(t) = std::fs::read_to_string(&p)
@@ -226,21 +206,11 @@ fn collect(
             }
         }
     }
-    if !found {
-        missing.insert(pkg.clone());
-    }
-    Ok(())
+    Ok(found)
 }
 
 fn registry_dirs() -> Result<Vec<PathBuf>> {
-    let home = std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(|h| Path::new(&h).join(".cargo"))
-        })
-        .context("no CARGO_HOME or HOME")?;
+    let home = crate::cargo_home(crate::ENV).context("no CARGO_HOME or HOME")?;
     let src = home.join("registry").join("src");
     let rd = std::fs::read_dir(&src).with_context(|| format!("reading {}", src.display()))?;
     Ok(rd
@@ -254,9 +224,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_licence_of_code_under_src_is_collected_at_any_depth() {
+        let root = crate::test_dir::TempDir::new("licences");
+        for file in [
+            "LICENSE",
+            "vendor/LICENSE",
+            "vendor/c/LICENSE",
+            "src/tables/LICENSE-UNICODE",
+            "src/a/b/LICENSE",
+            "tests/LICENSE",
+            ".git/LICENSE",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, file).unwrap();
+        }
+        let mut texts = BTreeMap::new();
+        assert!(collect(&root, &("a".to_owned(), "1".to_owned()), &mut texts).unwrap());
+        let found: Vec<&str> = texts.keys().map(String::as_str).collect();
+        assert_eq!(
+            found,
+            [
+                "LICENSE",
+                "src/a/b/LICENSE",
+                "src/tables/LICENSE-UNICODE",
+                "vendor/LICENSE"
+            ]
+        );
+    }
+
+    #[test]
     fn a_js_package_is_read_from_the_copy_with_its_version() {
-        let root = std::env::temp_dir().join(format!("xtask-notices-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::test_dir::TempDir::new("notices");
         for (dir, version) in [
             ("is", "17.0.2"),
             ("types/node_modules/is", "16.13.1"),
@@ -272,6 +271,5 @@ mod tests {
         assert_eq!(find("16.13.1"), Some(root.join("types/node_modules/is")));
         assert_eq!(find("15.0.0"), Some(root.join("@s/types/node_modules/is")));
         assert_eq!(find("1.0.0"), None);
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }

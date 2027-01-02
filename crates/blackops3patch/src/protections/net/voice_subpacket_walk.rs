@@ -9,8 +9,8 @@ fn is_client_slot(talker: u8) -> bool {
     usize::from(talker) < LOBBY_CLIENT_SLOTS
 }
 
-/// Walks the sub-packets as the dispatch does; true once a length byte or a sub-packet's end lies
-/// past `min(declared, data.len())`. A zero length stays in bounds here; NET-049 skips it.
+/// True when a length byte or a sub-packet ends past `min(declared, data.len())`. A zero length
+/// is in bounds.
 fn walks_past_declared(declared: u16, count: u8, data: &[u8]) -> bool {
     let limit = usize::from(declared).min(data.len());
     let mut off = 0usize;
@@ -53,14 +53,13 @@ impl Protection for VoiceSubpacketWalk {
         } else {
             return None;
         };
-        Some(Evidence { class, value: None })
+        Some(Evidence::of(class))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
     use game_data::layout::voice_packet::VOICE_DATA_CAP;
     use proptest::prelude::*;
 
@@ -94,15 +93,16 @@ mod tests {
     #[test]
     fn net_053_flags_the_hostile_input_class() {
         let (_, _, data) = packed(&[9]);
-        let ev = VoiceSubpacketWalk::inspect(&VoicePacketInput {
+        let got = VoiceSubpacketWalk::inspect(&VoicePacketInput {
             talker: 0,
             declared: 2,
             count: 1,
             data: &data,
-        })
-        .unwrap();
-        assert_eq!(ev.class, VoiceSubpacketWalkClass::PastDeclared);
-        assert_eq!(ev.value, None);
+        });
+        assert_eq!(
+            got,
+            Some(Evidence::of(VoiceSubpacketWalkClass::PastDeclared))
+        );
     }
 
     fn talker_class(talker: u8, lengths: &[u8]) -> Option<VoiceSubpacketWalkClass> {
@@ -194,43 +194,7 @@ mod tests {
         assert!(!flagged(4, 200, &zeros));
     }
 
-    #[test]
-    fn class_name_is_fixed() {
-        assert_eq!(
-            VoiceSubpacketWalkClass::PastDeclared.name(),
-            "voice-subpackets-past-declared-size"
-        );
-        assert_eq!(
-            VoiceSubpacketWalkClass::TalkerOutOfRange.name(),
-            "voice-talker-out-of-range"
-        );
-    }
-
-    #[test]
-    fn net_053_is_locked_to_enforce() {
-        use crate::protections::{Lock, Mode, Stage};
-        let sw = VoiceSubpacketWalk::switch();
-        assert_eq!(
-            (sw.stage(), sw.mode(), sw.lock()),
-            (Stage::Stable, Mode::Enforce, Lock::Enforce)
-        );
-    }
-
-    #[test]
-    fn net_053_switch_matches_id() {
-        assert_eq!(VoiceSubpacketWalk::switch().id(), VoiceSubpacketWalk::ID);
-    }
-
     proptest! {
-        #[test]
-        fn net_053_inspect_never_panics(
-            declared in any::<u16>(),
-            count in any::<u8>(),
-            bytes in prop::collection::vec(any::<u8>(), 0..256),
-        ) {
-            let _ = flagged(declared, count, &bytes);
-        }
-
         #[test]
         fn talker_flagged_iff_it_is_no_client_slot(
             talker in any::<u8>(),
@@ -271,11 +235,20 @@ mod tests {
 
         #[test]
         fn flagged_iff_the_walk_leaves_the_declared_data(
-            declared in 0u16..64,
-            count in any::<u8>(),
-            bytes in prop::collection::vec(any::<u8>(), 64),
+            count in prop_oneof![0..12u8, any::<u8>()],
+            bytes in prop_oneof![
+                prop::collection::vec(0..16u8, 0..256),
+                prop::collection::vec(any::<u8>(), 0..256),
+            ],
+            near_the_end in prop::option::of(-2..=2i32),
+            anywhere in prop_oneof![0..300u16, any::<u16>()],
         ) {
-            let limit = usize::from(declared);
+            let end = (0..count).try_fold(0usize, |off, _| Some(off + usize::from(*bytes.get(off)?)));
+            let declared = end
+                .zip(near_the_end)
+                .and_then(|(end, d)| u16::try_from(i32::try_from(end).ok()? + d).ok())
+                .unwrap_or(anywhere);
+            let limit = usize::from(declared).min(bytes.len());
             let (mut off, mut out) = (0usize, false);
             for _ in 0..count {
                 if off >= limit {

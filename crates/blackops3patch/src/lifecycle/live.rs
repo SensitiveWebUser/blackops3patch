@@ -8,6 +8,15 @@ pub struct Live;
 
 static INCOMING_VOICE: AtomicBool = AtomicBool::new(false);
 
+impl InstallLog for Live {
+    fn log(&self, level: Level, line: fmt::Arguments<'_>) {
+        logging::log!(level, "{line}");
+    }
+    fn log_always(&self, level: Level, line: fmt::Arguments<'_>) {
+        logging::always!(level, "{line}");
+    }
+}
+
 impl Activation for Live {
     fn install_logging_and_read_early_conf(&self) -> contracts::protect::Overrides {
         crate::paths::create_data_dir();
@@ -30,12 +39,6 @@ impl Activation for Live {
             &crate::protections::LiveTelemetry,
         );
     }
-    fn log(&self, level: Level, line: fmt::Arguments<'_>) {
-        logging::log!(level, "{line}");
-    }
-    fn log_always(&self, level: Level, line: fmt::Arguments<'_>) {
-        logging::always!(level, "{line}");
-    }
     fn log_on(&self) -> bool {
         logging::enabled()
     }
@@ -43,7 +46,7 @@ impl Activation for Live {
         use windows_sys::Win32::System::Threading::{
             ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
         };
-        // SAFETY: our own process pseudo-handle. A refusal leaves the usual priority.
+        // SAFETY: the pseudo-handle of our own process is always valid.
         let _ = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) };
     }
     fn minhook_init(&self) -> Result<(), MhStatus> {
@@ -127,14 +130,8 @@ impl Activation for Live {
 }
 
 impl Protect for Live {
-    fn log(&self, level: Level, line: fmt::Arguments<'_>) {
-        logging::log!(level, "{line}");
-    }
-    fn log_always(&self, level: Level, line: fmt::Arguments<'_>) {
-        logging::always!(level, "{line}");
-    }
     fn write_name_to_game(&self) {
-        crate::settings::write_name(&SETTINGS, &crate::exports::LiveEffects);
+        crate::settings::write_name(&SETTINGS, &crate::settings::live::LiveEffects);
     }
     fn install_iat_hook(&self) -> bool {
         GAME.get().is_some_and(crate::steam::install_iat)
@@ -157,15 +154,8 @@ impl Protect for Live {
     fn game_one_shots(&self, allow_incoming_voice: bool) {
         game_writes::one_shots(allow_incoming_voice);
     }
-    fn start_peer_auth(&self) -> bool {
-        match GAME.get() {
-            Some(_) => crate::net::auth::start(),
-            None => {
-                logging::warn!("install: peer authentication not started: game not resolved");
-                crate::net::auth::mark_unavailable();
-                false
-            }
-        }
+    fn start_peer_auth(&self, open: bool) -> bool {
+        crate::net::auth::start(open)
     }
     fn mark_peer_auth_unavailable(&self) {
         crate::net::auth::mark_unavailable();
@@ -173,8 +163,11 @@ impl Protect for Live {
     fn install_dedicated(&self, hooks: &crate::hooks::Report) -> bool {
         crate::net::auth::dedicated::install(|n| hooks.is_live(n))
     }
-    fn start_config_watcher(&self) -> bool {
-        let started = crate::config_watch::live::start();
+    fn load_settings(&self) -> (Conf, ConfWatch) {
+        crate::config_watch::live::load()
+    }
+    fn start_config_watcher(&self, loaded: (Conf, ConfWatch)) -> bool {
+        let started = crate::config_watch::live::start(loaded);
         #[cfg(feature = "devdump")]
         crate::hang::start();
         started
@@ -205,6 +198,9 @@ impl Protect for Live {
         ARXAN.maintenance_pending()
     }
     fn protection_mode(&self, id: &str) -> Option<crate::protections::Mode> {
+        if id == crate::protections::registry::CFG_017.id() {
+            return Some(crate::image_load_policy::live::mode_at_start());
+        }
         crate::protections::registry::REGISTRY
             .iter()
             .find(|s| s.id() == id)
@@ -213,23 +209,23 @@ impl Protect for Live {
 }
 
 pub(crate) mod game_writes {
-    use core::ffi::c_char;
-
     use game_data::{MemoryExt, addr};
 
     use crate::hooks::game_fn;
     use crate::mem::ProbedMemory;
+    use crate::net::dvar_write::DvarSetFromStringByNameFn;
     use crate::state::GAME;
 
     pub fn name_to_game(name: &[u8]) {
+        use game_data::layout::player::{NAME_CAPACITY, NAME_OFFSET, NAME_SITES};
+        let name = crate::lifecycle::writes::clip_name(name);
         let Some(game) = GAME.get() else {
             return;
         };
-        for site in game_data::layout::player::NAME_SITES {
-            let fits = name.get(..site.capacity.saturating_sub(1)).unwrap_or(name);
+        for site in NAME_SITES {
             let at = game.addr(site.global).wrapping_add(site.offset);
-            // SAFETY: `site.capacity` writable game bytes; `fits` and its NUL stay inside them.
-            unsafe { crate::mem::write_c_string(at, fits) };
+            // SAFETY: every site has at least `NAME_CAPACITY` writable game bytes; the clipped name and its NUL fit.
+            unsafe { crate::mem::write_c_string(at, name) };
         }
         let slot = game.addr(addr::S_PLAYER_DATA_PTR);
         let Ok(player) = ProbedMemory.ptr(slot) else {
@@ -238,9 +234,8 @@ pub(crate) mod game_writes {
         if player == 0 {
             return;
         }
-        use game_data::layout::player::{NAME_CAPACITY, NAME_OFFSET};
         let at = player.wrapping_add(NAME_OFFSET);
-        // SAFETY: the game's live player-data object; its name field is `NAME_CAPACITY` bytes.
+        // SAFETY: the game's live player-data object; the clipped name and its NUL fit its `NAME_CAPACITY`-byte name field.
         unsafe {
             core::ptr::write_bytes(at as *mut u8, 0, NAME_CAPACITY);
             crate::mem::write_c_string(at, name);
@@ -248,13 +243,11 @@ pub(crate) mod game_writes {
     }
 
     type CreateLobbyFn = unsafe extern "system" fn(i64);
-    type DvarSetFromStringByNameFn =
-        unsafe extern "system" fn(*const c_char, *const c_char, u8) -> usize;
 
     fn clear_dvar_flags(game: &game_data::Game, rva: game_data::Rva) {
         let dvar = match ProbedMemory.ptr(game.addr(rva)) {
             Ok(p) if p != 0 => p,
-            _ => crate::mem::raise_access_violation("install: dvar pointer"),
+            _ => crate::mem::raise_access_violation(),
         };
         // SAFETY: the game's dvar object; its flags dword is at `layout::dvar::FLAGS`.
         unsafe {

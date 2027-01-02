@@ -143,13 +143,30 @@ fn cfg_011_traversal_and_odd_mod_names_are_no_mod() {
     assert!(is_safe_mod_name(b"zm_mod-1_x"));
 }
 
+const SAFE_NAME_BYTES: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+
+fn mod_name() -> impl Strategy<Value = Vec<u8>> {
+    let safe = || {
+        prop_oneof![0..80usize, 62..66usize]
+            .prop_flat_map(|len| prop::collection::vec(prop::sample::select(SAFE_NAME_BYTES), len))
+    };
+    prop_oneof![
+        prop::collection::vec(any::<u8>(), 0..80),
+        safe(),
+        (safe(), any::<prop::sample::Index>(), any::<u8>()).prop_map(|(mut name, at, byte)| {
+            name.insert(at.index(name.len() + 1), byte);
+            name
+        }),
+    ]
+}
+
 proptest! {
     #[test]
-    fn cfg_011_a_safe_name_is_one_path_component(name in prop::collection::vec(any::<u8>(), 0..80)) {
-        if crate::lua::mod_name::is_safe_mod_name(&name) {
-            prop_assert!((1..64).contains(&name.len()));
-            prop_assert!(name.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-'));
-        }
+    fn cfg_011_a_safe_name_is_one_path_component(name in mod_name()) {
+        prop_assert_eq!(
+            crate::lua::mod_name::is_safe_mod_name(&name),
+            (1..64).contains(&name.len()) && name.iter().all(|c| SAFE_NAME_BYTES.contains(c))
+        );
     }
 }
 
@@ -188,7 +205,7 @@ proptest! {
         match classify_opt(Some(&g), &f) {
             Decision::Redirect(r) => {
                 prop_assert_eq!(code, AV);
-                prop_assert!(r.faults.iter().any(|a| a.0 == rva));
+                prop_assert!(r.redirect.faults.iter().any(|a| a.0 == rva));
             }
             Decision::ScriptError | Decision::Dump { .. } | Decision::NotHandled => {}
         }

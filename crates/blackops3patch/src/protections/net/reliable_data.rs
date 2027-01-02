@@ -59,19 +59,14 @@ impl Protection for ReliableData {
 
     // NET-050: Leader-only lobby commands from someone who is not the leader.
     fn inspect(i: &ReliableDataInput) -> Option<Evidence<ReliableDataClass>> {
-        non_leader_uses_authority_bit(i.parse_ok, i.datamask, i.session_leader, i.sender).then_some(
-            Evidence {
-                class: class_for(i.datamask),
-                value: None,
-            },
-        )
+        non_leader_uses_authority_bit(i.parse_ok, i.datamask, i.session_leader, i.sender)
+            .then_some(Evidence::of(class_for(i.datamask)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
     use proptest::prelude::*;
 
     const LEADER: u64 = 0x0110_0000_0000_0001;
@@ -100,9 +95,11 @@ mod tests {
 
     #[test]
     fn a_non_leader_disconnect_bit_is_flagged() {
-        let ev = ReliableData::inspect(&input(true, DISCONNECT_BIT, LEADER, MEMBER)).unwrap();
-        assert_eq!(ev.class, ReliableDataClass::NonLeaderDisconnect);
-        assert_eq!(ev.value, None);
+        let got = ReliableData::inspect(&input(true, DISCONNECT_BIT, LEADER, MEMBER));
+        assert_eq!(
+            got,
+            Some(Evidence::of(ReliableDataClass::NonLeaderDisconnect))
+        );
     }
 
     #[test]
@@ -147,49 +144,25 @@ mod tests {
         assert!(!flagged(input(false, DISCONNECT_BIT, LEADER, MEMBER)));
     }
 
-    #[test]
-    fn class_names_are_one_per_authority_bit() {
-        assert_eq!(
-            ReliableDataClass::NonLeaderDisconnect.name(),
-            "reliable-data-non-leader-disconnect"
-        );
-        assert_eq!(
-            ReliableDataClass::NonLeaderActivity.name(),
-            "reliable-data-non-leader-activity"
-        );
-        assert_eq!(
-            ReliableDataClass::NonLeaderPlatformSession.name(),
-            "reliable-data-non-leader-platform-session"
-        );
-    }
-
-    #[test]
-    fn net_050_switch_matches_id() {
-        assert_eq!(ReliableData::switch().id(), ReliableData::ID);
-    }
-
     proptest! {
         #[test]
-        fn net_050_inspect_never_panics(
+        fn net_050_flags_iff_a_non_leader_sets_an_authority_bit(
             parse_ok in any::<bool>(),
             datamask in any::<u32>(),
             leader in prop_oneof![Just(0u64), Just(LEADER), any::<u64>()],
             sender in prop_oneof![Just(LEADER), Just(MEMBER), any::<u64>()],
         ) {
+            let judged = parse_ok && leader != 0 && sender != leader;
+            let want = [
+                (DISCONNECT_BIT, ReliableDataClass::NonLeaderDisconnect),
+                (LEADER_ACTIVITY_BIT, ReliableDataClass::NonLeaderActivity),
+                (PLATFORM_SESSION_BIT, ReliableDataClass::NonLeaderPlatformSession),
+            ]
+            .into_iter()
+            .find(|(bit, _)| judged && datamask & bit != 0)
+            .map(|(_, class)| class);
             let ev = ReliableData::inspect(&input(parse_ok, datamask, leader, sender));
-            if !parse_ok || leader == 0 || sender == leader || datamask & LEADER_AUTHORITY_BITS == 0 {
-                prop_assert!(ev.is_none());
-            }
-            let bare = ReliableData::inspect(&input(parse_ok, datamask & LEADER_AUTHORITY_BITS, leader, sender));
-            prop_assert_eq!(ev, bare);
-            if let Some(ev) = ev {
-                let bit = match ev.class {
-                    ReliableDataClass::NonLeaderDisconnect => DISCONNECT_BIT,
-                    ReliableDataClass::NonLeaderActivity => LEADER_ACTIVITY_BIT,
-                    ReliableDataClass::NonLeaderPlatformSession => PLATFORM_SESSION_BIT,
-                };
-                prop_assert!(datamask & bit != 0);
-            }
+            prop_assert_eq!(ev.map(|e| e.class), want);
         }
     }
 }

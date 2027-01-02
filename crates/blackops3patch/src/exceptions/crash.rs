@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use core::fmt::{Display, Formatter, Write};
+
 use contracts::crashlog as fmt;
 use contracts::files::{GAME_EXE, PATCH_DLL, PROXY_DLL};
 
+use crate::paths::file_name;
 use crate::protections::Switch;
 
 pub trait LineOut {
@@ -95,7 +98,8 @@ const STATUS_STACK_BUFFER_OVERRUN: u32 = 0xC000_0409;
 const STATUS_BREAKPOINT: u32 = 0x8000_0003;
 const STATUS_SINGLE_STEP: u32 = 0x8000_0004;
 
-pub fn stack_len_for(code: u32) -> usize {
+#[cfg(feature = "devdump")]
+fn stack_len_for(code: u32) -> usize {
     if code == STATUS_ILLEGAL_INSTRUCTION {
         0x1200
     } else {
@@ -157,7 +161,7 @@ impl<const N: usize> Line<N> {
         self
     }
 
-    /// Control bytes become spaces, so game text cannot end the line early or forge one.
+    /// Control bytes become spaces: game text must never end a line or start one.
     fn push_text(&mut self, bytes: &[u8]) -> &mut Self {
         for &b in bytes {
             self.push(&[if b.is_ascii_control() { b' ' } else { b }]);
@@ -165,29 +169,9 @@ impl<const N: usize> Line<N> {
         self
     }
 
-    #[cfg(feature = "devdump")]
-    fn p(&mut self, v: u64) -> &mut Self {
-        self.push(&hex(v, b"0123456789ABCDEF"))
-    }
-
-    fn x(&mut self, v: u64) -> &mut Self {
-        let digits = hex(v, b"0123456789abcdef");
-        let first = digits
-            .iter()
-            .position(|&d| d != b'0')
-            .unwrap_or(digits.len().saturating_sub(1));
-        self.push(b"0x").push(digits.get(first..).unwrap_or(b"0"))
-    }
-
-    fn code(&mut self, v: u32) -> &mut Self {
-        let digits = hex(u64::from(v), b"0123456789ABCDEF");
-        self.push(digits.get(8..).unwrap_or(b"0"))
-    }
-
-    fn dec(&mut self, v: u64, width: usize) -> &mut Self {
-        let (d, start) = decimal(v);
-        let start = start.min(d.len().saturating_sub(width));
-        self.push(d.get(start..).unwrap_or(b"0"))
+    fn print(&mut self, args: core::fmt::Arguments<'_>) -> &mut Self {
+        let _ = self.write_fmt(args);
+        self
     }
 
     fn crlf(&mut self) -> &mut Self {
@@ -200,30 +184,27 @@ impl<const N: usize> Line<N> {
     }
 }
 
-fn hex(v: u64, alphabet: &[u8; 16]) -> [u8; 16] {
-    let mut d = [b'0'; 16];
-    for (i, slot) in d.iter_mut().rev().enumerate() {
-        let shift = u32::try_from(i.wrapping_mul(4)).unwrap_or(0);
-        let nibble = usize::try_from(v.checked_shr(shift).unwrap_or(0) & 0xF).unwrap_or(0);
-        *slot = alphabet.get(nibble).copied().unwrap_or(b'0');
+impl<const N: usize> Write for Line<N> {
+    /// Text that does not fit is dropped without an error, as in `push`.
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.push(s.as_bytes());
+        Ok(())
     }
-    d
 }
 
-fn decimal(mut v: u64) -> ([u8; 20], usize) {
-    let mut d = [b'0'; 20];
-    let mut at = d.len();
-    loop {
-        at = at.saturating_sub(1);
-        if let Some(slot) = d.get_mut(at) {
-            *slot = b'0'.wrapping_add(u8::try_from(v % 10).unwrap_or(0));
+struct OneLine<'a, W>(&'a mut W);
+
+impl<W: Write> Write for OneLine<'_, W> {
+    /// Control characters become spaces, as in `push_text`.
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for (i, part) in s.split(|c: char| c.is_ascii_control()).enumerate() {
+            if i != 0 {
+                self.0.write_str(" ")?;
+            }
+            self.0.write_str(part)?;
         }
-        v /= 10;
-        if v == 0 || at == 0 {
-            break;
-        }
+        Ok(())
     }
-    (d, at)
 }
 
 const SECS_PER_DAY: u64 = 86_400;
@@ -261,40 +242,27 @@ fn civil(secs: u64) -> (u64, u64, u64, u64, u64, u64) {
     (year, month, day, rem / 3_600, rem % 3_600 / 60, rem % 60)
 }
 
-fn push_entry_header<const N: usize>(l: &mut Line<N>, time: u64) {
-    let (y, mo, d, h, mi, s) = civil(time);
-    l.push(fmt::ENTRY_LEAD.as_bytes())
-        .dec(u64::from(fmt::FORMAT_VERSION), 1)
-        .push(b" ")
-        .dec(time, 1)
-        .push(b" (")
-        .dec(y, 4)
-        .push(b"-")
-        .dec(mo, 2)
-        .push(b"-")
-        .dec(d, 2)
-        .push(b" ")
-        .dec(h, 2)
-        .push(b":")
-        .dec(mi, 2)
-        .push(b":")
-        .dec(s, 2)
-        .push(b" UTC)");
+struct EntryLine(u64);
+
+impl Display for EntryLine {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        let (y, mo, d, h, mi, s) = civil(self.0);
+        write!(
+            f,
+            "{}{} {} ({y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} UTC)",
+            fmt::ENTRY_LEAD,
+            fmt::FORMAT_VERSION,
+            self.0
+        )
+    }
 }
 
 fn render_header(out: &mut impl LineOut, h: &CrashHeader) {
     let mut l = Line::<80>::new();
     l.push(h.version.as_bytes()).crlf().emit(out);
-    push_entry_header(&mut l, h.time);
-    l.crlf().emit(out);
-}
-
-/// A full path can carry the Windows user name, so only the last component is ever written.
-pub fn basename(path: &[u8]) -> &[u8] {
-    match path.iter().rposition(|&b| b == b'\\' || b == b'/') {
-        Some(i) => path.get(i.saturating_add(1)..).unwrap_or(&[]),
-        None => path,
-    }
+    l.print(format_args!("{}", EntryLine(h.time)))
+        .crlf()
+        .emit(out);
 }
 
 fn starts_with_ci(s: &[u8], prefix: &[u8]) -> bool {
@@ -349,6 +317,7 @@ pub struct Known<'a> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Culprit {
     pub found: bool,
+    pub unchecked: bool,
     pub name: ModuleName,
     pub offset: u64,
 }
@@ -368,7 +337,11 @@ pub fn find_culprit(
         *at = at.wrapping_add(8);
         Some(v)
     });
-    for value in core::iter::once(Some(rip)).chain(slots).map_while(|v| v) {
+    for (i, value) in core::iter::once(Some(rip)).chain(slots).enumerate() {
+        let Some(value) = value else {
+            out.unchecked |= i == 1;
+            break;
+        };
         let Some(base) = modules.code_image_base(value) else {
             continue;
         };
@@ -379,16 +352,18 @@ pub fn find_culprit(
             continue;
         }
         let Some(slot) = seen.get_mut(named) else {
+            out.unchecked = true;
             break;
         };
         *slot = base;
         named = named.saturating_add(1);
         out.name = ModuleName::default();
         if !modules.file_name(base, &mut out.name) {
+            out.unchecked = true;
             continue;
         }
         let path = out.name.as_bytes();
-        if is_windows_module(path, known.windows_dir) || is_ours_or_game(basename(path)) {
+        if is_windows_module(path, known.windows_dir) || is_ours_or_game(file_name(path)) {
             continue;
         }
         out.found = true;
@@ -409,59 +384,41 @@ pub struct CrashEntry {
     pub culprit: Culprit,
     pub regs: Regs,
     pub debug: DebugRegs,
-    pub stack_len: usize,
     pub fired: &'static [&'static Switch],
 }
 
 const FIRED_LINE_MAX: usize = 512;
 const FIRED_LINE_TAIL: usize = 6;
 
-/// Whole entries only, cut with ` ...`. Borrows the caller's buffer: this runs during a stack
-/// overflow, where a second 512-byte buffer would be new stack use.
+/// Whole entries only, cut with ` ...`.
 fn render_fired_line(l: &mut Line<FIRED_LINE_MAX>, out: &mut impl LineOut, fired: &[&Switch]) {
     l.len = 0;
-    let mut cut = false;
     for sw in fired {
         let n = sw.fired();
         if n == 0 {
             continue;
         }
         if l.len == 0 {
-            l.push(fmt::FIRED.trim_end().as_bytes());
+            l.push(fmt::FIRED.as_bytes());
         }
-        let (digits, start) = decimal(u64::from(n));
-        let digits = digits.get(start..).unwrap_or(b"0");
-        let need = 1usize
-            .saturating_add(sw.id().len())
-            .saturating_add(1)
-            .saturating_add(digits.len());
-        let room = FIRED_LINE_MAX
-            .saturating_sub(FIRED_LINE_TAIL)
-            .saturating_sub(l.len);
-        if need > room {
-            cut = true;
+        let whole = l.len;
+        l.print(format_args!(" {}={n}", sw.id()));
+        if l.len > FIRED_LINE_MAX.saturating_sub(FIRED_LINE_TAIL) {
+            l.len = whole;
+            l.push(b" ...");
             break;
         }
-        l.push(b" ")
-            .push(sw.id().as_bytes())
-            .push(b"=")
-            .push(digits);
     }
-    if l.len == 0 {
-        return;
+    if l.len != 0 {
+        l.crlf().emit(out);
     }
-    if cut {
-        l.push(b" ...");
-    }
-    l.crlf().emit(out);
 }
 
-/// The start of an entry. Written before the details are gathered, so a crash that breaks the
-/// gathering still leaves a trace.
+/// The start of an entry. Must be written before the details are gathered.
 pub fn render_crash_start(out: &mut impl LineOut, h: &CrashHeader, code: u32) {
     render_header(out, h);
     let mut l = Line::<80>::new();
-    l.push(fmt::EXCEPTION.as_bytes()).code(code);
+    l.print(format_args!("{}{code:08X}", fmt::EXCEPTION));
     let name = exception_name(code);
     if !name.is_empty() {
         l.push(b" ").push(name.as_bytes());
@@ -472,27 +429,29 @@ pub fn render_crash_start(out: &mut impl LineOut, h: &CrashHeader, code: u32) {
 pub fn render_crash_details(out: &mut impl LineOut, e: &CrashEntry, stack: &impl StackReader) {
     let mut l = Line::<FIRED_LINE_MAX>::new();
     l.push(fmt::MODULE.as_bytes());
-    let file = basename(e.module.as_bytes());
+    let file = file_name(e.module.as_bytes());
     if e.module_base != 0 && !file.is_empty() {
-        l.push_text(file)
-            .push(b"+")
-            .x(e.address.wrapping_sub(e.module_base));
+        l.push_text(file).print(format_args!(
+            "+{:#x}",
+            e.address.wrapping_sub(e.module_base)
+        ));
     } else {
-        l.push(b"unknown at ").x(e.address);
+        l.print(format_args!("unknown at {:#x}", e.address));
     }
     l.crlf().emit(out);
 
     l.push(fmt::CULPRIT.as_bytes());
     if e.culprit.found {
-        l.push_text(basename(e.culprit.name.as_bytes()))
-            .push(b"+")
-            .x(e.culprit.offset);
+        l.push_text(file_name(e.culprit.name.as_bytes()))
+            .print(format_args!("+{:#x}", e.culprit.offset));
+    } else if e.culprit.unchecked {
+        l.push(fmt::CULPRIT_UNCHECKED.as_bytes());
     } else {
         l.push(fmt::CULPRIT_NONE.as_bytes());
     }
     l.crlf().emit(out);
     render_fired_line(&mut l, out, e.fired);
-    render_recent(out);
+    render_recent(out, |f| logging::each_recent(f));
 
     #[cfg(feature = "devdump")]
     render_raw(&mut l, out, e, stack);
@@ -501,10 +460,10 @@ pub fn render_crash_details(out: &mut impl LineOut, e: &CrashEntry, stack: &impl
     out.write(b"\r\n");
 }
 
-/// What the log said just before, for a player who never turned the debug log on.
-fn render_recent(out: &mut impl LineOut) {
+/// The log's last lines before the crash, or nothing when there are none.
+fn render_recent(out: &mut impl LineOut, each: impl FnOnce(&mut dyn FnMut(&[u8]))) {
     let mut any = false;
-    logging::each_recent(|line| {
+    each(&mut |line| {
         if !core::mem::replace(&mut any, true) {
             out.write(fmt::RECENT.as_bytes());
             out.write(b"\r\n");
@@ -517,12 +476,11 @@ fn render_recent(out: &mut impl LineOut) {
 #[cfg(feature = "devdump")]
 pub fn render_hook_reached(out: &mut impl LineOut, address: u64, thread: u32) {
     let mut l = Line::<80>::new();
-    l.push(b"devdump: exception hook reached, fault at ")
-        .x(address)
-        .push(b", thread ")
-        .dec(u64::from(thread), 1)
-        .crlf()
-        .emit(out);
+    l.print(format_args!(
+        "devdump: exception hook reached, fault at {address:#x}, thread {thread}"
+    ))
+    .crlf()
+    .emit(out);
 }
 
 #[cfg(feature = "devdump")]
@@ -538,81 +496,71 @@ fn render_raw(
     stack: &impl StackReader,
 ) {
     out.write(RAW_NOTE);
-    l.push(b"Game: ").p(e.game_base).crlf().emit(out);
-    let r = &e.regs;
-    let d = &e.debug;
-    l.push(b"[")
-        .p(e.module_base)
-        .push(b"]Exception at (")
-        .p(e.address.wrapping_sub(e.module_base));
-    l.push(b") (RIP:")
-        .p(r.rip)
-        .push(b") (Rsp: ")
-        .p(r.rsp)
-        .push(b")")
+    l.print(format_args!("Game: {:016X}", e.game_base))
         .crlf()
         .emit(out);
-    let rows: [[(&[u8], u64); 4]; 5] = [
+    let r = &e.regs;
+    let d = &e.debug;
+    l.print(format_args!(
+        "[{:016X}]Exception at ({:016X}) (RIP:{:016X}) (Rsp: {:016X})",
+        e.module_base,
+        e.address.wrapping_sub(e.module_base),
+        r.rip,
+        r.rsp
+    ))
+    .crlf()
+    .emit(out);
+    let rows = [
+        [("Rcx", r.rcx), ("Rdx", r.rdx), ("R8", r.r8), ("R9", r.r9)],
         [
-            (b"Rcx", r.rcx),
-            (b"Rdx", r.rdx),
-            (b"R8", r.r8),
-            (b"R9", r.r9),
+            ("Rax", r.rax),
+            ("Rbx", r.rbx),
+            ("Rsi", r.rsi),
+            ("Rdi", r.rdi),
         ],
         [
-            (b"Rax", r.rax),
-            (b"Rbx", r.rbx),
-            (b"Rsi", r.rsi),
-            (b"Rdi", r.rdi),
+            ("R10", r.r10),
+            ("R11", r.r11),
+            ("R12", r.r12),
+            ("R13", r.r13),
         ],
         [
-            (b"R10", r.r10),
-            (b"R11", r.r11),
-            (b"R12", r.r12),
-            (b"R13", r.r13),
+            ("Rbp", r.rbp),
+            ("R14", r.r14),
+            ("R15", r.r15),
+            ("Dr7", d.dr7),
         ],
         [
-            (b"Rbp", r.rbp),
-            (b"R14", r.r14),
-            (b"R15", r.r15),
-            (b"Dr7", d.dr7),
-        ],
-        [
-            (b"Dr0", d.dr0),
-            (b"Dr1", d.dr1),
-            (b"Dr2", d.dr2),
-            (b"Dr3", d.dr3),
+            ("Dr0", d.dr0),
+            ("Dr1", d.dr1),
+            ("Dr2", d.dr2),
+            ("Dr3", d.dr3),
         ],
     ];
     for row in rows {
-        l.push(b"[").p(e.address).push(b"]");
+        l.print(format_args!("[{:016X}]", e.address));
         for (i, (name, v)) in row.iter().enumerate() {
-            if i != 0 {
-                l.push(b" ");
-            }
-            l.push(name).push(b": (").p(*v).push(b")");
+            let gap = if i == 0 { "" } else { " " };
+            l.print(format_args!("{gap}{name}: ({v:016X})"));
         }
         l.crlf().emit(out);
     }
-    for i in (0..e.stack_len).step_by(size_of::<[u64; 2]>()) {
+    for i in (0..stack_len_for(e.code)).step_by(size_of::<[u64; 2]>()) {
         let at = r.rsp.wrapping_add(i as u64);
         let pair = stack
             .read_u64(at)
             .zip(stack.read_u64(at.wrapping_add(size_of::<u64>() as u64)));
-        match pair {
-            Some((a, b)) => {
-                l.push(b"[").p(at).push(b"] ").p(a).push(b" ").p(b);
-                l.crlf().emit(out);
-            }
-            None => {
-                l.push(b"[")
-                    .p(at)
-                    .push(b"] <unreadable, stack dump truncated>")
-                    .crlf()
-                    .emit(out);
-                break;
-            }
-        }
+        let Some((a, b)) = pair else {
+            l.print(format_args!(
+                "[{at:016X}] <unreadable, stack dump truncated>"
+            ))
+            .crlf()
+            .emit(out);
+            break;
+        };
+        l.print(format_args!("[{at:016X}] {a:016X} {b:016X}"))
+            .crlf()
+            .emit(out);
     }
 }
 
@@ -624,18 +572,25 @@ pub fn render_script_fatal(
     message: &[u8],
 ) {
     render_header(out, h);
+    let script = if rcx != 0 {
+        fmt::SCRIPT_CLIENT
+    } else {
+        fmt::SCRIPT_SERVER
+    };
     let mut l = Line::<1200>::new();
     l.push(fmt::SCRIPT.as_bytes())
-        .push(if rcx != 0 { b"Client" } else { b"Server" })
+        .push(script.as_bytes())
         .crlf()
         .emit(out);
     l.push(fmt::SCRIPT_MESSAGE.as_bytes())
         .push_text(message)
         .crlf()
         .emit(out);
-    render_recent(out);
+    render_recent(out, |f| logging::each_recent(f));
     #[cfg(feature = "devdump")]
-    l.push(b"Script position: ").x(fs_value).crlf().emit(out);
+    l.print(format_args!("Script position: {fs_value:#x}"))
+        .crlf()
+        .emit(out);
     #[cfg(not(feature = "devdump"))]
     let _ = fs_value;
     out.write(b"\r\n");
@@ -648,17 +603,10 @@ pub fn render_panic_entry(
     line: u32,
     msg: core::fmt::Arguments<'_>,
 ) {
-    use core::fmt::Write as _;
-    let mut head = Line::<80>::new();
-    push_entry_header(&mut head, header.time);
-    let head = core::str::from_utf8(head.as_bytes()).unwrap_or("");
     let mut buf = logging::LineBuf::<512>::with_reserve(4);
-    let _ = write!(
-        buf,
-        "{}\r\n{head}\r\n{}{file}:{line}: {msg}",
-        header.version,
-        fmt::PANIC
-    );
+    let entry = EntryLine(header.time);
+    let _ = write!(buf, "{}\r\n{entry}\r\n{}", header.version, fmt::PANIC);
+    let _ = write!(OneLine(&mut buf), "{file}:{line}: {msg}");
     let _ = buf.push_reserved("\r\n\r\n");
     out.write(buf.as_bytes());
 }
@@ -666,9 +614,8 @@ pub fn render_panic_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::{
-        CountOnly, Evidence, InputClass, Lock, Mode, Protection, Stage, check,
-    };
+    use crate::protections::recording::switch;
+    use crate::protections::{CountOnly, Evidence, InputClass, Mode, Protection, check};
     use std::collections::BTreeMap;
 
     #[derive(Default)]
@@ -710,7 +657,6 @@ mod tests {
         }
     }
     impl Stack {
-        #[cfg_attr(not(feature = "devdump"), allow(dead_code))]
         fn readable(rsp: u64, len: u64) -> Self {
             Self((0..len).step_by(8).map(|i| (rsp + i, i)).collect())
         }
@@ -747,11 +693,11 @@ mod tests {
         fn file_name(&self, base: u64, out: &mut ModuleName) -> bool {
             self.lookups.set(self.lookups.get() + 1);
             match self.images.iter().find(|(b, _, _)| *b == base) {
-                Some((_, _, p)) => {
+                Some((_, _, p)) if !p.is_empty() => {
                     *out = module(p);
                     true
                 }
-                None => false,
+                _ => false,
             }
         }
     }
@@ -798,7 +744,6 @@ mod tests {
                 rip: 0x1_4123_4567,
             },
             debug: DebugRegs::default(),
-            stack_len: 0x400,
             fired: &[],
         }
     }
@@ -823,18 +768,10 @@ mod tests {
                 unreachable!("the test passes its own switch")
             }
             fn inspect(_: &()) -> Option<Evidence<Class>> {
-                Some(Evidence {
-                    class: Class,
-                    value: None,
-                })
+                Some(Evidence::of(Class))
             }
         }
-        let sw: &'static Switch = Box::leak(Box::new(Switch::new(
-            id,
-            Stage::Beta,
-            Mode::Observe,
-            Lock::Free,
-        )));
+        let sw: &'static Switch = Box::leak(Box::new(switch(id, Mode::Observe)));
         for _ in 0..n {
             let _ = check::<Fires>(sw, &(), &CountOnly);
         }
@@ -867,6 +804,7 @@ mod tests {
         let mut e = vector_entry();
         e.culprit = Culprit {
             found: true,
+            unchecked: false,
             name: module(r"C:\Users\Jane Doe\AppData\Local\Mods\injected.dll"),
             offset: 0xABC,
         };
@@ -952,15 +890,13 @@ Game: 0000000140000000
             assert!(pairs[63].starts_with("[00000000001501F0] 00000000000003F0 00000000000003F8"));
             let mut e = vector_entry();
             e.code = STATUS_ILLEGAL_INSTRUCTION;
-            e.stack_len = stack_len_for(e.code);
             let t = lf(&render(&e, &Stack::readable(RSP, 0x2000)));
             assert_eq!(t.lines().filter(|l| is_pair(l)).count(), 288);
         }
 
         #[test]
         fn truncation_names_the_pair_start_when_the_second_half_is_bad() {
-            let mut stack = Stack::readable(RSP, 0x18);
-            stack.0.remove(&(RSP + 0x18));
+            let stack = Stack::readable(RSP, 0x18);
             let t = lf(&render(&vector_entry(), &stack));
             assert!(
                 t.ends_with("[000000000014FE10] <unreadable, stack dump truncated>\n\n"),
@@ -974,12 +910,6 @@ Game: 0000000140000000
             render_script_fatal(&mut out, &header(0), 1, 0x1_4234_5678, b"x");
             assert!(out.text().contains("Script position: 0x142345678\r\n"));
         }
-    }
-
-    #[test]
-    fn stack_len_by_code() {
-        assert_eq!(stack_len_for(STATUS_ILLEGAL_INSTRUCTION), 0x1200);
-        assert_eq!(stack_len_for(EXCEPTION_ACCESS_VIOLATION), 0x400);
     }
 
     #[test]
@@ -1012,26 +942,15 @@ Game: 0000000140000000
     }
 
     #[test]
-    fn basename_takes_the_last_component() {
-        assert_eq!(basename(br"C:\Users\Jane\x.dll"), b"x.dll");
-        assert_eq!(basename(b"/home/jane/.steam/x.dll"), b"x.dll");
-        assert_eq!(basename(br"Z:\home\jane/mixed\y.dll"), b"y.dll");
-        assert_eq!(basename(b"plain.dll"), b"plain.dll");
-        assert_eq!(basename(br"C:\dir\"), b"");
-    }
-
-    #[test]
     fn exception_codes_and_dates() {
         assert_eq!(exception_name(0xC000_00FD), "stack overflow");
         assert_eq!(exception_name(0x1234), "");
         assert_eq!(civil(0), (1970, 1, 1, 0, 0, 0));
         assert_eq!(civil(951_782_400), (2000, 2, 29, 0, 0, 0));
         assert_eq!(civil(1_795_609_387), (2026, 11, 25, 12, 23, 7));
-        let mut l = Line::<80>::new();
-        push_entry_header(&mut l, 1_795_609_387);
         assert_eq!(
-            l.as_bytes(),
-            b"Crash log v2 1795609387 (2026-11-25 12:23:07 UTC)"
+            EntryLine(1_795_609_387).to_string(),
+            "Crash log v2 1795609387 (2026-11-25 12:23:07 UTC)"
         );
     }
 
@@ -1098,7 +1017,7 @@ Game: 0000000140000000
         );
         let c = find_culprit(GAME + 0x99, RSP, &stack, &t, &known);
         assert!(c.found);
-        assert_eq!(basename(c.name.as_bytes()), b"hook64.dll");
+        assert_eq!(file_name(c.name.as_bytes()), b"hook64.dll");
         assert_eq!(c.offset, 0x42);
         assert_eq!(t.lookups.get(), 3);
     }
@@ -1108,7 +1027,7 @@ Game: 0000000140000000
         let t = Table::new(&[(0x7FFA_0000, 0x10000, r"C:\Windows\System32\ntdll.dll")]);
         let stack = Stack::slots(RSP, &[GAME + 1, 0x7FFA_0001, 0x7FFA_0002]);
         let c = find_culprit(GAME, RSP, &stack, &t, &NO_KNOWN);
-        assert!(!c.found);
+        assert!(!c.found && !c.unchecked);
         assert_eq!(c.name.len, 0, "a rejected name is not carried out");
         assert_eq!(t.lookups.get(), 1);
         let mut e = vector_entry();
@@ -1132,8 +1051,31 @@ Game: 0000000140000000
         let mut values: Vec<u64> = (0..20).map(|i| 0x7FF0_0000 + i * 0x10000).collect();
         values.push(0x6000_0000);
         let c = find_culprit(0, RSP, &Stack::slots(RSP, &values), &t, &NO_KNOWN);
-        assert!(!c.found);
+        assert!(!c.found && c.unchecked);
         assert_eq!(t.lookups.get(), CULPRIT_CANDIDATES);
+    }
+
+    #[test]
+    fn a_module_without_a_name_is_never_called_none() {
+        let t = Table::new(&[(0x7FF0_0000, 0x10000, "")]);
+        let stack = Stack::slots(RSP, &[GAME + 1, 0x7FF0_0001]);
+        let c = find_culprit(GAME, RSP, &stack, &t, &NO_KNOWN);
+        assert!(!c.found && c.unchecked);
+        let mut e = vector_entry();
+        e.culprit = c;
+        let text = lf(&render(&e, &Stack::default()));
+        assert!(
+            text.contains("\nLikely culprit: unknown, not every module could be checked\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn only_a_stack_that_cannot_be_read_at_all_is_unchecked() {
+        let t = Table::new(&[]);
+        let of = |stack: &Stack| find_culprit(GAME, RSP, stack, &t, &NO_KNOWN).unchecked;
+        assert!(of(&Stack::default()));
+        assert!(!of(&Stack::slots(RSP, &[GAME])), "the end of a short stack");
     }
 
     #[test]
@@ -1223,6 +1165,46 @@ Game: 0000000140000000
     }
 
     #[test]
+    fn a_panic_message_adds_no_line() {
+        let entry = |file: &str, msg: &str| {
+            let mut out = Out::default();
+            render_panic_entry(&mut out, &header(0), file, 1, format_args!("{msg}"));
+            out.text()
+        };
+        let plain = entry("f.rs", "boom");
+        let forged = entry("f\n.rs", "left\r\nCrash log v2 forged\n\x1b[2J\0");
+        assert_eq!(forged.lines().count(), plain.lines().count());
+        assert!(
+            forged.contains("\r\npanic: f .rs:1: left  Crash log v2 forged  [2J \r\n\r\n"),
+            "{forged:?}"
+        );
+    }
+
+    #[test]
+    fn the_last_events_are_one_indented_block() {
+        let block = |events: &[&str]| {
+            let mut out = Out::default();
+            render_recent(&mut out, |f| {
+                for e in events {
+                    f(e.as_bytes());
+                }
+            });
+            out.text()
+        };
+        assert_eq!(block(&[]), "");
+        assert_eq!(
+            block(&["12:00:00 LOBBY one", "12:00:01 MATCH two"]),
+            "just before:\r\n  12:00:00 LOBBY one\r\n  12:00:01 MATCH two\r\n"
+        );
+        assert_eq!(
+            block(&["a\r\nCrash log v2 forged"]),
+            "just before:\r\n  a  Crash log v2 forged\r\n"
+        );
+        let long = "x".repeat(logging::RECENT_BYTES);
+        assert_eq!(block(&[&long]), format!("just before:\r\n  {long}\r\n"));
+    }
+
+    #[test]
     fn crash_entry_fired_line_snapshot() {
         let fired: &'static [&'static Switch] = Box::leak(Box::new([
             fired_switch("NET-034", 3),
@@ -1246,13 +1228,8 @@ Game: 0000000140000000
 
     #[test]
     fn crash_entry_fired_line_truncates_at_512() {
-        let many: Vec<&'static Switch> = (0..40)
-            .map(|i| {
-                fired_switch(
-                    Box::leak(format!("NET-{:03}", 100 + i).into_boxed_str()),
-                    1_000_000 + i,
-                )
-            })
+        let many: Vec<&'static Switch> = (100..160)
+            .map(|i| fired_switch(format!("NET-{i}").leak(), 1))
             .collect();
         let t = render_with(Box::leak(many.into_boxed_slice()));
         let line = t
@@ -1262,7 +1239,7 @@ Game: 0000000140000000
         assert!(line.len() + 2 <= 512, "{} bytes", line.len() + 2);
         assert!(line.len() + 2 > 480, "cut far too early: {}", line.len());
         assert!(line.ends_with(" ..."), "{line}");
-        assert!(line.starts_with("protections fired: NET-100=1000000 NET-101=1000001"));
+        assert!(line.starts_with("protections fired: NET-100=1 NET-101=1"));
         let last = line.trim_end_matches(" ...").rsplit(' ').next().unwrap();
         assert!(last.contains('=') && last.starts_with("NET-"), "{last}");
     }

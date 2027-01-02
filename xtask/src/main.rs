@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-#![allow(clippy::expect_used, clippy::panic)]
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command as Process;
+use std::process::{Command as Process, ExitStatus, Stdio};
 
 use anyhow::{Context, Result, bail};
 
@@ -16,6 +16,8 @@ mod notices;
 mod plan;
 mod protections;
 mod source_checks;
+#[cfg(test)]
+use contracts::test_dir;
 mod verify;
 mod zip;
 
@@ -35,14 +37,19 @@ commands:
                      the flag and every build without it checks the DLL does not contain the
                      dump code
   check [--fast]     fmt --check, clippy (host + windows-gnu, each also with the DLL's
-                     devdump feature; no DLL is built), clippy of the installer shell
-                     (windows-gnu; skipped, and said so, until `dist` has staged its inputs),
-                     version sync, source rules, dependency allowlist, protection manifests,
-                     IPC bindings freshness (skipped, and said so, without WebKitGTK).
+                     devdump feature; no DLL is built), clippy of the fuzzer's coverage code
+                     and of the installer shell (windows-gnu; skipped, and said so, without
+                     mingw-w64's gcc and windres),
+                     version sync, source rules, third-party notices, dependency allowlist,
+                     protection manifests, the UI's typecheck, the UI's and website's format,
+                     the installer shell's tests and IPC bindings freshness (both skipped, and
+                     said so, without WebKitGTK).
                      --fast: only the steps that compile nothing and need no bun (no clippy,
                      UI checks or IPC bindings)
-  test               cargo test (default members), the DLL's tests with --features devdump,
-                     and the installer UI's bun tests
+  test               every package's cargo tests but the installer shell's (see `check`), the DLL's
+                     also with --features devdump, `protections --run`'s checks on them, the
+                     netauth benches in release, and the bun tests of the installer UI and the
+                     website
   fuzz [target] [--seconds N] [--seed N] [--repro FILE]
                      run crates/fuzz with coverage feedback, 60 s a target (default: all); a
                      failing input is shrunk and saved in target/fuzz/failures
@@ -51,12 +58,12 @@ commands:
                      then build the installer with the payload embedded (off Windows also the
                      win-x64 one, cross-built). --zip also writes
                      dist/BlackOps3Patch-<version>-dlls.zip, the two
-                     DLLs plus LICENSE, NOTICE and THIRD-PARTY-NOTICES.txt, for a beta
-                     pre-release; the version must be X.Y.Z or X.Y.Z-beta.N
+                     DLLs plus LICENSE, NOTICE and THIRD-PARTY-NOTICES.txt, for a release;
+                     the version must be X.Y.Z or X.Y.Z-beta.N
   protections [--run]
                      protection manifests: schema, Rust and test anchors, the switch registry;
-                     --run also runs every listed test. BO3P_PROTECTIONS_ADVISORY=1 turns
-                     failures into warnings (not with --run)
+                     --run also runs the tests of every package that has a listed one, and
+                     fails when a listed one did not run
   locate <addr-name | --string <text> | --pattern <hex, ?? wildcards>>
                      address discovery on the local exe ($BO3P_EXE, default
                      game/dump-<stamp>/BlackOps3.exe, the supported version):
@@ -139,10 +146,7 @@ impl Workspace {
     }
 
     fn test_image(&self) -> Option<PathBuf> {
-        std::env::var_os(EXE_ENV)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| Some(self.root.join(default_dump())).filter(|p| p.is_file()))
+        test_image(&self.root, std::env::var_os(EXE_ENV))
     }
 
     fn cargo_test_cmd(&self, args: &[String]) -> Process {
@@ -158,23 +162,15 @@ impl Workspace {
     }
 
     fn build_paths(&self) -> Result<Vec<(String, &'static str)>> {
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from);
-        let cargo_home = std::env::var_os("CARGO_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.as_ref().map(|h| h.join(".cargo")));
         let candidates = [
-            (home, "~"),
+            (home(ENV), "~"),
             (Some(self.root.clone()), "."),
-            (cargo_home, "cargo"),
+            (cargo_home(ENV), "cargo"),
             (Some(self.target_dir.clone()), "target"),
         ];
         let mut out = Vec::new();
         for (path, to) in candidates {
-            let Some(path) = path.filter(|p| !p.as_os_str().is_empty()) else {
-                continue;
-            };
+            let Some(path) = path else { continue };
             let text = path
                 .to_str()
                 .with_context(|| format!("build path {} is not UTF-8", path.display()))?;
@@ -218,6 +214,31 @@ impl Workspace {
     }
 }
 
+/// The path in an environment variable's value. An empty value counts as unset.
+fn given(value: Option<OsString>) -> Option<PathBuf> {
+    value.filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+type Env = fn(&str) -> Option<OsString>;
+
+const ENV: Env = |name| std::env::var_os(name);
+
+fn home(env: Env) -> Option<PathBuf> {
+    given(env("HOME")).or_else(|| given(env("USERPROFILE")))
+}
+
+fn cargo_home(env: Env) -> Option<PathBuf> {
+    given(env("CARGO_HOME")).or_else(|| home(env).map(|h| h.join(".cargo")))
+}
+
+/// The image for the tests as a full path: `env`, else the default dump if it exists. A relative
+/// `env` starts at the current folder.
+fn test_image(root: &Path, env: Option<OsString>) -> Option<PathBuf> {
+    given(env)
+        .map(|p| std::path::absolute(&p).unwrap_or(p))
+        .or_else(|| Some(root.join(default_dump())).filter(|p| p.is_file()))
+}
+
 pub(crate) fn owned(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -239,6 +260,25 @@ fn run(c: &mut Process) -> Result<()> {
         bail!("`{}` failed with {status}", describe(c));
     }
     Ok(())
+}
+
+/// Prints the program's stdout as it comes, and returns it too.
+fn run_echoed(c: &mut Process) -> Result<(ExitStatus, String)> {
+    eprintln!("$ {}", describe(c));
+    let mut child = c
+        .stdout(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("starting `{}`", describe(c)))?;
+    let mut out = BufReader::new(child.stdout.take().context("no stdout")?);
+    let mut text = String::new();
+    let mut line = Vec::new();
+    while out.read_until(b'\n', &mut line)? > 0 {
+        let shown = String::from_utf8_lossy(&line);
+        print!("{shown}");
+        text.push_str(&shown);
+        line.clear();
+    }
+    Ok((child.wait()?, text))
 }
 
 fn capture(c: &mut Process) -> Result<String> {
@@ -357,11 +397,46 @@ fn walk_files(dir: &Path, skip: &[&str], keep: impl Fn(&Path) -> bool) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use test_dir::TempDir;
+
+    #[test]
+    fn the_test_image_is_the_given_one_as_a_full_path_or_the_default_dump() {
+        let root = TempDir::new("image");
+        let env = |v: &str| Some(OsString::from(v));
+        for unset in [None, env("")] {
+            assert_eq!(test_image(&root, unset), None);
+        }
+        let dump = root.join(default_dump());
+        std::fs::create_dir_all(dump.parent().unwrap()).unwrap();
+        std::fs::write(&dump, "").unwrap();
+        for unset in [None, env("")] {
+            assert_eq!(test_image(&root, unset), Some(dump.clone()));
+        }
+        let given = std::env::current_dir().unwrap().join("game/x.bin");
+        assert_eq!(test_image(&root, env("game/x.bin")), Some(given.clone()));
+        assert_eq!(test_image(&root, Some(given.clone().into())), Some(given));
+    }
+
+    #[test]
+    fn an_empty_home_variable_counts_as_unset() {
+        let given: Env = |name| match name {
+            "CARGO_HOME" => Some("/c".into()),
+            "HOME" => Some("/h".into()),
+            _ => Some("/u".into()),
+        };
+        assert_eq!(home(given), Some("/h".into()));
+        assert_eq!(cargo_home(given), Some("/c".into()));
+        let empty: Env = |name| Some(if name == "USERPROFILE" { "/u" } else { "" }.into());
+        assert_eq!(home(empty), Some("/u".into()));
+        assert_eq!(cargo_home(empty), Some("/u/.cargo".into()));
+        assert_eq!(home(|_| Some(OsString::new())), None);
+        assert_eq!(cargo_home(|_| None), None);
+    }
 
     #[test]
     fn walk_files_treats_only_a_missing_start_as_empty() {
-        let base = std::env::temp_dir().join(format!("xtask-walk-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        let dir = TempDir::new("walk");
+        let base = dir.join("start");
         assert!(walk_files(&base, &[], |_| true).unwrap().is_empty());
         std::fs::create_dir_all(base.join("sub")).unwrap();
         std::fs::write(base.join("sub/a.rs"), "").unwrap();
@@ -371,13 +446,11 @@ mod tests {
             vec![file.clone()]
         );
         assert!(walk_files(&file, &[], |_| true).is_err());
-        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn walks_skip_local_tools_but_not_other_tools() {
-        let base = std::env::temp_dir().join(format!("xtask-local-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        let base = TempDir::new("local");
         std::fs::create_dir_all(base.join("tools/local/sub")).unwrap();
         std::fs::create_dir_all(base.join("tools/localish")).unwrap();
         std::fs::write(base.join("tools/local/sub/bad.rs"), "").unwrap();
@@ -389,6 +462,5 @@ mod tests {
         let want = vec![base.join("tools/b.rs"), base.join("tools/localish/a.rs")];
         assert_eq!(all_files(&base).unwrap(), want);
         assert_eq!(rust_files(&base).unwrap(), want);
-        std::fs::remove_dir_all(&base).unwrap();
     }
 }

@@ -4,10 +4,10 @@
 use core::cell::RefCell;
 
 use contracts::mods_answers::Answer;
-use game_data::layout::p2p_ticket::{KIND_TICKET, LENGTH, RECORD_SIZE};
+use game_data::layout::p2p_ticket::{KIND_TICKET, RECORD_SIZE};
 use game_data::netproto::msg_type;
 
-use super::fixtures::{HOST, MEMBER};
+use super::fixtures::{HOST, MEMBER, ticket_record};
 use crate::lua::open_url::{OpenUrl, OpenUrlClass, OpenUrlInput};
 use crate::protections::net::agreement_response::AgreementResponse;
 use crate::protections::net::client_disconnect::ClientDisconnect;
@@ -20,7 +20,7 @@ use crate::protections::net::heartbeat_nominees::HeartbeatNominees;
 use crate::protections::net::host_disconnect_sender::HostDisconnectSender;
 use crate::protections::net::join_party::JoinParty;
 use crate::protections::net::lobby_inspect::scripted::{
-    ScriptedPackager, hostile_heartbeat, hostile_join_party, hostile_lobby_state,
+    hostile_heartbeat, hostile_join_party, hostile_lobby_state, well_formed,
 };
 use crate::protections::net::lobby_state::{LobbyState, LobbyStateGame};
 use crate::protections::net::member_count::MemberCount;
@@ -30,10 +30,11 @@ use crate::protections::net::msg_type_range::MsgTypeRange;
 use crate::protections::net::null_session_lobby_type::NullSessionLobbyType;
 use crate::protections::net::peer_info::PeerInfo;
 use crate::protections::net::reliable_data::{DISCONNECT_BIT, ReliableData};
-use crate::protections::net::server_dvar::{Route, ServerDvar, ServerDvarWrite};
+use crate::protections::net::server_dvar::{Route, ServerDvar, ServerDvarWrite, Target};
 use crate::protections::net::unvalidated_lobby_types::UnvalidatedLobbyTypes;
 use crate::protections::net::voice_subpacket::VoiceSubpacket;
 use crate::protections::net::voice_subpacket_walk::VoiceSubpacketWalk;
+use crate::protections::recording::switch;
 use crate::protections::registry::REGISTRY;
 use crate::protections::sites::*;
 use crate::protections::steam::asset_pointer::{AssetPointer, AssetPointers};
@@ -51,18 +52,13 @@ use crate::protections::steam::paragon_icon_index::ParagonIconIndex;
 use crate::protections::steam::remote_video_url::RemoteVideoUrl;
 use crate::protections::steam::require_path::RequirePath;
 use crate::protections::steam::ticket_record::TicketRecord;
-use crate::protections::{
-    CountOnly, Decision, Lock, Mode, Protection, Stage, Switch, check, record,
-};
+use crate::protections::{CountOnly, Decision, Mode, Protection, check, record};
 
-fn switch(id: &'static str, mode: Mode) -> Switch {
-    Switch::new(id, Stage::Beta, mode, Lock::Free)
-}
-
-/// The input is built again for every use: a scripted message can be read once.
+/// Evaluates `$attack` and `$normal` more than once: each must build a fresh input.
 macro_rules! judged {
     ($ids:ident, $p:ty, $attack:expr, $normal:expr) => {
         let id = <$p>::ID;
+        assert_eq!(<$p>::switch().id(), id);
         for (mode, want, fired) in [
             (Mode::Off, Decision::Continue, 0),
             (Mode::Observe, Decision::Continue, 1),
@@ -85,6 +81,7 @@ macro_rules! judged {
 macro_rules! recorded {
     ($ids:ident, $p:ty, $attack:expr, $normal:expr) => {
         let id = <$p>::ID;
+        assert_eq!(<$p>::switch().id(), id);
         for (mode, fired) in [(Mode::Off, 0), (Mode::Observe, 1), (Mode::Enforce, 1)] {
             let sw = switch(id, mode);
             record::<$p>(&sw, &$normal, &CountOnly);
@@ -105,13 +102,6 @@ macro_rules! lobby {
     };
 }
 
-/// A message whose reader succeeds everywhere, with every count at zero.
-fn well_formed() -> ScriptedPackager {
-    let mut p = ScriptedPackager::new(&[true; 512]);
-    p.follow_elements = true;
-    p
-}
-
 fn field(key: &core::ffi::CStr, value: i64) -> PackageFieldInput<'_> {
     PackageFieldInput {
         key,
@@ -127,13 +117,6 @@ fn carried(carried_xuid: u64, carried_is_member: bool) -> CarriedXuidInput {
         sender: MEMBER,
         carried_is_member,
     }
-}
-
-fn ticket(length: u32) -> Vec<u8> {
-    let mut r = vec![0u8; RECORD_SIZE];
-    r[..4].copy_from_slice(&KIND_TICKET.to_le_bytes());
-    r[LENGTH..LENGTH + 4].copy_from_slice(&length.to_le_bytes());
-    r
 }
 
 fn network_rows(ids: &mut Vec<&'static str>) {
@@ -176,7 +159,7 @@ fn network_rows(ids: &mut Vec<&'static str>) {
         ids,
         HeartbeatNominees,
         lobby!(msg_type::HOST_HEARTBEAT, hostile_heartbeat()),
-        lobby!(msg_type::HOST_HEARTBEAT, ScriptedPackager::new(&[true; 3]))
+        lobby!(msg_type::HOST_HEARTBEAT, well_formed())
     );
     judged!(
         ids,
@@ -210,8 +193,10 @@ fn network_rows(ids: &mut Vec<&'static str>) {
     judged!(ids, ConfigStringIndex, 3631, 3629);
     let write = |saved| ServerDvarWrite {
         route: Route::Replicated,
-        flags: Some(0),
-        saved,
+        target: Target {
+            flags: Some(0),
+            saved,
+        },
     };
     judged!(ids, ServerDvar, write(true), write(false));
     judged!(
@@ -301,7 +286,10 @@ fn steam_rows(ids: &mut Vec<&'static str>) {
         },
         OwnFilesInput { refused: None }
     );
-    let (long, fits) = (ticket(0x401), ticket(0x400));
+    let (long, fits) = (
+        ticket_record(KIND_TICKET, 0x401, RECORD_SIZE),
+        ticket_record(KIND_TICKET, 0x400, RECORD_SIZE),
+    );
     let read = |data| P2pInput {
         data,
         msg_size: RECORD_SIZE as u32,
@@ -360,10 +348,11 @@ fn every_switch_does_what_its_mode_says() {
         let sw = switch("STEAM-036", mode);
         assert_eq!(check::<IoPopen>(&sw, &(), &CountOnly), want, "{mode:?}");
     }
+    assert_eq!(IoOpen::switch().id(), IoOpen::ID);
+    assert_eq!(IoPopen::switch().id(), IoPopen::ID);
     ids.extend([IoOpen::ID, IoPopen::ID]);
 
-    /// Judged elsewhere: no `Protection` input, or its attacks run through a whole engine.
-    const ELSEWHERE: [&str; 6] = [
+    const JUDGED_ELSEWHERE: [&str; 6] = [
         "STEAM-018",
         "STEAM-024",
         "STEAM-030",
@@ -371,7 +360,7 @@ fn every_switch_does_what_its_mode_says() {
         "NET-045",
         "CFG-017",
     ];
-    ids.extend(ELSEWHERE);
+    ids.extend(JUDGED_ELSEWHERE);
     ids.sort_unstable();
     let mut want: Vec<_> = REGISTRY.iter().map(|s| s.id()).collect();
     want.sort_unstable();

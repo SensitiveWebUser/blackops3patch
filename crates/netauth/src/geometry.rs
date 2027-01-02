@@ -28,11 +28,7 @@ pub enum SendFrame {
 }
 
 pub fn send_frame(payload: &[u8], t: Transport) -> SendFrame {
-    classify(payload, dg_limit(t))
-}
-
-fn classify(payload: &[u8], limit: usize) -> SendFrame {
-    seal_kind(payload.len(), limit, payload)
+    seal_kind(payload.len(), dg_limit(t), payload)
 }
 
 fn seal_kind(len: usize, limit: usize, tail_src: &[u8]) -> SendFrame {
@@ -50,8 +46,8 @@ fn zero_tail(b: &[u8]) -> bool {
         .is_some_and(|(_, tail)| tail.iter().all(|&x| x == 0))
 }
 
-/// Writes the sealed datagram into `out`; `frame` is re-checked rather than trusted, so a mixed-up
-/// caller gets `None` instead of overwriting nonzero bytes or exceeding the limit.
+/// Writes the sealed datagram into `out` and returns its length; `None` if `payload` cannot use
+/// `frame`.
 pub fn frame_into(
     payload: &[u8],
     frame: SendFrame,
@@ -121,8 +117,8 @@ pub enum CompactError {
     Malformed,
 }
 
-/// Removes the gaps from `scratch[..e]` into `dst`; on error `dst` is untouched. A nonzero gap is
-/// refused: full fragments are always slack, so the receiver restored their gaps to zero.
+/// Removes the gaps from `scratch[..e]` into `dst` and returns the length. A nonzero gap is
+/// refused. On error `dst` is untouched.
 pub fn compact(scratch: &[u8], e: usize, dst: &mut [u8]) -> Result<usize, CompactError> {
     let t = compacted_len(e).ok_or(CompactError::Malformed)?;
     let src = scratch.get(..e).ok_or(CompactError::Malformed)?;
@@ -154,9 +150,8 @@ pub enum BundleError {
     Unframeable,
 }
 
-/// Splits a bundle into at most `BUNDLE_MAX_PIECES` sealable pieces in `out` and returns the
-/// count. The prefix is repeated unchanged, since the assembler keys transfers by its source id.
-/// Greedy cutting is optimal: a record's flags byte is never zero, so a slack tail stays in-entry.
+/// Splits a bundle into at most `BUNDLE_MAX_PIECES` sealable pieces in `out` and returns the count.
+/// Each piece must be sent behind the bundle's own prefix, unchanged.
 pub fn split_bundle(
     bundle: &[u8],
     t: Transport,
@@ -240,7 +235,7 @@ pub fn e0_keys(payload: &[u8]) -> Option<E0Keys> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::limits::{FRAG_HDR, FRAG_MAX_COUNT, HS_MAX, IM_HDR, IM_P2P_CAP};
+    use crate::limits::{FRAG_HDR, FRAG_MAX_COUNT};
     use game_data::caps::FRAG_CAP_STOCK;
     use proptest::prelude::*;
 
@@ -410,6 +405,7 @@ mod tests {
         }
         let max = expanded_len(FRAG_CAP_KEYED).unwrap();
         assert_eq!(compacted_len(max + 1), None);
+        assert_eq!(compacted_len(FRAG_MAX_COUNT * FRAG_STOCK + 1), None);
         assert_eq!(compacted_len(FRAG_CAP_STOCK), None);
         assert_eq!(compacted_len(usize::MAX), None);
     }
@@ -736,12 +732,6 @@ mod tests {
         let mut c = b.clone();
         c[0] = 0xEA;
         assert!(e0_keys(&c).is_none());
-    }
-
-    #[test]
-    fn handshake_fits_the_p2p_carrier() {
-        assert_eq!((HS_MAX, IM_HDR, IM_P2P_CAP), (44, 2, 0x400));
-        assert_eq!(IM_P2P_CAP.checked_sub(HS_MAX + IM_HDR), Some(978));
     }
 
     fn arb_entries() -> impl Strategy<Value = Vec<(usize, bool, u8)>> {

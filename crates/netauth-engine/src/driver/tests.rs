@@ -49,6 +49,21 @@ fn degenerate() -> Option<Vec<u8>> {
     Some(y)
 }
 
+const STRANGERS: Lobby<'static> = Lobby {
+    is_member: &|_| false,
+    nick: &session_nick,
+};
+
+fn cx<'a>(prs: &'a PrsState, rings: &'a Rings, rng: &'a Script) -> Cx<'a> {
+    Cx {
+        local: A,
+        now_ms: T0,
+        prs,
+        rings,
+        rng,
+    }
+}
+
 struct Rig {
     d: Box<Driver>,
     prs: PrsState,
@@ -68,22 +83,17 @@ impl Rig {
 
     fn ensure(&mut self, peer: u64, rng: &Script) -> Ensure {
         self.d
-            .ensure(A, peer, T0, &self.prs, &self.table, &self.rings, rng)
+            .ensure(&cx(&self.prs, &self.rings, rng), peer, &self.table)
+    }
+
+    fn message(&mut self, from: u64, data: &[u8], rng: &Script) -> Result<(), PeerAuthClass> {
+        let cx = cx(&self.prs, &self.rings, rng);
+        self.d
+            .on_message(&cx, from, data, &mut self.table, STRANGERS)
     }
 
     fn on_init(&mut self, from: u64, idx_i: u32, rng: &Script) -> Result<(), PeerAuthClass> {
-        self.d.on_message(
-            A,
-            from,
-            &init_bytes(idx_i),
-            T0,
-            &self.prs,
-            &mut self.table,
-            &self.rings,
-            rng,
-            &|_| false,
-            &session_nick,
-        )
+        self.message(from, &init_bytes(idx_i), rng)
     }
 
     fn refusals(&mut self) -> Vec<Refusal> {
@@ -301,10 +311,11 @@ fn a_failed_responder_job_frees_the_slot_and_reports_malformed() {
     let events: Vec<_> = r.d.take_events().into_iter().flatten().collect();
     assert_eq!(
         events,
-        [HsEvent::Failed {
+        [Failure {
             peer: B,
             why: FailKind::BadAccept,
             join_target: true,
+            current: true,
         }]
     );
     let (story, lost) = r.d.take_story();
@@ -316,22 +327,47 @@ fn a_failed_responder_job_frees_the_slot_and_reports_malformed() {
 }
 
 #[test]
+fn a_failure_of_the_join_before_this_one_is_told_as_such() {
+    let mut r = Rig::new();
+    let rng = Script::new([idx(7), scalar(1), idx(8), scalar(2)]);
+    for peer in [B, C] {
+        r.d.mark_join_target(peer);
+        assert_eq!(r.ensure(peer, &rng), Ensure::Started);
+    }
+    r.d.tick(T0 + HS_TIMEOUT_MS);
+    let events: Vec<_> = r.d.take_events().into_iter().flatten().collect();
+    let failed = |peer, current| Failure {
+        peer,
+        why: FailKind::NoAnswer,
+        join_target: true,
+        current,
+    };
+    assert_eq!(events, [failed(B, false), failed(C, true)]);
+}
+
+#[test]
+fn a_failed_join_is_still_the_current_one_once_its_mark_has_ended() {
+    let mut r = Rig::new();
+    let rng = Script::new([idx(7), scalar(1)]);
+    r.d.mark_join_target(B);
+    assert_eq!(r.ensure(B, &rng), Ensure::Started);
+    r.d.expire_join(T0, |_| true);
+    r.d.expire_join(T0 + 1000, |_| false);
+    assert!(!r.d.is_join_target(B));
+    r.d.tick(T0 + HS_TIMEOUT_MS);
+    let failed = r.d.take_events().into_iter().flatten();
+    let told: Vec<_> = failed.map(|f| (f.peer, f.join_target, f.current)).collect();
+    assert_eq!(told, [(B, true, true)]);
+}
+
+#[test]
 fn a_held_password_lock_drops_an_inbound_init_as_lock_busy() {
     let mut r = Rig::new();
     let rng = Script::new([idx(11), scalar(3)]);
     let held = r.prs.hold_for_test();
-    let got = r.d.on_message(
-        A,
-        B,
-        &init_bytes(5),
-        T0,
-        &r.prs,
-        &mut r.table,
-        &r.rings,
-        &rng,
-        &|_| false,
-        &session_nick,
-    );
+    let cx = cx(&r.prs, &r.rings, &rng);
+    let got =
+        r.d.on_message(&cx, B, &init_bytes(5), &mut r.table, STRANGERS);
     drop(held);
     assert_eq!(got, Ok(()));
     assert_eq!(r.refusals(), [Refusal::LockBusy]);
@@ -344,24 +380,28 @@ fn a_held_password_lock_drops_an_inbound_init_as_lock_busy() {
 }
 
 #[test]
+fn a_hint_refused_on_a_busy_password_lock_leaves_the_next_one_free() {
+    let mut r = Rig::new();
+    let rng = Script::new([None, None, idx(7), scalar(1)]);
+    let cx = cx(&r.prs, &r.rings, &rng);
+    let mut hint = || r.d.hint_unknown_index(&cx, B, &r.table);
+    let held = r.prs.hold_for_test();
+    assert_eq!(hint(), Ensure::Refused(Refusal::LockBusy));
+    drop(held);
+    assert_eq!(rng.left(), 4);
+    assert_eq!(hint(), Ensure::Refused(Refusal::LocalBusy), "a failed draw");
+    assert_eq!(hint(), Ensure::Refused(Refusal::LocalBusy));
+    assert_eq!(rng.left(), 2, "any other refusal uses up the gap");
+    assert_eq!(r.refusals(), [Refusal::LockBusy, Refusal::LocalBusy]);
+}
+
+#[test]
 fn handshakes_from_zero_or_self_are_ignored_before_decoding() {
     for from in [0, A] {
         let mut r = Rig::new();
         let rng = Script::new([idx(11), scalar(3)]);
         for data in [init_bytes(5), b"not a handshake".to_vec()] {
-            let got = r.d.on_message(
-                A,
-                from,
-                &data,
-                T0,
-                &r.prs,
-                &mut r.table,
-                &r.rings,
-                &rng,
-                &|_| false,
-                &session_nick,
-            );
-            assert_eq!(got, Ok(()), "{from:#x}");
+            assert_eq!(r.message(from, &data, &rng), Ok(()), "{from:#x}");
         }
         assert_eq!(rng.left(), 2, "{from:#x}");
         assert_eq!(r.d.pending(), (0, 0), "{from:#x}");
@@ -385,7 +425,7 @@ fn ensure_toward_zero_or_self_refuses_without_starting() {
         assert!(!r.d.initiating(peer), "{peer:#x}");
     }
     assert_eq!(rng.left(), 2);
-    assert!(r.refusals().is_empty(), "refused before any note is taken");
+    assert_eq!(r.refusals(), [Refusal::LocalBusy; 2], "once per call");
     assert_eq!(r.d.pending(), (0, 0));
     assert!(r.no_jobs());
     assert!(r.d.take_events().iter().all(Option::is_none));

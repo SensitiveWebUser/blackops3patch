@@ -67,14 +67,13 @@ impl Protection for RemoteVideoUrl {
             }
             _ => return None,
         };
-        Some(Evidence { class, value: None })
+        Some(Evidence::of(class))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
     use proptest::prelude::*;
 
     fn cinematic(name: &[u8], flags: u32) -> Option<RemoteVideoUrlClass> {
@@ -148,20 +147,6 @@ mod tests {
             assert_eq!(cinematic(b"cp_mi_cairo_intro", flags), None, "{flags:#x}");
         }
         assert_eq!(cinematic(b"https://example.invalid/live", 0x200), None);
-    }
-
-    #[test]
-    fn class_names_are_fixed() {
-        assert_eq!(
-            RemoteVideoUrlClass::RemoteVideoStart.name(),
-            "remote-video-start"
-        );
-        assert_eq!(RemoteVideoUrlClass::RemoteUrl.name(), "cinematic-url");
-    }
-
-    #[test]
-    fn steam_020_switch_matches_id() {
-        assert_eq!(RemoteVideoUrl::switch().id(), RemoteVideoUrl::ID);
     }
 
     proptest! {

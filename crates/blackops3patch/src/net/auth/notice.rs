@@ -40,19 +40,8 @@ impl NoticeGate {
         self.next_ms.store(0, Ordering::Relaxed);
     }
 
-    /// Claiming it starts the next period; of two racing threads only one exchange wins.
     pub fn claim(&self, now_ms: u64) -> bool {
-        let next = self.next_ms.load(Ordering::Relaxed);
-        now_ms >= next
-            && self
-                .next_ms
-                .compare_exchange(
-                    next,
-                    now_ms.saturating_add(NOTICE_PERIOD_MS),
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                )
-                .is_ok()
+        crate::protections::claim_period(&self.next_ms, now_ms, NOTICE_PERIOD_MS)
     }
 }
 
@@ -81,6 +70,11 @@ pub fn notify(
 }
 
 static GATE: NoticeGate = NoticeGate::new();
+
+#[cfg(all(windows, test))]
+pub fn claim_for_test(now_ms: u64) -> bool {
+    GATE.claim(now_ms)
+}
 
 pub fn on_password_changed() {
     GATE.reset();
@@ -142,17 +136,7 @@ mod tests {
         ];
         for t in all {
             let l = t.to_ascii_lowercase();
-            for word in [
-                "patch",
-                "blackops3patch",
-                "t7patch",
-                "version",
-                "install",
-                "mod",
-                "software",
-                "update",
-                "unmodified",
-            ] {
+            for word in ["patch", "version", "install", "mod", "software", "update"] {
                 assert!(!l.contains(word), "{t:?} mentions {word:?}");
             }
             assert!(t.starts_with("Could not join: ") && t.ends_with('.'));
@@ -183,6 +167,7 @@ mod tests {
         for t in [
             crate::report::PEER_AUTH_UNAVAILABLE_TEXT,
             crate::report::PEER_AUTH_WORKER_TEXT,
+            crate::report::PEER_AUTH_SETTINGS_TEXT,
         ] {
             assert!(t.starts_with(blocked));
         }

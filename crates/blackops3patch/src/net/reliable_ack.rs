@@ -97,7 +97,7 @@ mod sys {
             // SAFETY: only reached for a non-null client, whose field was read above.
             |s| unsafe { ack.write_volatile(s) },
             || {
-                // SAFETY: the address has this signature, and the reason is a game string.
+                // SAFETY: the address has this signature, and both pointers are the game's own.
                 unsafe {
                     if let (Some(drop), Some(reason)) = (
                         game_fn::<DropClientFn>(addr::SV_DROP_CLIENT),
@@ -110,6 +110,38 @@ mod sys {
             // SAFETY: trampoline call with the game's own arguments.
             || unsafe { original(client, msg) },
         );
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use core::ptr::null_mut;
+        use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+        static RUNS: AtomicU32 = AtomicU32::new(0);
+
+        unsafe extern "system" fn run(_: *mut c_void, _: *mut c_void) {
+            RUNS.fetch_add(1, Relaxed);
+        }
+
+        #[test]
+        fn a_refused_acknowledge_is_written_back_and_the_message_dropped() {
+            const SEQUENCE: i32 = 40;
+            let _original = EXECUTE_CLIENT_MESSAGE.stand_in(run);
+            for (acknowledge, after, runs) in [(SEQUENCE - 1, SEQUENCE - 1, 1), (41, SEQUENCE, 0)] {
+                let mut client = vec![0i32; CLIENT_RELIABLE_ACKNOWLEDGE / 4 + 2];
+                client[CLIENT_RELIABLE_SEQUENCE / 4] = SEQUENCE;
+                client[CLIENT_RELIABLE_ACKNOWLEDGE / 4] = acknowledge;
+                RUNS.store(0, Relaxed);
+                // SAFETY: a client record that holds both fields; the stand-in reads nothing.
+                unsafe { hk_sv_execute_client_message(client.as_mut_ptr().cast(), null_mut()) };
+                let mut want = vec![0i32; client.len()];
+                want[CLIENT_RELIABLE_SEQUENCE / 4] = SEQUENCE;
+                want[CLIENT_RELIABLE_ACKNOWLEDGE / 4] = after;
+                assert!(client == want, "{acknowledge}: only the field is written");
+                assert_eq!(RUNS.load(Relaxed), runs, "{acknowledge}");
+            }
+        }
     }
 }
 

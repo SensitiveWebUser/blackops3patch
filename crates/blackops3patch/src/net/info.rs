@@ -4,19 +4,9 @@
 use super::msg::LobbyMsgBuf;
 use crate::net::admission::{self, PeerClass, Peers};
 use crate::net::auth::resolve::LobbyHosts;
+use crate::protections::once::LOBBY_MESSAGE;
 use crate::protections::{Telemetry, activity};
 use game_data::netproto::msg_type::{INFO_REQUEST, INFO_RESPONSE};
-
-pub use super::info_response::{
-    Packager, info_response_class, info_response_safe, lobby_hosts, walk,
-};
-
-const XUID_TYPE_MASK: u64 = 0x0FFF_F000_0000_0000;
-const XUID_INDIVIDUAL: u64 = 0x0110_0000_0000_0000;
-
-pub const fn is_individual_xuid(x: u64) -> bool {
-    x & XUID_TYPE_MASK == XUID_INDIVIDUAL
-}
 
 pub trait InfoGame: Peers {
     fn prep_read_data(&mut self, lm: &mut LobbyMsgBuf, body: &mut [u8]) -> bool;
@@ -36,6 +26,7 @@ pub fn gate_info_messages(
     g: &mut impl InfoGame,
     t: &impl Telemetry,
 ) -> bool {
+    let t = &LOBBY_MESSAGE.of(t);
     let counting = t.may_log();
     let mut lm = LobbyMsgBuf::zeroed();
     let prepared = g.prep_read_data(&mut lm, body);
@@ -93,22 +84,15 @@ mod sys {
     use super::*;
     use crate::hooks::game_fn;
     use crate::net::admission::LivePeers;
-    use crate::net::info_response::LivePackager;
+    use crate::net::info_response::{info_response_safe, lobby_hosts};
+    use crate::net::msg::Out;
+    use crate::net::packager::LivePackager;
     use game_data::addr;
     use game_data::layout::info_response as resp;
 
     type PrepReadDataFn = unsafe extern "system" fn(*mut core::ffi::c_void, *mut u8, i32) -> u8;
 
-    #[derive(Default)]
-    struct Live(LivePeers);
-
-    impl Peers for Live {
-        fn holds(&mut self, class: PeerClass, id: u64) -> bool {
-            self.0.holds(class, id)
-        }
-    }
-
-    impl InfoGame for Live {
+    impl InfoGame for LivePeers {
         fn prep_read_data(&mut self, lm: &mut LobbyMsgBuf, body: &mut [u8]) -> bool {
             let Ok(n) = i32::try_from(body.len()) else {
                 return false;
@@ -139,14 +123,11 @@ mod sys {
         }
     }
 
-    #[repr(C, align(8))]
-    struct Out<const N: usize>([u8; N]);
-
     pub fn gate_info_live(xuid: i64, body: &mut [u8]) -> bool {
         gate_info_messages(
             xuid,
             body,
-            &mut Live::default(),
+            &mut LivePeers::default(),
             &crate::protections::LiveTelemetry,
         )
     }
@@ -156,7 +137,12 @@ mod sys {
 mod tests {
     use super::*;
     use crate::net::msg::OFF_MSG_TYPE;
-    use crate::protections::CountOnly;
+    use crate::net::packager::walk;
+    use crate::net::scripted::behind_field_checks;
+    use crate::protections::recording::{Recording, counts, serial};
+    use crate::protections::{CountOnly, Decision, sites};
+    use core::cell::RefCell;
+    use game_data::layout::info_response as resp;
 
     const STRANGER: i64 = 0x0110_0001_0000_0001;
 
@@ -237,7 +223,7 @@ mod tests {
 
     #[test]
     fn info_reports_activity() {
-        use crate::protections::recording::{Recording, counts};
+        let _serial = serial();
         let t = Recording::new();
         for a in [&activity::NET_016, &activity::NET_017, &activity::NET_018] {
             let _ = a.take();
@@ -253,9 +239,102 @@ mod tests {
         assert!(run(&mut request(true, false)));
         assert_eq!(counts(&activity::NET_016), (5, 4, 1, 0));
         let s = activity::NET_018.take();
-        assert_eq!((s.checked, s.passed, s.acted, s.reasons[2]), (2, 1, 1, 1));
+        assert_eq!((s.checked(), s.passed, s.acted, s.reasons[2]), (2, 1, 1, 1));
         assert_eq!(counts(&activity::NET_017), (2, 1, 1, 0));
         assert!(t.lines().is_empty());
+    }
+
+    struct Hooked<'t> {
+        msg_type: i32,
+        values: &'t [(usize, i32)],
+        t: &'t Recording,
+    }
+
+    impl Hooked<'_> {
+        /// Reads a message of `msg_type` as the hooked reader does, each field behind its checks.
+        fn prepare(&self) -> bool {
+            LOBBY_MESSAGE.next();
+            let packager = RefCell::new(behind_field_checks(self.values, self.t));
+            let input = sites::LobbyMsgInput {
+                msg_type: self.msg_type,
+                packager: &packager,
+            };
+            sites::prep_read_msg(&input, self.t) == Decision::Continue
+        }
+    }
+
+    impl Peers for Hooked<'_> {
+        fn holds(&mut self, _: PeerClass, _: u64) -> bool {
+            true
+        }
+    }
+
+    impl InfoGame for Hooked<'_> {
+        fn prep_read_data(&mut self, lm: &mut LobbyMsgBuf, _: &mut [u8]) -> bool {
+            lm.0[OFF_MSG_TYPE..OFF_MSG_TYPE + 4].copy_from_slice(&self.msg_type.to_le_bytes());
+            self.prepare()
+        }
+        fn info_response_safe(&mut self, _: &mut LobbyMsgBuf) -> (i32, LobbyHosts) {
+            let mut p = behind_field_checks(self.values, self.t);
+            (i32::from(!walk(&mut p, 0, resp::HEADER)), [0; 2])
+        }
+        fn note_info_response(&mut self, _: u64, _: LobbyHosts) {}
+        fn friends_only(&self) -> bool {
+            false
+        }
+        fn note_answered(&mut self, _: u64) {}
+    }
+
+    #[test]
+    fn one_refused_message_adds_one_to_the_total() {
+        static OTHER: activity::Activity =
+            activity::Activity::new("TST-903", activity::ActKind::Gate, activity::no_class);
+        let _serial = serial();
+        use game_data::layout::{join_party as jp, lobby_state as ls};
+        use game_data::netproto::{lobby_mode, msg_type as ty};
+        for (msg_type, values) in [
+            (ty::JOIN_PARTY, &[(jp::MEMBER_COUNT, 19)][..]),
+            (ty::LOBBY_STATE, &[(ls::CLIENT_COUNT, 19)]),
+            (
+                ty::LOBBY_STATE_GAME,
+                &[
+                    (ls::LOBBY_MODE, lobby_mode::CUSTOM),
+                    (ls::VOTE_COUNT, ls::MAX_VOTES as i32 + 1),
+                ],
+            ),
+        ] {
+            let t = &Recording::new();
+            let mut g = Hooked {
+                msg_type,
+                values,
+                t,
+            };
+            let held = LOBBY_MESSAGE.hold();
+            assert!(gate_info_messages(STRANGER, &mut [0; 8], &mut g, t));
+            drop(held);
+            assert_eq!(t.total(), 1, "as an instant message, type {msg_type}");
+            assert!(!g.prepare());
+            assert_eq!(t.total(), 2, "in a match, type {msg_type}");
+            OTHER.acted(0, t);
+            assert_eq!(t.total(), 3, "another check after type {msg_type}");
+        }
+    }
+
+    #[test]
+    fn a_value_fixed_on_the_copy_and_in_the_game_counts_once() {
+        let _serial = serial();
+        let t = &Recording::new();
+        let mut g = Hooked {
+            msg_type: INFO_RESPONSE,
+            values: &[(resp::NAT_TYPE, 9)],
+            t,
+        };
+        let _held = LOBBY_MESSAGE.hold();
+        assert!(!gate_info_messages(STRANGER, &mut [0; 8], &mut g, t));
+        assert_eq!(t.total(), 1);
+        assert!(g.prepare());
+        assert_eq!(g.info_response_safe(&mut LobbyMsgBuf::zeroed()).0, 0);
+        assert_eq!(t.total(), 1, "the game's own read");
     }
 
     #[test]
@@ -365,22 +444,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn info_xuid_rows() {
-        for (x, want) in [
-            (0x0110_0001_0000_0000u64, true),
-            (0x0110_0001_025E_4C00, true),
-            (0x0110_0001_FFFF_FFFF, true),
-            (0x0110_0000_0000_0000, true),
-            (0x0120_0001_0000_0001, false),
-            (0x0110_1001_0000_0001, false),
-            (0x0170_0000_0000_0001, false),
-            (0, false),
-        ] {
-            assert_eq!(is_individual_xuid(x), want, "{x:#x}");
-        }
-    }
-
     proptest::proptest! {
         #[test]
         fn gate_info_messages_never_panics(
@@ -395,11 +458,6 @@ mod tests {
             if prep_ok && t != INFO_RESPONSE && t != INFO_REQUEST {
                 proptest::prop_assert!(!dropped);
             }
-        }
-
-        #[test]
-        fn is_individual_xuid_never_panics(x: u64) {
-            let _ = is_individual_xuid(x);
         }
     }
 }

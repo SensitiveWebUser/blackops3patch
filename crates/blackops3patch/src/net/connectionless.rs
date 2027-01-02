@@ -4,15 +4,17 @@
 use core::ffi::{CStr, c_char, c_void};
 
 use crate::hooks::Hook;
+use crate::net::auth::sender::{Sender, SenderScope};
 use crate::protections::Decision;
 use crate::protections::sites::{ConfigStringInput, ConnectionlessInput};
 use crate::protections::{Telemetry, activity};
+use contracts::conf::until_nul;
 
 pub use game_data::netproto::connectionless::CLIENT_ACCEPTS as LEGIT_PACKETS;
 
 pub use game_data::netproto::configstring::PRELOAD as SCRUB_INDEX;
 
-use game_data::netproto::connectionless::{REQUEST_STATS, REQUEST_STATS_NL};
+use game_data::netproto::connectionless::{REQUEST_STATS, REQUEST_STATS_NL, SERVER_TO_CLIENT};
 use game_data::netproto::session_mode;
 
 pub fn is_campaign(mode: Option<&CStr>, ieq: &impl Fn(&CStr, &CStr) -> bool) -> bool {
@@ -37,15 +39,14 @@ pub fn connectionless_allowed(
     LEGIT_PACKETS.contains(&bytes)
 }
 
-const CONNECTIONLESS_CLASSES: [&str; 2] = [
-    "connectionless-not-allowed",
-    "connectionless-not-from-exempt-server",
-];
 pub const CONNECTIONLESS_NOT_ALLOWED: u8 = 0;
 pub const CONNECTIONLESS_NOT_FROM_EXEMPT: u8 = 1;
 
-pub fn connectionless_class(code: u8) -> Option<&'static str> {
-    activity::named(&CONNECTIONLESS_CLASSES, code)
+crate::protections::class_names! {
+    pub fn connectionless_class => [
+        "connectionless-not-allowed",
+        "connectionless-not-from-exempt-server",
+    ];
 }
 
 pub fn report_connectionless(refused: Option<u8>, t: &impl Telemetry) {
@@ -55,8 +56,15 @@ pub fn report_connectionless(refused: Option<u8>, t: &impl Telemetry) {
     );
 }
 
+/// The exempt address's command must also pass the general allowlist.
 pub fn exempt_narrowing_allows(from_exempt: bool, cmd: &CStr) -> bool {
-    !from_exempt || crate::net::auth::dedicated::connectionless_allowed_from_exempt(cmd.to_bytes())
+    !from_exempt || SERVER_TO_CLIENT.contains(&cmd.to_bytes())
+}
+
+/// Runs the command without the sender of a message this thread assembled before it.
+pub fn without_a_sender<R>(run: impl FnOnce() -> R) -> R {
+    let _sender = SenderScope::new(Sender::Unknown);
+    run()
 }
 
 /// `true` runs the original; `false` is the hook's drop. No command (`None`) is dropped uncounted;
@@ -86,16 +94,16 @@ pub fn connectionless_cmd<'m>(
 
 pub fn mspreload_match(s: &[u8]) -> bool {
     const NEEDLE: &[u8; 9] = b"mspreload";
-    let s = super::until_nul(s);
+    let s = until_nul(s);
     s.get(..NEEDLE.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(NEEDLE))
 }
 
-/// The original is called once in campaign, otherwise twice for the scrub index (inspect, then
-/// return) and once for the rest. A gate Block takes the scrub path for this index in any mode.
+/// Outside campaign the scrub index is read twice: once to inspect, once to return. A Block scrubs
+/// any index in any mode. `campaign` is asked only for the scrub index.
 pub fn get_config_string<R>(
     index: i32,
-    campaign: bool,
+    campaign: impl FnOnce() -> bool,
     mut original: impl FnMut(i32) -> R,
     is_mspreload: impl Fn(&R) -> bool,
     store_empty: impl FnOnce(i32),
@@ -106,10 +114,7 @@ pub fn get_config_string<R>(
         store_empty(index);
         return original(index);
     }
-    if campaign {
-        return original(index);
-    }
-    if index == SCRUB_INDEX {
+    if index == SCRUB_INDEX && !campaign() {
         let first = original(index);
         let preload = is_mspreload(&first);
         activity::NET_022.count(activity::verdict(!preload, 0), t);
@@ -123,14 +128,13 @@ pub fn get_config_string<R>(
 pub type ConnectionlessFn = unsafe extern "system" fn(i32, *mut c_void, *mut c_void) -> u8;
 pub type GetConfigStringFn = unsafe extern "system" fn(i32) -> *const c_char;
 pub type StoreConfigStringFn = unsafe extern "system" fn(i32, *const c_char) -> *const c_char;
-pub type SysGetTlsFn = unsafe extern "system" fn() -> usize;
 
-/// `Cmd_Argv(0)` from the game's command-argument block. Returns 0 when `argc <= 0`: the game
-/// tests `argc > 0` (signed) before it reads `argv[0]`.
-pub fn current_command_in(
+/// The current command's argument count and argument list. The list is read only when `argc > 0`
+/// (signed), as the game does.
+pub fn arg_frame(
     mem: &impl game_data::Memory,
     args: usize,
-) -> Result<usize, game_data::Unreadable> {
+) -> Result<(i32, Option<usize>), game_data::Unreadable> {
     use game_data::MemoryExt;
     use game_data::layout::cmd_args;
     let nesting = mem.i32(args)? as isize as usize;
@@ -139,13 +143,25 @@ pub fn current_command_in(
             .wrapping_add(cmd_args::ARGC_STRIDE.wrapping_mul(nesting)),
     )?;
     if argc <= 0 {
-        return Ok(0);
+        return Ok((argc, None));
     }
     let argv = mem.ptr(
         args.wrapping_add(cmd_args::ARGV)
             .wrapping_add(cmd_args::ARGV_STRIDE.wrapping_mul(nesting)),
     )?;
-    mem.ptr(argv)
+    Ok((argc, Some(argv)))
+}
+
+/// `Cmd_Argv(0)` from the game's command-argument block, 0 when there is no argument.
+pub fn current_command_in(
+    mem: &impl game_data::Memory,
+    args: usize,
+) -> Result<usize, game_data::Unreadable> {
+    use game_data::MemoryExt;
+    match arg_frame(mem, args)? {
+        (_, Some(argv)) => mem.ptr(argv),
+        (_, None) => Ok(0),
+    }
 }
 
 pub static CL_CONNECTIONLESS_CMD: Hook<ConnectionlessFn> = Hook::new(
@@ -168,36 +184,29 @@ mod sys {
     use crate::hooks::game_fn;
     use crate::net::live;
     use crate::protections::{LiveTelemetry, sites};
-    use game_data::{MemoryExt, addr};
+    use game_data::addr;
 
     /// `None` for no command. Borrowed from `_call`, a local of the hook: the tokenizer's string
     /// is valid only during the hook call.
     fn current_command(_call: &()) -> Option<&CStr> {
-        // SAFETY: SYS_GET_TLS is `i64()`.
-        let tls = unsafe { game_fn::<SysGetTlsFn>(addr::SYS_GET_TLS) }?;
-        // SAFETY: the same reads the game makes at the top of CL_ConnectionlessCMD.
-        let mem = unsafe { crate::mem::DirectMemory::trusting() };
-        // SAFETY: as above.
-        let base = unsafe { tls() };
-        let args = mem
-            .ptr(base.wrapping_add(game_data::layout::cmd_args::TLS_ARGS))
-            .unwrap_or(0);
+        let (mem, args) = live::command_args()?;
         let cmd = current_command_in(&mem, args).unwrap_or(0) as *const c_char;
         // SAFETY: Cmd_Argv strings are NUL-terminated buffers of the game's tokenizer.
         (!cmd.is_null()).then(|| unsafe { CStr::from_ptr(cmd) })
     }
 
-    fn from_exempt(from: *mut c_void) -> bool {
-        use crate::net::auth::dedicated;
-        if from.is_null() || !dedicated::active() {
+    /// # Safety
+    /// `from` is null or readable for one `netadr`.
+    unsafe fn from_exempt(from: *mut c_void) -> bool {
+        if from.is_null() {
             return false;
         }
-        // SAFETY: the game's 16-byte `netadr` for this packet.
+        // SAFETY: non-null and readable for one `netadr`, per the caller.
         let raw = unsafe {
             from.cast::<[u8; game_data::layout::netadr::SIZE]>()
                 .read_unaligned()
         };
-        netauth_engine::adr::adr_key(&raw).is_some_and(|k| dedicated::exempt(&k))
+        crate::net::auth::dedicated::exempt_raw(&raw)
     }
 
     // NET-021: Unknown out-of-band commands.
@@ -212,7 +221,8 @@ mod sys {
             live::session_mode,
             live::stricmp_eq,
             |i| sites::connectionless_cmd(i, &LiveTelemetry),
-            || from_exempt(from),
+            // SAFETY: the game's `netadr` for this packet, or null.
+            || unsafe { from_exempt(from) },
             &LiveTelemetry,
         );
         if !pass {
@@ -220,7 +230,7 @@ mod sys {
         }
         match CL_CONNECTIONLESS_CMD.original() {
             // SAFETY: trampoline call with the game's own arguments.
-            Some(original) => unsafe { original(client_num, from, msg) },
+            Some(original) => without_a_sender(|| unsafe { original(client_num, from, msg) }),
             None => 1,
         }
     }
@@ -230,10 +240,9 @@ mod sys {
         let Some(original) = CL_GET_CONFIG_STRING.original() else {
             return c"".as_ptr();
         };
-        let campaign = is_campaign(live::session_mode(), &live::stricmp_eq);
         get_config_string(
             index,
-            campaign,
+            || is_campaign(live::session_mode(), &live::stricmp_eq),
             // SAFETY: trampoline call with the game's own argument.
             |i| unsafe { original(i) },
             |&s| {
@@ -257,6 +266,7 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::same_text;
     use core::cell::Cell;
     use std::ffi::CString;
 
@@ -266,7 +276,14 @@ mod tests {
         let t = Recording::new();
         let _ = (activity::NET_021.take(), activity::NET_022.take());
         let hook = |cmd: Option<&CStr>, exempt: bool| {
-            connectionless_cmd(cmd, || None, ieq, |_| Decision::Continue, || exempt, &t)
+            connectionless_cmd(
+                cmd,
+                || None,
+                same_text,
+                |_| Decision::Continue,
+                || exempt,
+                &t,
+            )
         };
         assert!(hook(Some(c"print"), false));
         assert!(!hook(Some(c"ping"), true));
@@ -274,14 +291,14 @@ mod tests {
         assert!(!hook(None, false));
         let s = activity::NET_021.take();
         assert_eq!(
-            (s.checked, s.passed, s.acted, s.reasons[0], s.reasons[1]),
+            (s.checked(), s.passed, s.acted, s.reasons[0], s.reasons[1]),
             (3, 1, 2, 1, 1),
             "no command is not counted"
         );
         for value in [&b"mp_mapname"[..], b"mp_other", b"mspreload x"] {
             let _ = get_config_string(
                 SCRUB_INDEX,
-                false,
+                || false,
                 |_| value.to_vec(),
                 |r: &Vec<u8>| mspreload_match(r),
                 |_| {},
@@ -291,7 +308,7 @@ mod tests {
         }
         let _ = get_config_string(
             7,
-            false,
+            || false,
             |_| b"mspreload".to_vec(),
             |r: &Vec<u8>| mspreload_match(r),
             |_| {},
@@ -310,7 +327,7 @@ mod tests {
     #[test]
     fn exempt_connectionless_narrowed() {
         let allowed = |c: &CStr, exempt: bool| {
-            connectionless_allowed(c, None, ieq, |_| Decision::Continue)
+            connectionless_allowed(c, None, same_text, |_| Decision::Continue)
                 && exempt_narrowing_allows(exempt, c)
         };
         for c in [
@@ -338,7 +355,16 @@ mod tests {
         ] {
             assert!(allowed(c, true), "{c:?}");
         }
-        assert!(!allowed(c"rcon", true));
+        for c in [
+            c"rcon",
+            c"relay",
+            c"loadoutResponse",
+            c"connectresponse",
+            c"print ",
+            c"",
+        ] {
+            assert!(!exempt_narrowing_allows(true, c), "{c:?}");
+        }
     }
 
     #[test]
@@ -353,7 +379,7 @@ mod tests {
                     log.borrow_mut().push("mode");
                     Some(c"MP")
                 },
-                ieq,
+                same_text,
                 |_| {
                     log.borrow_mut().push("gate");
                     if block {
@@ -394,13 +420,23 @@ mod tests {
     }
 
     #[test]
+    fn a_connectionless_message_has_no_known_sender() {
+        use crate::net::auth::sender;
+        for before in [Sender::Peer(5), Sender::Local, Sender::Unknown] {
+            sender::set(before);
+            assert_eq!(without_a_sender(sender::current), Sender::Unknown);
+            assert_eq!(sender::current(), before);
+        }
+    }
+
+    #[test]
     fn connectionless_cmd_passes_the_mode_to_the_allowlist() {
         use crate::protections::CountOnly;
         let run = |mode: Option<&'static CStr>| {
             connectionless_cmd(
                 Some(c"requeststats"),
                 || mode,
-                ieq,
+                same_text,
                 |_| Decision::Continue,
                 || false,
                 &CountOnly,
@@ -411,22 +447,16 @@ mod tests {
         assert!(!run(None));
     }
 
-    fn ieq(a: &CStr, b: &CStr) -> bool {
-        crate::net::ascii_stricmp_eq(a.to_bytes(), b.to_bytes())
-    }
-
     fn args_world(nesting: i32, argc: i32) -> game_data::memory::fake::FakeMemory {
         use game_data::layout::cmd_args;
         const ARGV: usize = 0x5000_0000;
-        let mut m = game_data::memory::fake::FakeMemory::new();
-        let mut block = vec![0u8; 0x100];
-        block[..4].copy_from_slice(&nesting.to_le_bytes());
         let n = usize::try_from(nesting).unwrap();
+        let mut m = game_data::memory::fake::FakeMemory::new();
+        m.map(ARGS_AT, &nesting.to_le_bytes());
         let argc_at = cmd_args::ARGC + cmd_args::ARGC_STRIDE * n;
-        block[argc_at..argc_at + 4].copy_from_slice(&argc.to_le_bytes());
+        m.map(ARGS_AT + argc_at, &argc.to_le_bytes());
         let argv_at = cmd_args::ARGV + cmd_args::ARGV_STRIDE * n;
-        block[argv_at..argv_at + 8].copy_from_slice(&ARGV.to_le_bytes());
-        m.map(ARGS_AT, &block);
+        m.map(ARGS_AT + argv_at, &ARGV.to_le_bytes());
         m.map(ARGV, &CMD.to_le_bytes());
         m
     }
@@ -467,7 +497,7 @@ mod tests {
     fn allowed(cmd: &str, mode: Option<&str>) -> bool {
         let c = CString::new(cmd).unwrap();
         let m = mode.map(|m| CString::new(m).unwrap());
-        connectionless_allowed(&c, m.as_deref(), ieq, |_| Decision::Continue)
+        connectionless_allowed(&c, m.as_deref(), same_text, |_| Decision::Continue)
     }
 
     #[test]
@@ -531,7 +561,7 @@ mod tests {
         let stored = Cell::new(false);
         let r = get_config_string(
             index,
-            campaign,
+            || campaign,
             |_| {
                 calls.set(calls.get() + 1);
                 s
@@ -558,7 +588,7 @@ mod tests {
             let order = core::cell::RefCell::new(Vec::new());
             let r = get_config_string(
                 index,
-                campaign,
+                || campaign,
                 |_| {
                     order.borrow_mut().push("original");
                     ""
@@ -593,13 +623,39 @@ mod tests {
     }
 
     #[test]
+    fn the_mode_is_asked_only_for_the_scrub_index() {
+        let asked = |index, decision| {
+            let asked = Cell::new(false);
+            let r = get_config_string(
+                index,
+                || {
+                    asked.set(true);
+                    true
+                },
+                |i| i,
+                |_| panic!("no scrub in campaign"),
+                |_| {},
+                |_| decision,
+                &crate::protections::CountOnly,
+            );
+            assert_eq!(r, index);
+            asked.get()
+        };
+        assert!(asked(SCRUB_INDEX, Decision::Continue));
+        assert!(!asked(SCRUB_INDEX, Decision::Block));
+        for index in [0, SCRUB_INDEX - 1, SCRUB_INDEX + 1, i32::MIN, i32::MAX] {
+            assert!(!asked(index, Decision::Continue), "{index}");
+        }
+    }
+
+    #[test]
     fn a_preload_string_is_emptied_before_the_returning_call() {
         let index = SCRUB_INDEX;
         let held = Cell::new("mspreload");
         let order = core::cell::RefCell::new(Vec::new());
         let r = get_config_string(
             index,
-            false,
+            || false,
             |_| {
                 order.borrow_mut().push("original");
                 held.get()
@@ -623,9 +679,9 @@ mod tests {
 
     #[test]
     fn campaign_needs_a_mode() {
-        assert!(is_campaign(Some(c"cp"), &ieq));
-        assert!(!is_campaign(Some(c"CPX"), &ieq));
-        assert!(!is_campaign(None, &ieq));
+        assert!(is_campaign(Some(c"cp"), &same_text));
+        assert!(!is_campaign(Some(c"CPX"), &same_text));
+        assert!(!is_campaign(None, &same_text));
     }
 
     use proptest::prelude::{Just, any, prop_oneof};
@@ -648,18 +704,23 @@ mod tests {
         fn connectionless_allowed_never_panics(cmd in command()) {
             let c = CString::new(cmd).unwrap();
             let legit = LEGIT_PACKETS.contains(&c.to_bytes());
-            let _ = connectionless_allowed(&c, Some(c"CP"), ieq, |_| Decision::Continue);
+            let _ = connectionless_allowed(&c, Some(c"CP"), same_text, |_| Decision::Continue);
             proptest::prop_assert_eq!(
-                connectionless_allowed(&c, None, ieq, |_| Decision::Continue),
+                connectionless_allowed(&c, None, same_text, |_| Decision::Continue),
                 legit
             );
-            proptest::prop_assert!(!connectionless_allowed(&c, Some(c"MP"), ieq, |_| Decision::Block));
-            let _ = is_campaign(Some(&c), &ieq);
+            proptest::prop_assert!(!connectionless_allowed(&c, Some(c"MP"), same_text, |_| Decision::Block));
+            let _ = is_campaign(Some(&c), &same_text);
         }
 
         #[test]
-        fn mspreload_match_never_panics(s in proptest::collection::vec(proptest::num::u8::ANY, 0..4096)) {
-            let _ = mspreload_match(&s);
+        fn mspreload_match_never_panics(
+            head in proptest::option::of("(?i)mspreload"),
+            tail in proptest::collection::vec(proptest::num::u8::ANY, 0..4096),
+        ) {
+            let s = [head.unwrap_or_default().as_bytes(), &tail].concat();
+            let want = s.get(..9).is_some_and(|h| h.eq_ignore_ascii_case(b"mspreload"));
+            proptest::prop_assert_eq!(mspreload_match(&s), want);
         }
 
         #[test]
@@ -675,7 +736,7 @@ mod tests {
             let stored = Cell::new(0usize);
             let _ = get_config_string(
                 index,
-                campaign,
+                || campaign,
                 |_| {
                     calls.set(calls.get() + 1);
                     &s[..]

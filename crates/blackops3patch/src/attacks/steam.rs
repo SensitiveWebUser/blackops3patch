@@ -3,18 +3,55 @@
 
 use proptest::prelude::*;
 
-use super::fixtures::{MEMBER, Session};
+use super::fixtures::{HOST, MEMBER, STRANGER, enforcing, p2p, p2p_record, ticket_record};
 use crate::game::misc_hooks::{
     CHARACTER_INDEX_REJECT, CharacterIndex, Directive, INPUT_CAP, ModelString,
     allocate_node_verdict, character_index, model_path_allowed, model_string_replacement,
-    replace_directive_changed, system_info_copy,
+    replace_directive_changed, tests::on_bytes::system_info_copy,
 };
 use crate::protections::activity::Verdict;
-use crate::protections::sites::{self, GsP2pInput, ParagonIconInput, RequirePathInput, VideoInput};
+use crate::protections::sites::{self, GsP2pInput, RequirePathInput, VideoInput};
 use crate::protections::{CountOnly, Decision};
 use crate::steam::chat::{LobbyView, filter_chat_entry};
 
-struct FixtureLobby(Session);
+#[test]
+fn steam_002_a_read_gives_the_game_only_an_ordinary_packet() {
+    use crate::net::p2p::{
+        IM_CBUF_A, IM_DW_CONNECTED, IM_JOIN_REQUEST, IM_LOBBY_MESSAGE, P2pVerdict, PeerQueue,
+        read_admitted,
+    };
+    struct Waiting(std::collections::VecDeque<Vec<u8>>, Vec<u8>);
+    impl PeerQueue for Waiting {
+        fn read(&mut self) -> Option<u32> {
+            self.1 = self.0.pop_front()?;
+            Some(self.1.len() as u32)
+        }
+        fn verdict(&mut self) -> P2pVerdict {
+            p2p(&self.1, self.1.len() as u32, false)
+        }
+        fn next_size(&mut self) -> Option<u32> {
+            self.0.front().map(|record| record.len() as u32)
+        }
+    }
+    let refused = [
+        IM_JOIN_REQUEST,
+        IM_CBUF_A,
+        IM_DW_CONNECTED,
+        IM_LOBBY_MESSAGE,
+    ]
+    .map(|kind| p2p_record(kind, &[0; 8]));
+    let ordinary = p2p_record(0x10, b"voice");
+    let mut q = Waiting(refused.clone().into(), Vec::new());
+    q.0.push_back(ordinary.clone());
+    q.0.extend(refused);
+    assert!(read_admitted(&mut q, 64));
+    assert_eq!(q.1, ordinary);
+    assert_eq!(q.0.len(), 4, "read past the packet it returned");
+    assert!(!read_admitted(&mut q, 64));
+    assert!(q.0.is_empty());
+}
+
+struct FixtureLobby;
 
 impl LobbyView for FixtureLobby {
     fn controlling_session(&self, _: i32) -> bool {
@@ -24,18 +61,15 @@ impl LobbyView for FixtureLobby {
         Some(1)
     }
     fn client_xuid(&self, _: usize, n: i32) -> Option<u64> {
-        self.0.member(usize::try_from(n).ok()?)
+        [HOST, MEMBER].get(usize::try_from(n).ok()?).copied()
     }
 }
 
-const STRANGER: u64 = 0x0110_0001_0000_0099;
-
 fn chat(sender: u64, buf: &mut [u8], result: i32, cub: i32) -> i32 {
-    let lobby = FixtureLobby(Session::host_and_member());
     filter_chat_entry(
         result,
         sender,
-        &lobby,
+        &FixtureLobby,
         buf,
         cub,
         1,
@@ -59,17 +93,18 @@ proptest! {
     #[test]
     fn steam_004_lying_chat_lengths_stay_in_the_buffer(
         bytes in prop::collection::vec(any::<u8>(), 1..64),
-        result in any::<i32>(),
-        cub in any::<i32>(),
+        result in prop_oneof![any::<i32>(), 0..64],
+        cub in prop_oneof![any::<i32>(), 0..64],
     ) {
         let mut buf = bytes.clone();
-        let n = buf.len();
         let got = chat(MEMBER, &mut buf, result, cub);
         prop_assert_eq!(got, result);
-        prop_assert_eq!(buf.len(), n);
         if result > 0 && cub > 0 {
-            let window = (cub as usize).min(n);
+            let window = (cub as usize).min(bytes.len());
             prop_assert!(buf[..window].contains(&0), "the line is terminated inside cub");
+            prop_assert_eq!(&buf[window..], &bytes[window..], "nothing past cub is written");
+        } else {
+            prop_assert_eq!(buf, bytes);
         }
     }
 }
@@ -101,6 +136,11 @@ fn steam_007_over_long_and_deeply_nested_strings() {
             Directive::Reject => assert!(s.len() >= INPUT_CAP),
         }
     }
+    assert_eq!(
+        replace_directive_changed(b"plain text", &mut out),
+        (Directive::Forward { len: 10 }, false)
+    );
+    assert_eq!(&out[..11], b"plain text\0");
 }
 
 proptest! {
@@ -129,6 +169,11 @@ fn steam_008_over_long_and_unterminated_model_strings() {
         model_string_replacement(&unterminated, &mut input),
         ModelString::Replaced { .. }
     ));
+    assert_eq!(
+        model_string_replacement(b"plain text", &mut input),
+        ModelString::Forward { len: 10 }
+    );
+    assert_eq!(&input[..11], b"plain text\0");
 }
 
 #[test]
@@ -166,6 +211,10 @@ fn steam_011_hostile_character_indices_get_the_hooks_refusal() {
         character_index(0x1000, 3, |_| true, &mem),
         CharacterIndex::Reject
     );
+    assert_eq!(
+        character_index(0x1000, 3, |_| false, &mem),
+        CharacterIndex::CallOriginal
+    );
     assert_eq!(CHARACTER_INDEX_REJECT, -1.0);
 }
 
@@ -195,11 +244,13 @@ proptest! {
         formatted in prop::collection::vec(1u8..=255, 0..3000),
         dest_len in 1usize..512,
     ) {
-        use crate::game::server_command_text::{needs_truncation, servercmd_text_bound};
+        use crate::game::misc_hooks::tests::on_bytes::copy_truncated;
+        use crate::game::server_command_text::needs_truncation;
         let mut b = vec![0xEEu8; dest_len + GUARD];
-        let truncated = servercmd_text_bound(&formatted, &mut b[..dest_len]);
+        let copied = copy_truncated(&mut b[..dest_len], &formatted);
         let n = formatted.len().min(dest_len - 1);
-        prop_assert_eq!(truncated, needs_truncation(&formatted, dest_len));
+        prop_assert_eq!(copied, n);
+        prop_assert_eq!(needs_truncation(&formatted, dest_len), n < formatted.len());
         prop_assert_eq!(&b[..n], &formatted[..n]);
         prop_assert_eq!(b[n], 0);
         prop_assert!(b[dest_len..].iter().all(|&g| g == 0xEE), "wrote past the destination");
@@ -226,13 +277,26 @@ fn steam_020_remote_video_requests_are_refused() {
             Decision::Block
         );
     }
+    for normal in [
+        VideoInput::ClientCommand {
+            client_num: 0,
+            command: b"video_start",
+        },
+        VideoInput::Cinematic {
+            name: b"intro",
+            flags: 0,
+        },
+    ] {
+        assert_eq!(site(normal), Decision::Continue);
+    }
 }
 
 #[test]
 fn steam_021_xanim_appends_past_the_list_are_skipped() {
     use crate::game::demo_xanim::demo_xanim_filter;
     use crate::protections::steam::demo_xanim_cap::DEMO_MAX_XANIMS;
-    for count in [DEMO_MAX_XANIMS, DEMO_MAX_XANIMS + 1, i32::MAX, -1, i32::MIN] {
+    let appended = |count| {
+        let called = core::cell::Cell::new(false);
         let ran = demo_xanim_filter(
             Some(count),
             |e| {
@@ -242,25 +306,42 @@ fn steam_021_xanim_appends_past_the_list_are_skipped() {
                     &CountOnly,
                 )
             },
-            || unreachable!("appended at {count}"),
+            || called.set(true),
         );
-        assert!(!ran, "{count}");
+        assert_eq!(ran, called.get(), "{count}");
+        ran
+    };
+    for count in [DEMO_MAX_XANIMS, DEMO_MAX_XANIMS + 1, i32::MAX, -1, i32::MIN] {
+        assert!(!appended(count), "{count}");
     }
+    assert!(appended(DEMO_MAX_XANIMS - 1));
 }
 
 proptest! {
     #[test]
     fn steam_025_paragon_ids_outside_the_table_are_refused(
-        id in prop_oneof![i32::MIN..0, 64..=i32::MAX], record in any::<Option<u32>>(),
+        bad in prop_oneof![i32::MIN..0, 64..=i32::MAX, -4..0, 64..68], good in 0..64i32,
     ) {
-        prop_assert_eq!(
-            sites::paragon_icon(&ParagonIconInput { id, record }, &CountOnly),
-            Decision::Block
-        );
+        use crate::game::paragon_icon::paragon_icon_input;
+        use crate::protections::steam::paragon_icon_index::{
+            PARAGON_ICON_MODE_STRIDE, PARAGON_ICON_RECORD,
+        };
+        const TABLE: usize = 0x2000_0000;
+        let icon = |id, lookup: &dyn Fn(i32, i32) -> usize| {
+            sites::paragon_icon(&paragon_icon_input(1, id, lookup, Some(TABLE)), &CountOnly)
+        };
+        let found = |mode: i32, id: i32| {
+            TABLE + mode as usize * PARAGON_ICON_MODE_STRIDE + id as usize * PARAGON_ICON_RECORD
+        };
+        prop_assert_eq!(icon(bad, &|_, id| unreachable!("looked up {id}")), Decision::Block);
+        prop_assert_eq!(icon(good, &|mode, _| found(mode, 64)), Decision::Block);
+        prop_assert_eq!(icon(good, &found), Decision::Continue);
     }
 
     #[test]
-    fn steam_031_require_names_past_the_stack_buffer_are_refused(len in 0x100usize..) {
+    fn steam_031_require_names_past_the_stack_buffer_are_refused(
+        len in prop_oneof![0x100usize.., 0x100usize..0x104],
+    ) {
         prop_assert_eq!(
             sites::require_path(&RequirePathInput { len }, &CountOnly),
             Decision::Block
@@ -268,7 +349,9 @@ proptest! {
     }
 
     #[test]
-    fn steam_032_p2p_packets_past_the_pump_buffer_are_refused(size in 0x1001u32..) {
+    fn steam_032_p2p_packets_past_the_pump_buffer_are_refused(
+        size in prop_oneof![0x1000u32.., 0x1000u32..0x1004],
+    ) {
         prop_assert_eq!(
             sites::gs_p2p_pending(&GsP2pInput { size }, &CountOnly),
             Decision::Block
@@ -281,7 +364,7 @@ fn steam_030_server_error_text_never_becomes_the_format() {
     use crate::game::sys_error_format::{ArgRegs, sys_error_route};
     let (global, requested) = (0x4000usize, 0x6000usize);
     let literal = 0x5000usize;
-    for fmt in [global, requested] {
+    let route = |fmt| {
         let routed = sys_error_route(
             ArgRegs { rcx: fmt, rdx: 7 },
             [Some(global), Some(requested)],
@@ -294,26 +377,20 @@ fn steam_030_server_error_text_never_becomes_the_format() {
                 )
             },
         );
-        assert_eq!((routed.rcx, routed.rdx), (literal, fmt));
+        (routed.rcx, routed.rdx)
+    };
+    for fmt in [global, requested] {
+        assert_eq!(route(fmt), (literal, fmt));
     }
+    assert_eq!(route(0x7000), (0x7000, 7), "the game's own format");
 }
 
 #[test]
 fn steam_042_malformed_ticket_messages_are_dropped() {
-    use crate::net::p2p::{P2pVerdict, classify_and_report_p2p};
-    use game_data::layout::p2p_ticket::{KIND_REQUEST, KIND_TICKET, LENGTH, RECORD_SIZE};
+    use crate::net::p2p::P2pVerdict;
+    use game_data::layout::p2p_ticket::{KIND_REQUEST, KIND_TICKET, RECORD_SIZE};
     let verdict = |kind: u32, length: u32, size: usize| {
-        let mut r = vec![0u8; size];
-        r[..4].copy_from_slice(&kind.to_le_bytes());
-        r[LENGTH..LENGTH + 4].copy_from_slice(&length.to_le_bytes());
-        classify_and_report_p2p(
-            &r,
-            size as u32,
-            true,
-            || true,
-            |i| sites::read_p2p_packet(i, &CountOnly),
-            &CountOnly,
-        )
+        p2p(&ticket_record(kind, length, size), size as u32, true)
     };
     assert_eq!(verdict(KIND_TICKET, 240, RECORD_SIZE), P2pVerdict::Pass);
     assert_eq!(verdict(KIND_TICKET, 0x400, RECORD_SIZE), P2pVerdict::Pass);
@@ -325,12 +402,6 @@ fn steam_042_malformed_ticket_messages_are_dropped() {
     assert_eq!(verdict(KIND_TICKET, 240, 0x40), P2pVerdict::Drop);
     assert_eq!(verdict(KIND_REQUEST, 0, 0x10), P2pVerdict::Pass);
     assert_eq!(verdict(KIND_REQUEST, 0, 0x8), P2pVerdict::Drop);
-}
-
-fn enforcing<P: crate::protections::Protection>(i: &P::Input<'_>) -> Decision {
-    use crate::protections::{Lock, Mode, Stage, Switch, check};
-    let sw = Switch::new(P::ID, Stage::Beta, Mode::Enforce, Lock::Free);
-    check::<P>(&sw, i, &CountOnly)
 }
 
 #[test]
@@ -357,18 +428,10 @@ proptest! {
 }
 
 #[test]
-fn steam_013_014_015_a_server_cannot_subscribe_run_or_open_anything() {
-    use crate::game::misc_hooks::{
-        BROWSER_OPEN, EXEC_LUA_CMD, hk_browser_open, hk_exec_lua_cmd, subscribe_ugc_allowed,
-    };
+fn steam_013_a_server_cannot_subscribe_you_to_workshop_items() {
+    use crate::game::misc_hooks::subscribe_ugc_allowed;
     assert!(!subscribe_ugc_allowed(false));
     assert!(subscribe_ugc_allowed(true), "the player's own setting");
-    // SAFETY: neither replacement reads its arguments.
-    unsafe {
-        hk_exec_lua_cmd();
-        assert_eq!(hk_browser_open(i64::MIN), 0);
-    }
-    assert!(EXEC_LUA_CMD.original().is_none() && BROWSER_OPEN.original().is_none());
 }
 
 #[test]
@@ -401,8 +464,16 @@ fn steam_019_034_impossible_menu_events_drop_and_floods_run_out() {
 
 #[test]
 fn steam_024_the_debug_server_has_no_way_back() {
-    use crate::game::havok::HAVOK_VDB_SERVE;
-    assert!(HAVOK_VDB_SERVE.original().is_none());
+    use crate::game::havok::{HAVOK_VDB_SERVE, hk_havok_vdb_serve};
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static SERVED: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "system" fn serve(_: *mut core::ffi::c_void, _: i32) {
+        SERVED.fetch_add(1, Relaxed);
+    }
+    let _original = HAVOK_VDB_SERVE.stand_in(serve);
+    // SAFETY: the replacement reads nothing.
+    unsafe { hk_havok_vdb_serve(core::ptr::null_mut(), 25001) };
+    assert_eq!(SERVED.load(Relaxed), 0, "the game's own server was started");
     assert_eq!(
         crate::protections::registry::STEAM_024.mode(),
         crate::protections::Mode::Enforce
@@ -552,7 +623,7 @@ fn steam_037_040_a_map_cannot_load_past_its_memory_unseen() {
     }
     for a in [&STEAM_037, &STEAM_040] {
         let s = a.take();
-        assert_eq!((s.checked, s.passed, s.recorded), (3, 1, 2), "{}", a.id());
+        assert_eq!((s.checked(), s.passed, s.recorded), (3, 1, 2), "{}", a.id());
         assert_eq!((s.acted, s.would), (0, 0), "{} blocks nothing", a.id());
     }
 }

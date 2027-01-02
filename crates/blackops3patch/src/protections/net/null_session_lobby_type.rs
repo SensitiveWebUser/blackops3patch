@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use crate::net::same_text;
 use crate::protections::sites::PackageFieldInput;
 use crate::protections::{Evidence, Protection, Switch, registry};
 
@@ -12,16 +13,11 @@ input_class! {
     }
 }
 
-fn key_is(key: &core::ffi::CStr, name: &[u8]) -> bool {
-    key.to_bytes().eq_ignore_ascii_case(name)
-}
-
-/// A negative `lobbytype` is already refused by the package range filter; `targetlobby` has no
-/// other filter, so both sides of 0..=1 are refused.
+/// A negative `lobbytype` is left to the package range filter; `targetlobby` has no other filter.
 fn null_session(key: &core::ffi::CStr, value: i64) -> bool {
-    if key_is(key, b"lobbytype") {
+    if same_text(key, c"lobbytype") {
         value > LOBBY_TYPE_MAX
-    } else if key_is(key, b"targetlobby") {
+    } else if same_text(key, c"targetlobby") {
         !(0..=LOBBY_TYPE_MAX).contains(&value)
     } else {
         false
@@ -41,17 +37,15 @@ impl Protection for NullSessionLobbyType {
 
     // NET-043: Lobby types that belong to no session.
     fn inspect(input: &PackageFieldInput<'_>) -> Option<Evidence<NullSessionLobbyTypeClass>> {
-        (input.reading && null_session(input.key, input.value)).then_some(Evidence {
-            class: NullSessionLobbyTypeClass::NullSessionLobbyType,
-            value: None,
-        })
+        (input.reading && null_session(input.key, input.value)).then_some(Evidence::of(
+            NullSessionLobbyTypeClass::NullSessionLobbyType,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
     use proptest::prelude::*;
     use std::ffi::CString;
 
@@ -111,43 +105,30 @@ mod tests {
         assert!(!field(c"lobbytype", i64::from(i32::MAX), false));
     }
 
-    #[test]
-    fn class_name_is_null_session_lobby_type() {
-        assert_eq!(
-            NullSessionLobbyTypeClass::NullSessionLobbyType.name(),
-            "null-session-lobby-type"
-        );
-    }
-
-    #[test]
-    fn net_043_switch_matches_id() {
-        assert_eq!(
-            NullSessionLobbyType::switch().id(),
-            NullSessionLobbyType::ID
-        );
-    }
-
     proptest! {
         #[test]
-        fn net_043_inspect_never_panics(
-            value in any::<i64>(),
+        fn net_043_flags_iff_a_lobby_type_belongs_to_no_session(
+            key in prop_oneof![
+                4 => "(?i:lobbytype|targetlobby)",
+                1 => Just("srclobbytype".to_owned()),
+                1 => "[^\\x00]{0,64}",
+            ],
+            value in prop_oneof![-2..=3i64, any::<i64>()],
             reading in any::<bool>(),
-            bytes in prop::collection::vec(any::<u8>(), 0..64),
         ) {
-            let text = CString::new(bytes.into_iter().filter(|b| *b != 0).collect::<Vec<u8>>())
-                .unwrap_or_default();
+            let name = CString::new(key.as_str()).unwrap();
             let flagged = NullSessionLobbyType::inspect(&PackageFieldInput {
-                key: &text,
+                key: &name,
                 value,
                 reading,
             })
             .is_some();
-            let lobby_key = [&b"lobbytype"[..], b"targetlobby"]
-                .iter()
-                .any(|k| text.to_bytes().eq_ignore_ascii_case(k));
-            if !reading || !lobby_key || (0..=LOBBY_TYPE_MAX).contains(&value) {
-                prop_assert!(!flagged);
-            }
+            let bad = match key.to_ascii_lowercase().as_str() {
+                "lobbytype" => value > 1,
+                "targetlobby" => !(0..=1).contains(&value),
+                _ => false,
+            };
+            prop_assert_eq!(flagged, reading && bad);
         }
     }
 }

@@ -6,6 +6,12 @@ use crate::limits::{
     DG_RECV_MAX, HOLD_ANSWER_MS, HOLD_BYTES_PER_PEER, HOLD_MS, HOLD_PER_PEER, HOLD_SLOTS,
     HOLD_SOURCES,
 };
+use crate::slot::put_new;
+
+/// Which of `n` unchallenged sources `pick` selects; its low bit is spent on retry-or-fresh.
+fn choose(pick: u32, n: usize) -> Option<usize> {
+    usize::try_from(pick >> 1).ok()?.checked_rem(n)
+}
 
 #[derive(Clone, Copy)]
 struct Src<M> {
@@ -18,10 +24,6 @@ impl<M> Src<M> {
     fn unanswered(&self, now_ms: u64) -> bool {
         self.asked
             .is_some_and(|a| now_ms.saturating_sub(a) >= HOLD_ANSWER_MS)
-    }
-
-    fn pending(&self, now_ms: u64) -> bool {
-        self.asked.is_some() && !self.unanswered(now_ms)
     }
 }
 
@@ -40,10 +42,9 @@ impl<M: Copy> Slot<M> {
         self.bytes.get(..usize::from(self.len)).unwrap_or(&[])
     }
 
-    /// The source a newcomer replaces when all are taken: one whose challenge went unanswered
-    /// (oldest first), else an unchallenged one picked by `pick` (the attacker cannot predict
-    /// it), else, for a newcomer being challenged itself, the oldest pending one. A source with a
-    /// challenge out is never replaced by one without.
+    /// The source a newcomer replaces when all are taken: the oldest unanswered, else an
+    /// unchallenged one chosen by `pick`, else, only for a newcomer that is `asked` itself, the
+    /// oldest pending one.
     fn victim(&self, asked: bool, now_ms: u64, pick: u32) -> Option<usize> {
         let srcs = || {
             self.srcs
@@ -58,20 +59,16 @@ impl<M: Copy> Slot<M> {
             return Some(i);
         }
         let fresh = srcs().filter(|(_, s)| s.asked.is_none()).count();
-        if let Some(n) = u32::try_from(fresh).ok().filter(|n| *n > 0) {
-            let k = usize::try_from((pick >> 1).checked_rem(n).unwrap_or(0)).unwrap_or(0);
+        if let Some(k) = choose(pick, fresh) {
             return srcs()
                 .filter(|(_, s)| s.asked.is_none())
                 .nth(k)
                 .map(|(i, _)| i);
         }
-        if asked {
-            return srcs()
-                .filter(|(_, s)| s.pending(now_ms))
-                .min_by_key(|(_, s)| s.asked)
-                .map(|(i, _)| i);
+        if !asked {
+            return None;
         }
-        None
+        srcs().min_by_key(|(_, s)| s.asked).map(|(i, _)| i)
     }
 }
 
@@ -122,8 +119,7 @@ impl<M: Copy> HoldBuf<M> {
             })
     }
 
-    /// The newest slot of the peer holding the most, if that is over one more than `held`: a
-    /// newcomer always gets a share, and nobody's first datagrams are dropped for another's.
+    /// The newest slot of the peer that holds the most, if that is over one more than `held`.
     fn victim(&self, held: usize) -> Option<usize> {
         let (top, n) = self
             .slots
@@ -161,8 +157,7 @@ impl<M: Copy> HoldBuf<M> {
             && (self.slots.iter().any(Option::is_none) || self.victim(n).is_some())
     }
 
-    /// As [`Self::push`], but only adds a source to a datagram held already: bytes handed back or
-    /// expired meanwhile are refused, never given a slot of their own.
+    /// As [`Self::push`], but only adds a source to a datagram already held, never a new slot.
     #[allow(clippy::too_many_arguments)]
     pub fn push_copy_only(
         &mut self,
@@ -263,9 +258,8 @@ impl<M: Copy> HoldBuf<M> {
         }
     }
 
-    /// The source of `peer`'s to challenge next among those still `unproven`: one never
-    /// challenged (picked by `pick`), else the one challenged longest ago. An odd `pick` retries
-    /// the oldest challenged first, so copies from fresh spoofed sources cannot starve its retry.
+    /// The source of `peer`'s to challenge next among those `unproven`. An even `pick` prefers one
+    /// never challenged, an odd `pick` the one challenged longest ago.
     pub fn next_ask(
         &self,
         peer: u64,
@@ -282,12 +276,9 @@ impl<M: Copy> HoldBuf<M> {
         };
         let fresh = all().filter(|e| e.asked.is_none()).count();
         let retry = || all().filter(|e| e.asked.is_some()).min_by_key(|e| e.asked);
-        let e = match u32::try_from(fresh).ok().filter(|n| *n > 0) {
+        let e = match choose(pick, fresh) {
             Some(_) if pick % 2 == 1 && retry().is_some() => retry(),
-            Some(n) => {
-                let k = usize::try_from((pick >> 1).checked_rem(n).unwrap_or(0)).unwrap_or(0);
-                all().filter(|e| e.asked.is_none()).nth(k)
-            }
+            Some(k) => all().filter(|e| e.asked.is_none()).nth(k),
             None => all().min_by_key(|e| e.asked),
         }?;
         Some((e.adr, e.meta))
@@ -296,11 +287,8 @@ impl<M: Copy> HoldBuf<M> {
     pub fn waiting(&self, unproven: impl Fn(u64, &AdrKey) -> bool) -> [Option<u64>; HOLD_SLOTS] {
         let mut out = [None; HOLD_SLOTS];
         for s in self.slots.iter().flatten() {
-            if s.srcs.iter().flatten().any(|e| unproven(s.peer, &e.adr))
-                && !out.contains(&Some(s.peer))
-                && let Some(o) = out.iter_mut().find(|o| o.is_none())
-            {
-                *o = Some(s.peer);
+            if s.srcs.iter().flatten().any(|e| unproven(s.peer, &e.adr)) {
+                put_new(&mut out, s.peer);
             }
         }
         out

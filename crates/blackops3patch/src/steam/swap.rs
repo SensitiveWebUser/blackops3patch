@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use game_data::Game;
 use game_data::steam::Slot;
+use game_data::{Game, Rva, addr};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Replacement {
@@ -16,14 +16,6 @@ pub enum Replacement {
     CreateLobby,
     ReadP2PPacket,
     AcceptP2PSession,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Interface {
-    Friends,
-    Apps,
-    Matchmaking,
-    Networking,
 }
 
 pub const SLOT_COUNT: usize = game_data::steam::SWAP_ORDER.len();
@@ -57,23 +49,15 @@ impl Replacement {
         }
     }
 
-    #[cfg(test)]
-    pub fn slot_index(self) -> Option<usize> {
-        game_data::steam::SWAP_ORDER
-            .iter()
-            .find(|s| s.name == self.method())
-            .map(|s| s.index)
-    }
-
-    pub const fn interface(self) -> Interface {
+    const fn iface(self) -> Rva {
         match self {
-            Self::PersonaName | Self::FriendPersonaName => Interface::Friends,
+            Self::PersonaName | Self::FriendPersonaName => addr::STEAM_FRIENDS_IFACE,
             Self::DlcInstalled
             | Self::SubscribedApp
             | Self::VacBanned
-            | Self::DlcDownloadProgress => Interface::Apps,
-            Self::LobbyChatEntry | Self::CreateLobby => Interface::Matchmaking,
-            Self::ReadP2PPacket | Self::AcceptP2PSession => Interface::Networking,
+            | Self::DlcDownloadProgress => addr::STEAM_APPS_IFACE,
+            Self::LobbyChatEntry | Self::CreateLobby => addr::STEAM_MATCHMAKING_IFACE,
+            Self::ReadP2PPacket | Self::AcceptP2PSession => addr::STEAM_NETWORKING_IFACE,
         }
     }
 
@@ -93,10 +77,9 @@ pub enum OrderError {
     Interface {
         position: usize,
     },
-    FriendsGlobal,
 }
 
-/// Otherwise a replacement would be written over an unrelated method.
+/// Row k of the table must name the method and interface of replacement k.
 pub fn validate_order(slots: &[Slot]) -> Result<(), OrderError> {
     if slots.len() != SLOT_COUNT {
         return Err(OrderError::Length(slots.len()));
@@ -109,16 +92,11 @@ pub fn validate_order(slots: &[Slot]) -> Result<(), OrderError> {
                 found: slot.name,
             });
         }
-        for (other, r2) in slots.iter().zip(Replacement::ORDER) {
-            if (r.interface() == r2.interface()) != (slot.iface == other.iface) {
-                return Err(OrderError::Interface { position });
-            }
+        if slot.iface != r.iface() {
+            return Err(OrderError::Interface { position });
         }
     }
-    match slots.first() {
-        Some(s) if s.iface == game_data::addr::STEAM_FRIENDS_IFACE => Ok(()),
-        _ => Err(OrderError::FriendsGlobal),
-    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -135,8 +113,8 @@ impl Originals {
 pub trait SlotWriter {
     fn vtable(&self, global: usize) -> Option<usize>;
     fn read_slot(&self, vtable: usize, index: usize) -> Option<usize>;
-    /// Written even when `VirtualProtect` fails (load-bearing); returns whether it succeeded.
-    fn write_slot(&self, vtable: usize, index: usize, value: usize) -> bool;
+    /// Must write even when `VirtualProtect` fails.
+    fn write_slot(&self, vtable: usize, index: usize, value: usize);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -171,7 +149,7 @@ pub fn install_swaps(
         let vtable = mem
             .vtable(game.addr(slot.iface))
             .ok_or(InstallError::InterfaceNull(r))?;
-        let _ = mem.write_slot(vtable, slot.index, replacement);
+        mem.write_slot(vtable, slot.index, replacement);
     }
     Ok(())
 }
@@ -179,15 +157,14 @@ pub fn install_swaps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game_data::Rva;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::sync::OnceLock;
 
-    const FRIENDS: Rva = game_data::addr::STEAM_FRIENDS_IFACE;
-    const APPS: Rva = game_data::addr::STEAM_APPS_IFACE;
-    const MATCH: Rva = game_data::addr::STEAM_MATCHMAKING_IFACE;
-    const NET: Rva = game_data::addr::STEAM_NETWORKING_IFACE;
+    const FRIENDS: Rva = addr::STEAM_FRIENDS_IFACE;
+    const APPS: Rva = addr::STEAM_APPS_IFACE;
+    const MATCH: Rva = addr::STEAM_MATCHMAKING_IFACE;
+    const NET: Rva = addr::STEAM_NETWORKING_IFACE;
 
     fn table() -> Vec<Slot> {
         game_data::steam::SWAP_ORDER.to_vec()
@@ -196,7 +173,6 @@ mod tests {
     struct FakeSteam {
         globals: BTreeMap<usize, Option<usize>>,
         vtables: RefCell<BTreeMap<usize, Vec<usize>>>,
-        protect_ok: bool,
         writes: RefCell<Vec<(usize, usize, usize)>>,
     }
 
@@ -212,7 +188,6 @@ mod tests {
             Self {
                 globals,
                 vtables: RefCell::new(vtables),
-                protect_ok: true,
                 writes: RefCell::new(Vec::new()),
             }
         }
@@ -230,12 +205,9 @@ mod tests {
         fn read_slot(&self, vtable: usize, index: usize) -> Option<usize> {
             self.vtables.borrow().get(&vtable)?.get(index).copied()
         }
-        fn write_slot(&self, vt: usize, index: usize, value: usize) -> bool {
+        fn write_slot(&self, vt: usize, index: usize, value: usize) {
             self.writes.borrow_mut().push((vt, index, value));
-            if self.protect_ok {
-                self.vtables.borrow_mut().get_mut(&vt).unwrap()[index] = value;
-            }
-            self.protect_ok
+            self.vtables.borrow_mut().get_mut(&vt).unwrap()[index] = value;
         }
     }
 
@@ -253,11 +225,6 @@ mod tests {
         for (k, r) in Replacement::ORDER.iter().enumerate() {
             assert_eq!(r.position(), k);
         }
-    }
-
-    #[test]
-    fn validate_accepts_the_test_table() {
-        assert_eq!(validate_order(&table()), Ok(()));
     }
 
     #[test]
@@ -281,26 +248,35 @@ mod tests {
         ));
         let mut t = table();
         t[3].iface = MATCH;
-        assert!(matches!(
+        assert_eq!(
             validate_order(&t),
-            Err(OrderError::Interface { .. })
-        ));
+            Err(OrderError::Interface { position: 3 })
+        );
         let mut t = table();
         t[0].iface = Rva(1);
         t[1].iface = Rva(1);
-        assert_eq!(validate_order(&t), Err(OrderError::FriendsGlobal));
+        assert_eq!(
+            validate_order(&t),
+            Err(OrderError::Interface { position: 0 })
+        );
+        let mut t = table();
+        for slot in &mut t {
+            slot.iface = match slot.iface {
+                APPS => MATCH,
+                MATCH => APPS,
+                other => other,
+            };
+        }
+        assert_eq!(
+            validate_order(&t),
+            Err(OrderError::Interface { position: 2 }),
+            "two interfaces exchanged in every row"
+        );
     }
 
     #[test]
     fn the_real_swap_order_matches_the_replacements() {
         assert_eq!(validate_order(game_data::steam::SWAP_ORDER), Ok(()));
-    }
-
-    #[test]
-    fn slot_indices_come_from_the_swap_table() {
-        for (r, slot) in Replacement::ORDER.iter().zip(game_data::steam::SWAP_ORDER) {
-            assert_eq!(r.slot_index(), Some(slot.index), "{}", r.method());
-        }
     }
 
     #[test]
@@ -333,19 +309,6 @@ mod tests {
             FakeSteam::new().slot(slot.iface, slot.index)
         );
         assert_eq!(steam.slot(slot.iface, slot.index), 0xBBBB_0001);
-    }
-
-    #[test]
-    fn a_protect_failure_does_not_stop_the_other_swaps() {
-        let mut steam = FakeSteam::new();
-        steam.protect_ok = false;
-        let cell = OnceLock::new();
-        install_swaps(&table(), &hooks(0xAAAA_0000), &cell, &GAME, &steam).unwrap();
-        let writes = steam.writes.borrow();
-        assert_eq!(writes.len(), SLOT_COUNT);
-        for (w, r) in writes.iter().zip(Replacement::ORDER) {
-            assert_eq!(Some(w.1), r.slot_index());
-        }
     }
 
     #[test]

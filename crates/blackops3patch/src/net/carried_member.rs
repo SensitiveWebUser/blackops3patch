@@ -3,11 +3,10 @@
 
 use crate::protections::Decision;
 use crate::protections::sites::CarriedXuidInput;
-use game_data::layout::lobby_session::{MEMBER_SLOTS, MEMBER_STRIDE, MEMBERS};
-use game_data::layout::{LOBBY_SESSION_0D_LEADER_XUID, LOBBY_SESSION_HOST_XUID};
+use game_data::layout::lobby_session::{
+    HOST_XUID, LEADER_XUID_0D, MEMBER_SLOTS, MEMBER_STRIDE, MEMBERS,
+};
 use game_data::{Memory, MemoryExt, Rva, addr};
-
-pub type SessionFn = unsafe extern "system" fn(i32) -> *const u8;
 
 const HOSTED: Rva = addr::LOBBY_SESSION_FOR_TYPE_0D;
 const JOINED: Rva = addr::LOBBY_SESSION_GET_SESSION;
@@ -20,11 +19,11 @@ pub struct SessionId {
 
 pub const HOST: SessionId = SessionId {
     getter: JOINED,
-    offset: LOBBY_SESSION_HOST_XUID,
+    offset: HOST_XUID,
 };
 pub const HOSTED_LEADER: SessionId = SessionId {
     getter: HOSTED,
-    offset: LOBBY_SESSION_0D_LEADER_XUID,
+    offset: LEADER_XUID_0D,
 };
 
 pub fn session_id(mem: &impl Memory, session: usize, offset: usize) -> u64 {
@@ -59,21 +58,51 @@ pub fn carried_xuid_filter<L>(
         sender,
         carried_is_member: parsed.is_some_and(|(lobby, xuid)| is_member(lobby, xuid)),
     };
-    let d = gate(&input);
-    if d == Decision::Continue {
-        original();
-    }
-    d
+    gate(&input).then(original)
 }
 
 #[cfg(windows)]
-pub use sys::{live_client_session_has_member, live_session_has_member, live_session_id};
+pub(crate) use sys::filter_carried;
+#[cfg(windows)]
+pub use sys::{
+    joined_session, live_client_session_has_member, live_session_has_member, live_session_id,
+};
 
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use crate::hooks::game_fn;
+    use crate::hooks::{Hook, game_fn};
     use crate::mem::DirectMemory;
+    use crate::net::msg::{LobbyMsgFn, parse_copy};
+    use crate::net::packager::LivePackager;
+    use core::ffi::c_void;
+
+    type SessionFn = unsafe extern "system" fn(i32) -> usize;
+
+    /// The detour body for a handler that acts on the member its `N`-byte message names.
+    ///
+    /// # Safety
+    /// The tuple must hold the arguments the game called `hook`'s detour with.
+    pub(crate) unsafe fn filter_carried<const N: usize, L>(
+        hook: &Hook<LobbyMsgFn>,
+        (controller, from, sender, lm): (i32, *const c_void, u64, *mut c_void),
+        parse: impl FnOnce(&mut LivePackager<'_>) -> Option<(L, u64)>,
+        is_member: impl FnOnce(L, u64) -> bool,
+        gate: impl FnOnce(&CarriedXuidInput) -> Decision,
+    ) {
+        let Some(original) = hook.original() else {
+            return;
+        };
+        let _ = carried_xuid_filter(
+            sender,
+            // SAFETY: the message the game passed its handler, per the caller, or null.
+            || unsafe { parse_copy::<N, _>(lm, parse) },
+            is_member,
+            gate,
+            // SAFETY: trampoline call with the game's own arguments, per the caller.
+            || unsafe { original(controller, from, sender, lm) },
+        );
+    }
 
     pub fn live_session_id(id: SessionId, lobby_type: i32) -> u64 {
         let (mem, session) = live_session(id.getter, lobby_type);
@@ -90,13 +119,22 @@ mod sys {
         session_has_member(&mem, session, xuid)
     }
 
+    /// The address of the lobby we joined, 0 for none.
+    pub fn joined_session(lobby_type: i32) -> usize {
+        session_at(JOINED, lobby_type)
+    }
+
     fn live_session(getter: Rva, lobby_type: i32) -> (DirectMemory, usize) {
+        let session = session_at(getter, lobby_type);
+        // SAFETY: a non-null session is a static record, which holds every offset read.
+        (unsafe { DirectMemory::trusting() }, session)
+    }
+
+    fn session_at(getter: Rva, lobby_type: i32) -> usize {
         // SAFETY: both getters passed here are `LobbySession*(i32)`.
         let get = unsafe { game_fn::<SessionFn>(getter) };
         // SAFETY: a pure lookup into the game's static session array; any type is accepted.
-        let session = get.map_or(0, |get| unsafe { get(lobby_type) } as usize);
-        // SAFETY: a non-null result is a static session record, which holds every offset read.
-        (unsafe { DirectMemory::trusting() }, session)
+        get.map_or(0, |get| unsafe { get(lobby_type) })
     }
 }
 
@@ -150,19 +188,19 @@ mod tests {
                 "host disconnect",
                 host_disconnect::EXPECTED_SENDER,
                 addr::LOBBY_SESSION_GET_SESSION,
-                LOBBY_SESSION_HOST_XUID,
+                HOST_XUID,
             ),
             (
                 "content relay",
                 content_relay::EXPECTED_SENDER,
                 addr::LOBBY_SESSION_GET_SESSION,
-                LOBBY_SESSION_HOST_XUID,
+                HOST_XUID,
             ),
             (
                 "reliable data",
                 reliable_data::EXPECTED_SENDER,
                 addr::LOBBY_SESSION_FOR_TYPE_0D,
-                LOBBY_SESSION_0D_LEADER_XUID,
+                LEADER_XUID_0D,
             ),
         ] {
             assert_eq!(id, SessionId { getter, offset }, "{rule}");
@@ -171,7 +209,7 @@ mod tests {
 
     #[test]
     fn an_id_is_read_at_its_offset_and_no_session_has_none() {
-        let s = session(Some(LOBBY_SESSION_HOST_XUID));
+        let s = session(Some(HOST_XUID));
         assert_eq!(session_id(&s, BASE, HOST.offset), ID);
         assert_eq!(session_id(&s, BASE, HOSTED_LEADER.offset), 0);
         assert_eq!(session_id(&s, 0, HOST.offset), 0);

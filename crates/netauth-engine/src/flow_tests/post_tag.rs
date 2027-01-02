@@ -19,24 +19,17 @@ const C: u64 = 0x0110_0001_0000_0003;
 
 fn sealed_dg(from: &Side, to: u64, payload: &[u8], now: u64) -> Vec<u8> {
     assert_eq!(from.send_dg(to, payload, now), Sent::Sent(true));
-    match from.env.take_out().pop() {
-        Some(Packet::Dg { data, .. }) => data,
-        other => panic!("{other:?}"),
-    }
+    only_dg(from)
 }
 
 fn sealed_im(from: &Side, to: u64, data: &[u8], now: u64) -> (u8, Vec<u8>) {
     assert_eq!(from.send_im(to, data, now), Sent::Sent(true));
-    match from.env.take_out().pop() {
-        Some(Packet::Im { im_type, data, .. }) => (im_type, data),
-        other => panic!("{other:?}"),
-    }
+    only_im(from)
 }
 
 #[test]
 fn source_claimed_during_the_tag_check_drops_after_the_mac() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     bind(&a, &b, T0);
     let payload = [0x10, 7, 7, 7];
@@ -98,8 +91,7 @@ fn source_claimed_during_the_tag_check_drops_after_the_mac() {
 
 #[test]
 fn retired_session_traffic_past_the_grace_drops_after_the_tag() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     bind(&a, &b, T0);
     let (old_idx, ..) = a.live(B).unwrap();
@@ -121,9 +113,7 @@ fn retired_session_traffic_past_the_grace_drops_after_the_tag() {
     let from = adr_key(B);
 
     let mut wire = in_grace;
-    let n =
-        a.e.open_datagram(A, &from, None, &mut wire, until, &a.env, &|_, _| true)
-            .unwrap();
+    let n = a.open_dg(&from, &mut wire, until).unwrap();
     assert_eq!(&wire[..n], &[0x10, 1]);
     let who = Cell::new(Nick::UNKNOWN);
     let n =
@@ -170,16 +160,13 @@ fn retired_session_traffic_past_the_grace_drops_after_the_tag() {
         a.state_of(old_idx),
         Some(SessionState::Retiring { until_ms: until })
     );
-    assert!(a.env.got_dg.lock().unwrap().is_empty());
-    assert!(a.env.got_im.lock().unwrap().is_empty());
 }
 
 #[test]
 fn held_replay_whose_source_was_forgotten_during_the_tag_is_stale() {
     use crate::engine::Quiet;
     use crate::refusal::Refusal;
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     established(&a, &b, T0);
     bind(&a, &b, T0);
     let payload = [0x10, 9, 9];

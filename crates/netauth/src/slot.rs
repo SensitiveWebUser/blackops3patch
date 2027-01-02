@@ -1,6 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+/// False if every slot is taken.
+pub fn put<T>(arr: &mut [Option<T>], v: T) -> bool {
+    match arr.iter_mut().find(|s| s.is_none()) {
+        Some(free) => {
+            *free = Some(v);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Puts a value the array does not hold yet, if a slot is free.
+pub fn put_new<T: PartialEq>(arr: &mut [Option<T>], v: T) {
+    let v = Some(v);
+    if !arr.contains(&v)
+        && let Some(free) = arr.iter_mut().find(|s| s.is_none())
+    {
+        *free = v;
+    }
+}
+
 pub enum Slot<T, const W: usize> {
     Empty([u64; W]),
     Full(T),

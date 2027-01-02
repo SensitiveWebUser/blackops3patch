@@ -52,9 +52,9 @@ pub enum Ad {
     Control { ctl: u8 },
 }
 
-/// The tag over `ad`, `idx`, `counter` (flag included) and `body`, or `None` if the body is too
-/// long. Fixed-width fields and a class byte keep every MAC input encoding distinct.
-pub fn tag(key: &ClassKey, ad: Ad, idx: u32, counter: u32, body: &[u8]) -> Option<u64> {
+/// The tag over `ad`, `idx`, `counter` (flag included) and `body`; `None` if the body is too long.
+/// Every MAC input must have a class byte and fixed-width fields before the body.
+fn tag(key: &ClassKey, ad: Ad, idx: u32, counter: u32, body: &[u8]) -> Option<u64> {
     let idx = idx.to_le_bytes();
     let counter = counter.to_le_bytes();
     Some(match ad {
@@ -73,8 +73,8 @@ pub fn tag(key: &ClassKey, ad: Ad, idx: u32, counter: u32, body: &[u8]) -> Optio
     })
 }
 
-/// The checks on a flagged counter that need no MAC; `seal` and `open` share them so what one
-/// emits the other accepts. Only datagrams may set the flag.
+/// The checks that need no MAC; `seal` and `open` must both use them. Only datagrams may be
+/// flagged.
 fn check_structure(ad: Ad, counter: u32) -> Result<(), OpenError> {
     if counter & COUNTER_MAX == 0 {
         return Err(OpenError::ZeroCounter);
@@ -99,7 +99,7 @@ pub enum OpenError {
     Tag,
 }
 
-/// Verifies `t` over `body`: structural checks first so a malformed trailer costs no MAC.
+/// Verifies `t` over `body`. A malformed trailer must cost no MAC.
 pub fn open(key: &ClassKey, ad: Ad, t: &Trailer, body: &[u8]) -> Result<(), OpenError> {
     check_structure(ad, t.counter)?;
     let want = tag(key, ad, t.idx, t.counter, body).ok_or(OpenError::Length)?;
@@ -283,7 +283,11 @@ mod tests {
 
     #[test]
     fn zero_counter_rejected() {
-        for ad in [Ad::Datagram { hdr: 0 }, Ad::Instant { im_type: 0 }] {
+        for ad in [
+            Ad::Datagram { hdr: 0 },
+            Ad::Instant { im_type: 0 },
+            Ad::Control { ctl: 1 },
+        ] {
             for c in [0, FLAG] {
                 assert!(seal(&key(), ad, 1, c, b"x").is_none());
                 let t = Trailer {
@@ -297,15 +301,16 @@ mod tests {
     }
 
     #[test]
-    fn instant_flag_rejected() {
-        let ad = Ad::Instant { im_type: 0x68 };
-        assert!(seal(&key(), ad, 1, FLAG | 1, b"x").is_none());
-        let t = Trailer {
-            idx: 1,
-            counter: FLAG | 1,
-            tag: tag(&key(), ad, 1, FLAG | 1, b"x").unwrap(),
-        };
-        assert_eq!(open(&key(), ad, &t, b"x"), Err(OpenError::FlagNotAllowed));
+    fn only_a_datagram_may_be_flagged() {
+        for ad in [Ad::Instant { im_type: 0x68 }, Ad::Control { ctl: 1 }] {
+            assert!(seal(&key(), ad, 1, FLAG | 1, b"x").is_none());
+            let t = Trailer {
+                idx: 1,
+                counter: FLAG | 1,
+                tag: tag(&key(), ad, 1, FLAG | 1, b"x").unwrap(),
+            };
+            assert_eq!(open(&key(), ad, &t, b"x"), Err(OpenError::FlagNotAllowed));
+        }
         let ad = Ad::Datagram { hdr: 0 };
         let t = seal(&key(), ad, 1, FLAG | 1, b"x").unwrap();
         assert_eq!(open(&key(), ad, &t, b"x"), Ok(()));
@@ -342,15 +347,21 @@ mod tests {
         assert_eq!(open(&key(), ad, &t, &over), Ok(()));
     }
 
+    fn any_ad() -> impl Strategy<Value = Ad> {
+        (0..3, any::<u8>()).prop_map(|(class, b)| match class {
+            0 => Ad::Datagram { hdr: b },
+            1 => Ad::Instant { im_type: b },
+            _ => Ad::Control { ctl: b },
+        })
+    }
+
     proptest! {
         #[test]
         fn proptest_open_never_panics(
             k in any::<[u8; 16]>(),
-            dg in any::<bool>(),
-            b in any::<u8>(),
+            ad in any_ad(),
             wire in proptest::collection::vec(any::<u8>(), 0..1300),
         ) {
-            let ad = if dg { Ad::Datagram { hdr: b } } else { Ad::Instant { im_type: b } };
             if let Some((t, body)) = Trailer::from_tail(&wire) {
                 let _ = open(&ClassKey::from_bytes(k), ad, &t, body);
                 let _ = (t.value(), t.flag(), t.to_bytes());
@@ -360,14 +371,12 @@ mod tests {
         #[test]
         fn proptest_seal_then_open(
             k in any::<[u8; 16]>(),
-            dg in any::<bool>(),
-            b in any::<u8>(),
+            ad in any_ad(),
             idx in any::<u32>(),
             counter in prop_oneof![any::<u32>(), Just(0), Just(FLAG), Just(FLAG | 1), Just(1)],
             body in proptest::collection::vec(any::<u8>(), 0..=1300),
         ) {
             let key = ClassKey::from_bytes(k);
-            let ad = if dg { Ad::Datagram { hdr: b } } else { Ad::Instant { im_type: b } };
             match seal(&key, ad, idx, counter, &body) {
                 Some(t) => {
                     prop_assert!(t.idx == idx && t.counter == counter);
@@ -385,6 +394,7 @@ mod tests {
                         matches!(e, OpenError::ZeroCounter | OpenError::FlagNotAllowed),
                         "{e:?}"
                     );
+                    let dg = matches!(ad, Ad::Datagram { .. });
                     prop_assert!(
                         counter & COUNTER_MAX == 0 || (counter & FLAG != 0 && !dg)
                     );

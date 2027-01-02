@@ -62,6 +62,15 @@ impl Spec {
             ..Self::default()
         }
     }
+
+    /// `entries` rows of an exception table that `text` holds at 0x1100.
+    pub fn with_pdata(text: Vec<u8>, entries: u32) -> Self {
+        Self {
+            text,
+            exception_directory: Some((0x1100, entries * 12)),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -87,6 +96,21 @@ pub fn put_u32(b: &mut [u8], at: usize, v: u32) {
 }
 pub fn put_u64(b: &mut [u8], at: usize, v: u64) {
     b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+pub fn header_only(time_date_stamp: u32, size_of_image: u32, entry_point: u32) -> Vec<u8> {
+    let mut b = vec![0u8; 0x200];
+    let nt = E_LFANEW as usize;
+    b[..2].copy_from_slice(b"MZ");
+    put_u32(&mut b, 0x3C, E_LFANEW);
+    b[nt..nt + 4].copy_from_slice(b"PE\0\0");
+    put_u16(&mut b, nt + 4, 0x8664);
+    put_u32(&mut b, nt + 8, time_date_stamp);
+    let opt = nt + 24;
+    put_u16(&mut b, opt, 0x20B);
+    put_u32(&mut b, opt + 16, entry_point);
+    put_u32(&mut b, opt + 56, size_of_image);
+    b
 }
 
 struct Body {

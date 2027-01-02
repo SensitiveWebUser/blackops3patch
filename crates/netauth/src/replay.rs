@@ -35,7 +35,7 @@ impl Window {
         }
     }
 
-    /// Accepts and records `c`; repeats the check, so a caller that skipped `check` is still safe.
+    /// Accepts and records `c`; false if it is a repeat or too old. Needs no earlier `check`.
     pub fn commit(&mut self, c: u32) -> bool {
         if !self.check(c) {
             return false;

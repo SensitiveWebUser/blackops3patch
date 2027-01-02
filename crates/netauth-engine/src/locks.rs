@@ -50,6 +50,19 @@ pub fn tolerate<G>(r: TryLockResult<G>) -> Option<G> {
     }
 }
 
+/// Up to `tries` tries of `take`, and at least one.
+pub fn bounded<G>(tries: usize, mut take: impl FnMut() -> Option<G>) -> Option<G> {
+    for _ in 0..tries.max(1) {
+        if let Some(g) = take() {
+            return Some(g);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        crate::testkit::reach(crate::testkit::Step::FailedTry);
+        core::hint::spin_loop();
+    }
+    None
+}
+
 pub fn held_count() -> usize {
     HELD.try_with(|h| h.get().iter().filter(|n| **n > 0).count())
         .unwrap_or(0)
@@ -161,6 +174,8 @@ impl<T> Ordered<T> {
     }
 
     pub fn try_lock(&self) -> Option<Guard<'_, T>> {
+        #[cfg(any(test, feature = "test-support"))]
+        crate::testkit::reach(crate::testkit::Step::Try(self.id));
         enter(self.id);
         let Some(g) = tolerate(self.lock.try_write()) else {
             leave(self.id);
@@ -178,13 +193,7 @@ impl<T> Ordered<T> {
     }
 
     pub fn try_lock_bounded(&self, tries: usize) -> Option<Guard<'_, T>> {
-        for _ in 0..tries.max(1) {
-            if let Some(g) = self.try_lock() {
-                return Some(g);
-            }
-            core::hint::spin_loop();
-        }
-        None
+        bounded(tries, || self.try_lock())
     }
 
     pub fn try_read(&self) -> Option<ReadGuard<'_, T>> {
@@ -194,6 +203,10 @@ impl<T> Ordered<T> {
             return None;
         };
         Some(ReadGuard { id: self.id, g })
+    }
+
+    pub fn try_read_bounded(&self, tries: usize) -> Option<ReadGuard<'_, T>> {
+        bounded(tries, || self.try_read())
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -264,6 +277,19 @@ mod tests {
         let _gp = p.try_lock().unwrap();
         let _l = leaf(LockId::Prs);
         assert_eq!(held_count(), 2);
+    }
+
+    #[test]
+    fn a_bounded_try_stops_at_its_last_one() {
+        for (tries, needed, want) in [(0, 1, true), (1, 2, false), (3, 3, true), (3, 4, false)] {
+            let mut n = 0;
+            let got = bounded(tries, || {
+                n += 1;
+                (n == needed).then_some(())
+            });
+            assert_eq!(got.is_some(), want, "{tries}/{needed}");
+            assert_eq!(n, needed.min(tries.max(1)), "{tries}/{needed}");
+        }
     }
 
     #[test]

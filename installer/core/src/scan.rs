@@ -123,7 +123,10 @@ mod tests {
             .filter(|b| !b.is_empty())
             .unwrap_or_else(|| noise(885_760, 7, 26));
         const ROUNDS: u32 = 200;
-        for needle in [contracts::files::PROXY_MARKER, b"a-marker-that-is-absent"] {
+        for needle in [
+            &contracts::files::PROXY_MARKER[..],
+            b"a-marker-that-is-absent",
+        ] {
             let t = Instant::now();
             let mut a = false;
             for _ in 0..ROUNDS {

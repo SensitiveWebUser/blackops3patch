@@ -3,10 +3,11 @@
 
 use std::collections::BTreeSet;
 
-use super::consts::{ConstTable, LiteralConst, literal_consts, substituted};
+use super::consts::{ConstTable, LiteralConst, literal_const, substituted};
 use super::hex::AddressAllowlist;
-use super::tok::{Tok, call_args, opener, tokens};
-use super::{lex, strip_test_items};
+use super::patterns::pattern_spans;
+use super::runtime_code;
+use super::tok::{KEYWORDS, Tok, call_args, const_items, opener, operand, tokens, turbofish_start};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LayoutHit {
@@ -53,7 +54,6 @@ const BYTE_ADDS: [&str; 5] = [
     "wrapping_byte_offset",
     "byte_sub",
 ];
-const KEYWORDS: [&str; 8] = ["if", "while", "match", "return", "in", "as", "for", "let"];
 
 fn pointerish(t: &Tok<'_>) -> bool {
     let l = t.text.to_ascii_lowercase();
@@ -68,15 +68,17 @@ fn literal<'t, 'a>(arg: &'t [Tok<'a>]) -> Option<&'t Tok<'a>> {
     match arg {
         [n] if n.is_number() => Some(n),
         [n, a, _] if n.is_number() && a.is("as") => Some(n),
+        [minus, rest @ ..] if minus.is("-") => literal(rest),
         _ => None,
     }
 }
 
-fn literal_or_wrapped<'t, 'a>(arg: &'t [Tok<'a>]) -> Option<&'t Tok<'a>> {
-    literal(arg).or(match arg {
-        [f, o, n, c] if f.is_ident() && o.is("(") && n.is_number() && c.is(")") => Some(n),
+/// The number in a one-argument call such as `at(8)`.
+fn wrapped<'t, 'a>(arg: &'t [Tok<'a>]) -> Option<&'t Tok<'a>> {
+    match arg {
+        [f, o, n @ .., c] if f.is_ident() && o.is("(") && c.is(")") => literal(n),
         _ => None,
-    })
+    }
 }
 
 fn callee_before<'t, 'a>(t: &'t [Tok<'a>], at: usize) -> Option<&'t Tok<'a>> {
@@ -138,175 +140,83 @@ pub fn layout_literals(contents: &str) -> Vec<(usize, String)> {
 }
 
 pub fn layout_hits(file: &str, contents: &str, table: &ConstTable) -> Vec<LayoutHit> {
-    let code = lex::rust_code(&strip_test_items(contents));
+    let code = runtime_code(contents);
     let raw = tokens(&code);
     let t = substituted(file, &raw, table);
-    let at = |k: Option<usize>| k.and_then(|k| t.get(k));
-    let vars = pointer_vars(&t);
-    let mut out: Vec<LayoutHit> = shape_literals(&t, &vars);
-    for (i, tok) in t.iter().enumerate() {
-        let back = |n: usize| at(i.checked_sub(n));
-        let fwd = |n: usize| at(i.checked_add(n));
-        let flag = |out: &mut Vec<LayoutHit>, lit: &Tok<'_>, what: String| {
-            let hit = LayoutHit::at(lit, what);
-            if !out.contains(&hit) {
-                out.push(hit);
-            }
-        };
-        if tok.is("(")
-            && let Some(name) = back(1).filter(|n| n.is_ident() && !KEYWORDS.contains(&n.text))
-        {
-            let args = call_args(&t, i);
-            let dotted = back(2).is_some_and(|d| d.is("."));
-            let field_ctor =
-                back(2).is_some_and(|d| d.is("::")) && back(3).is_some_and(|f| f.is("Field"));
-            let first = args.first().copied().unwrap_or(&[]);
-            let n = name.text;
-            if dotted && KEYED.contains(&n) {
-                if let Some(lit) = args.get(1).and_then(|a| literal_or_wrapped(a)) {
-                    flag(&mut out, lit, format!("{n}(<key>, {}", lit.text));
-                }
-                if matches!(n, "string" | "glob")
-                    && let Some(lit) = args.get(2).and_then(|a| literal_or_wrapped(a))
-                {
-                    flag(&mut out, lit, format!("{n}(<key>, <off>, {}", lit.text));
-                }
-            } else if dotted && OFFSET_FIRST.contains(&n) {
-                if let Some(lit) = literal_or_wrapped(first) {
-                    flag(&mut out, lit, format!("{n}({}", lit.text));
-                }
-            } else if dotted && BYTE_ADDS.contains(&n) {
-                if let Some(lit) = literal(first) {
-                    flag(&mut out, lit, format!("{n}({}", lit.text));
-                }
-            } else if dotted && ADDS.contains(&n) {
-                let pointer_receiver = i
-                    .checked_sub(2)
-                    .is_some_and(|d| pointer_before(&t, d, &vars));
-                let step = |l: &&Tok<'_>| matches!(l.text, "0" | "1");
-                if let Some(lit) =
-                    literal(first).filter(|l| l.is_hex() || (pointer_receiver && !step(l)))
-                {
-                    flag(&mut out, lit, format!("{n}({}", lit.text));
-                }
-            } else if field_ctor {
-                for lit in args.iter().filter_map(|a| literal_or_wrapped(a)) {
-                    flag(&mut out, lit, format!("Field::{n}(.., {}", lit.text));
-                }
-            }
-            if let [arg] = args.as_slice()
-                && let Some(lit) = literal(arg).filter(|l| l.is_hex()).or(hex_index(arg))
-            {
-                flag(&mut out, lit, format!("{n}({}", lit.text));
-            }
-            if n.starts_with("read_")
-                && let [_, off] = args.as_slice()
-                && let Some(lit) = literal_or_wrapped(off)
-            {
-                flag(&mut out, lit, format!("{n}(<ptr>, {}", lit.text));
-            }
-        }
-        if tok.is("[")
-            && back(1).is_some_and(|b| {
-                (b.is_ident() && !KEYWORDS.contains(&b.text)) || b.is(")") || b.is("]")
-            })
-            && let Some(arg) = call_args(&t, i).first()
-            && let Some(lit) = hex_index(arg)
-        {
-            flag(&mut out, lit, format!("[{}]", lit.text));
-        }
-        if tok.is("const")
-            && let Some(name) = fwd(1).filter(|n| layout_name(n.text))
-            && let Some(eq) =
-                (i..t.len()).find(|&k| t.get(k).is_some_and(|x| x.is("=") || x.is(";")))
-            && t.get(eq).is_some_and(|x| x.is("="))
-            && let Some(end) = (eq..t.len()).find(|&k| t.get(k).is_some_and(|x| x.is(";")))
-            && let Some(lit) = t.get(eq.saturating_add(1)..end).and_then(literal)
-        {
-            let hit = LayoutHit {
-                line: lit.line,
-                what: format!("const {} = {}", name.text, lit.text),
-                konst: super::tok::int_literal(lit.text).map(|(value, _)| LiteralConst {
-                    file: file.to_owned(),
-                    name: name.text.to_owned(),
-                    literal: lit.text.to_owned(),
-                    value,
-                    negative: false,
-                }),
-            };
-            if !out.contains(&hit) {
-                out.push(hit);
-            }
-        }
-        if tok.is("-") && fwd(1).is_some_and(|g| g.is(">")) {
-            continue;
-        }
-        if tok.is("+") || tok.is("-") {
-            let rhs = if fwd(1).is_some_and(|e| e.is("=")) {
-                fwd(2)
-            } else {
-                fwd(1)
-            };
-            let lhs = back(1);
-            let is_ptr = |x: &Tok<'_>| pointerish(x) || vars.contains(x.text);
-            let pointer = [rhs, lhs].into_iter().flatten().any(is_ptr)
-                || callee_before(&t, i).is_some_and(pointerish);
-            for lit in [rhs, lhs].into_iter().flatten() {
-                if lit.is_number() && (lit.is_hex() || pointer) {
-                    flag(&mut out, lit, format!("{} {}", tok.text, lit.text));
-                }
-            }
-        }
-        if tok.is("parse_copy")
-            && fwd(1).is_some_and(|c| c.is("::"))
-            && fwd(2).is_some_and(|c| c.is("<"))
-            && let Some(lit) = fwd(3).filter(|n| n.is_number())
-        {
-            flag(&mut out, lit, "parse_copy::<literal>".to_owned());
-        }
-    }
+    let mut out = shape_literals(&t, &pointer_vars(&t));
+    out.extend(layout_consts(file, &t));
     out.sort();
     out.dedup();
     out
 }
 
-pub fn layout_problems(
-    files: &[(String, String)],
-    own_path: &str,
+/// Consts and statics with a layout name and a value made only of numbers.
+fn layout_consts(file: &str, t: &[Tok<'_>]) -> Vec<LayoutHit> {
+    const_items(t)
+        .into_iter()
+        .filter(|(name, ..)| layout_name(name))
+        .filter_map(|(name, start, end)| {
+            let init = t.get(start..end)?;
+            let konst = literal_const(file, name, init)?;
+            let sign = if konst.negative { "-" } else { "" };
+            Some(LayoutHit {
+                line: init.first()?.line,
+                what: format!("const {} = {sign}{}", konst.name, konst.literal),
+                konst: Some(konst),
+            })
+        })
+        .collect()
+}
+
+/// The hits that no row in `own` covers, each with its file, and the rows that cover no hit. Hits on
+/// constants defined under `exempt_dirs` are dropped.
+pub(super) fn unlisted<'f>(
+    files: &'f [(String, String)],
+    exempt_dirs: &[&str],
     own: &AddressAllowlist,
-) -> Vec<String> {
-    let table = ConstTable::new(
-        files
-            .iter()
-            .flat_map(|(rel, text)| literal_consts(rel, text)),
-    );
-    let mut used = BTreeSet::new();
+    hits: impl Fn(&str, &str) -> Vec<LayoutHit>,
+) -> (Vec<(&'f str, LayoutHit)>, AddressAllowlist) {
+    let mut stale = own.clone();
     let mut out = Vec::new();
     for (rel, text) in files {
-        for hit in layout_hits(rel, text, &table) {
+        for hit in hits(rel, text) {
             if let Some(d) = &hit.konst {
+                if exempt_dirs.iter().any(|dir| d.file.starts_with(dir)) {
+                    continue;
+                }
                 let key = (d.file.clone(), d.name.clone(), Some(d.value));
                 if own.contains(&key) {
-                    used.insert(key);
+                    stale.remove(&key);
                     continue;
                 }
             }
-            out.push(format!(
-                "{rel}:{}: layout literal in `{}`. Game offsets, strides, sizes, ids and vtable \
-                 slots belong in crates/game-data (layout, or steam for Steam vtable slots), \
-                 pinned in xtask/src/locate/real_image.rs; use the named value here. A const that \
-                 is not a game value gets a `layout` row in {own_path}",
-                hit.line, hit.what
-            ));
+            out.push((rel.as_str(), hit));
         }
     }
-    for (file, name, value) in own.difference(&used) {
+    (out, stale)
+}
+
+pub fn layout_problems(
+    files: &[(String, String)],
+    table: &ConstTable,
+    own_path: &str,
+    own: &AddressAllowlist,
+) -> Vec<String> {
+    let (hits, stale) = unlisted(files, &[], own, |rel, text| layout_hits(rel, text, table));
+    let new = hits.into_iter().map(|(rel, hit)| {
+        format!(
+            "{rel}:{}: layout literal in `{}`. Game offsets, strides, sizes, ids and vtable slots \
+             belong in crates/game-data (layout, or steam for Steam vtable slots), pinned in \
+             xtask/src/locate/real_image/; use the named value here. A const that is not a game \
+             value gets a `layout` row in {own_path}",
+            hit.line, hit.what
+        )
+    });
+    let stale = stale.into_iter().map(|(file, name, value)| {
         let value = value.map_or("table".to_owned(), |v| format!("{v:#X}"));
-        out.push(format!(
-            "{own_path}: `{file} {name} {value}` is used as no layout literal; remove `layout`"
-        ));
-    }
-    out
+        format!("{own_path}: `{file} {name} {value}` is used as no layout literal; remove `layout`")
+    });
+    new.chain(stale).collect()
 }
 
 fn pointer_vars<'a>(t: &[Tok<'a>]) -> BTreeSet<&'a str> {
@@ -383,19 +293,27 @@ fn offset_parts<'t, 'a>(arg: &'t [Tok<'a>], decimal: bool) -> Vec<&'t Tok<'a>> {
     out
 }
 
+/// Layout literals by the shape of the code around them. Each literal is reported once, by the
+/// first rule that matches it.
 fn shape_literals(t: &[Tok<'_>], vars: &BTreeSet<&str>) -> Vec<LayoutHit> {
     let mut out = Vec::new();
-    let mut flag = |lit: &Tok<'_>, what: String| out.push(LayoutHit::at(lit, what));
+    let mut seen = BTreeSet::new();
+    let mut flag = |lit: &Tok<'_>, what: String| {
+        if seen.insert(std::ptr::from_ref(lit).addr()) {
+            out.push(LayoutHit::at(lit, what));
+        }
+    };
     let at = |k: Option<usize>| k.and_then(|k| t.get(k));
     let mut repr_c_from = None;
-    let in_assert = assert_args(t);
+    let in_assert = marked(t, assert_args(t));
+    let in_pattern = marked(t, pattern_spans(t));
     for (i, tok) in t.iter().enumerate() {
         let back = |n: usize| at(i.checked_sub(n));
         let fwd = |n: usize| at(i.checked_add(n));
         if tok.is("(") {
             let args = call_args(t, i);
-            let name = turbofish_callee(t, i)
-                .or_else(|| back(1).filter(|n| n.is_ident() && !KEYWORDS.contains(&n.text)));
+            let direct = back(1).filter(|n| n.is_ident() && !KEYWORDS.contains(&n.text));
+            let name = turbofish_callee(t, i).or(direct);
             let n = name.map_or(String::new(), |n| n.text.to_ascii_lowercase());
             let dotted = name.is_some() && {
                 let k = turbofish_start(t, i);
@@ -406,11 +324,12 @@ fn shape_literals(t: &[Tok<'_>], vars: &BTreeSet<&str>) -> Vec<LayoutHit> {
             let first = args.first().copied().unwrap_or(&[]);
             if dotted && (ADDS.contains(&n.as_str()) || BYTE_ADDS.contains(&n.as_str())) {
                 let recv = turbofish_start(t, i).saturating_sub(2);
-                let decimal = BYTE_ADDS.contains(&n.as_str())
+                let bytes = BYTE_ADDS.contains(&n.as_str());
+                let decimal = bytes
                     || pointer_before(t, recv, vars)
                     || matches!(n.as_str(), "add" | "offset" | "wrapping_offset" | "sub")
                     || dereferenced(t, i);
-                let step = literal(first).is_some_and(|l| matches!(l.text, "0" | "1"));
+                let step = !bytes && literal(first).is_some_and(|l| matches!(l.text, "0" | "1"));
                 for lit in offset_parts(first, decimal).into_iter().filter(|_| !step) {
                     flag(lit, format!("{n}({}", lit.text));
                 }
@@ -426,7 +345,16 @@ fn shape_literals(t: &[Tok<'_>], vars: &BTreeSet<&str>) -> Vec<LayoutHit> {
             } else {
                 Vec::new()
             };
-            for lit in offsets.into_iter().flat_map(|a| offset_parts(a, true)) {
+            let before = if args.len() == 1 { "" } else { ".., " };
+            for a in offsets {
+                for lit in wrapped(a).into_iter().chain(offset_parts(a, true)) {
+                    flag(lit, format!("{n}({before}{}", lit.text));
+                }
+            }
+            if dotted
+                && matches!(n.as_str(), "string" | "glob")
+                && let Some(lit) = args.get(2).and_then(|a| literal(a).or(wrapped(a)))
+            {
                 flag(lit, format!("{n}(.., {}", lit.text));
             }
             if ["vfn", "vtable", "vtbl", "vcall", "slot"]
@@ -438,7 +366,13 @@ fn shape_literals(t: &[Tok<'_>], vars: &BTreeSet<&str>) -> Vec<LayoutHit> {
                 }
             }
             let size = match n.as_str() {
+                "copy_nonoverlapping" | "copy" | "write_bytes" if dotted && args.len() == 2 => {
+                    args.get(1)
+                }
                 "copy_nonoverlapping" | "copy" | "write_bytes" => args.get(2),
+                "copy_to" | "copy_to_nonoverlapping" | "copy_from" | "copy_from_nonoverlapping" => {
+                    args.get(1)
+                }
                 "from_raw_parts" | "from_raw_parts_mut" => args.get(1),
                 _ => None,
             };
@@ -448,17 +382,18 @@ fn shape_literals(t: &[Tok<'_>], vars: &BTreeSet<&str>) -> Vec<LayoutHit> {
             {
                 flag(lit, format!("{n}(.., {}) size", lit.text));
             }
-            if n == "get"
+            if matches!(n.as_str(), "get" | "get_mut")
                 && dotted
                 && let Some(lit) = field_range(first)
             {
-                flag(lit, format!("get({}..)", lit.text));
+                flag(lit, format!("{n}({}..)", lit.text));
             }
             let helper = matches!(n.as_str(), "read" | "write")
                 || n.starts_with("read_")
                 || (n.starts_with("write_") && n != "write_bytes");
             if helper && let Some(off) = args.get(1) {
-                for lit in offset_parts(off, true) {
+                let wrapped = wrapped(off).filter(|_| n.starts_with("read_") && args.len() == 2);
+                for lit in wrapped.into_iter().chain(offset_parts(off, true)) {
                     flag(lit, format!("{n}(<ptr>, {}", lit.text));
                 }
             }
@@ -470,6 +405,11 @@ fn shape_literals(t: &[Tok<'_>], vars: &BTreeSet<&str>) -> Vec<LayoutHit> {
                     }
                 }
             }
+            if let (Some(name), [arg]) = (direct, args.as_slice())
+                && let Some(lit) = literal(arg).filter(|l| l.is_hex()).or(hex_index(arg))
+            {
+                flag(lit, format!("{}({}", name.text, lit.text));
+            }
         }
         if tok.is("[") {
             let prev = back(1);
@@ -479,7 +419,8 @@ fn shape_literals(t: &[Tok<'_>], vars: &BTreeSet<&str>) -> Vec<LayoutHit> {
             let view = prev.is_some_and(|b| pointerish(b) || vars.contains(b.text))
                 || (prev.is_some_and(|b| b.is(")")) && pointer_before(t, i, vars));
             if indexing && let Some(arg) = call_args(t, i).first() {
-                for lit in offset_parts(arg, view).into_iter().chain(field_range(arg)) {
+                let range = hex_index(arg).into_iter().chain(field_range(arg));
+                for lit in range.chain(offset_parts(arg, view)) {
                     flag(lit, format!("[{}]", lit.text));
                 }
             }
@@ -493,14 +434,26 @@ fn shape_literals(t: &[Tok<'_>], vars: &BTreeSet<&str>) -> Vec<LayoutHit> {
             let rhs = t
                 .get(from..from.saturating_add(3).min(t.len()))
                 .unwrap_or(&[]);
-            let pointer = back(1).is_some_and(|l| pointerish(l) || vars.contains(l.text))
-                || callee_before(t, i).is_some_and(pointerish)
-                || pointer_before(t, i, vars);
-            for lit in offset_parts(rhs, pointer) {
-                if lit.is_hex() || pointer {
-                    flag(lit, format!("{} .. {}", tok.text, lit.text));
-                }
+            let ends = [rhs.first(), back(1)];
+            let pointer = ends
+                .into_iter()
+                .flatten()
+                .any(|x| pointerish(x) || vars.contains(x.text))
+                || callee_before(t, i).is_some_and(pointerish);
+            let near = ends
+                .into_iter()
+                .flatten()
+                .filter(|x| x.is_number() && (x.is_hex() || pointer));
+            for lit in near.chain(offset_parts(rhs, pointer_before(t, i, vars))) {
+                flag(lit, format!("{} {}", tok.text, lit.text));
             }
+        }
+        if (tok.is("parse_copy") || tok.is("filter_carried"))
+            && fwd(1).is_some_and(|c| c.is("::"))
+            && fwd(2).is_some_and(|c| c.is("<"))
+            && let Some(lit) = fwd(3).filter(|n| n.is_number())
+        {
+            flag(lit, format!("{}::<literal>", tok.text));
         }
         if tok.is_hex() && !in_assert.get(i).copied().unwrap_or(false) {
             let cmp = |k: Option<usize>, other: Option<usize>| {
@@ -509,16 +462,21 @@ fn shape_literals(t: &[Tok<'_>], vars: &BTreeSet<&str>) -> Vec<LayoutHit> {
                 matches!(op, "<" | ">") && !matches!(o2, "<" | ">" | "-")
                     || matches!((op, o2), ("=", "=" | "!" | "<" | ">"))
             };
-            let before = cmp(i.checked_sub(1), i.checked_sub(2));
-            let masked = back(1).is_some_and(|x| x.is("&")) && !back(2).is_some_and(|x| x.is("&"));
-            let after = fwd(1).is_some_and(|x| x.is("<") || x.is(">") || x.is("="))
-                && cmp(i.checked_add(1), i.checked_add(2))
-                || fwd(1).is_some_and(|x| x.is("!"))
-                    && fwd(2).is_some_and(|x| x.is("="))
+            let whole = operand(t, i);
+            let (from, to) = whole.as_ref().map_or((i, i), |o| (o.from, o.to));
+            let left = |n: usize| at(from.checked_sub(n));
+            let right = |n: usize| at(to.checked_add(n));
+            let before = cmp(from.checked_sub(1), from.checked_sub(2))
+                || whole.is_some_and(|o| o.bounds_contains(t));
+            let masked = left(1).is_some_and(|x| x.is("&")) && !left(2).is_some_and(|x| x.is("&"));
+            let after = right(1).is_some_and(|x| x.is("<") || x.is(">") || x.is("="))
+                && cmp(to.checked_add(1), to.checked_add(2))
+                || right(1).is_some_and(|x| x.is("!"))
+                    && right(2).is_some_and(|x| x.is("="))
                     && !masked
                 || fwd(1).is_some_and(|x| x.is("=")) && fwd(2).is_some_and(|x| x.is(">"))
                 || fwd(1).is_some_and(|x| x.is("|"));
-            if before || after {
+            if before || after || in_pattern.get(i).copied().unwrap_or(false) {
                 flag(tok, format!("{} compared or matched", tok.text));
             }
         }
@@ -572,21 +530,28 @@ fn struct_body<'t, 'a>(t: &'t [Tok<'a>], at: usize) -> Option<&'t [Tok<'a>]> {
     t.get(open..super::tok::closer(t, open, "{", "}").filter(|_| is(open, "{"))?)
 }
 
-fn assert_args(t: &[Tok<'_>]) -> Vec<bool> {
+/// Which tokens of `t` are in one of `spans`.
+fn marked(t: &[Tok<'_>], spans: Vec<(usize, usize)>) -> Vec<bool> {
     let mut out = vec![false; t.len()];
-    for (k, x) in t.iter().enumerate() {
-        let open = k.saturating_add(2);
-        if x.text.contains("assert")
-            && t.get(k.saturating_add(1)).is_some_and(|b| b.is("!"))
-            && t.get(open).is_some_and(|o| o.is("("))
-            && let Some(close) = super::tok::closer(t, open, "(", ")")
-        {
-            for f in out.get_mut(open..close).into_iter().flatten() {
-                *f = true;
-            }
+    for (from, to) in spans {
+        for f in out.get_mut(from..to).into_iter().flatten() {
+            *f = true;
         }
     }
     out
+}
+
+fn assert_args(t: &[Tok<'_>]) -> Vec<(usize, usize)> {
+    let asserts = t.iter().enumerate().filter(|(k, x)| {
+        x.text.contains("assert") && t.get(k.saturating_add(1)).is_some_and(|b| b.is("!"))
+    });
+    asserts
+        .filter_map(|(k, _)| {
+            let open = k.saturating_add(2);
+            t.get(open).filter(|o| o.is("("))?;
+            Some((open, super::tok::closer(t, open, "(", ")")?))
+        })
+        .collect()
 }
 
 fn field_range<'t, 'a>(arg: &'t [Tok<'a>]) -> Option<&'t Tok<'a>> {
@@ -680,17 +645,6 @@ fn turbofish_callee<'t, 'a>(t: &'t [Tok<'a>], open: usize) -> Option<&'t Tok<'a>
         .filter(|n| n.is_ident())
 }
 
-fn turbofish_start(t: &[Tok<'_>], open: usize) -> usize {
-    let close = open.saturating_sub(1);
-    if !t.get(close).is_some_and(|g| g.is(">")) {
-        return open;
-    }
-    opener(t, close, "<", ">")
-        .and_then(|lt| lt.checked_sub(1))
-        .filter(|&c| t.get(c).is_some_and(|c| c.is("::")))
-        .unwrap_or(open)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,8 +663,33 @@ mod tests {
                    let d = p.mutable_client_info(0x40);\n\
                    let e = p.i32_at(0x60);\n\
                    let f = x.checked_add(0x410)?;\n\
-                   let g = parse_copy::<0x8, _>(lm, f);\n";
-        assert_eq!(flagged(src), [1, 2, 3, 4, 5, 6, 7]);
+                   let g = parse_copy::<0x8, _>(lm, f);\n\
+                   filter_carried::<0x8, _>(&HOOK, args, f, m, g);\n";
+        assert_eq!(flagged(src), [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn one_literal_is_reported_once() {
+        for src in [
+            "p.int(c\"k\", 0x8);\n",
+            "p.mutable_client_info(0x40);\n",
+            "Field::int(c\"x\", 0x4);\n",
+            "let a = base + 0x18;\n",
+            "let a = base + 0x18 as usize;\n",
+            "let a = b.get(0x18..0x20);\n",
+            "let a = slot_at(0x18);\n",
+            "let a = read_u32(GAME.addr(X), 0x18);\n",
+        ] {
+            assert_eq!(layout_literals(src).len(), 1, "{:?}", layout_literals(src));
+        }
+        assert_eq!(layout_literals("p.string(c\"k\", 0x8, 0x40);\n").len(), 2);
+    }
+
+    #[test]
+    fn a_byte_step_and_a_literal_on_either_side_are_flagged() {
+        let src = "let a = ptr.byte_add(0);\nlet b = ptr.byte_sub(1);\nlet c = 24 + base;\n\
+                   let d = ptr.add(1);\n";
+        assert_eq!(flagged(src), [1, 2, 3]);
     }
 
     #[test]
@@ -815,6 +794,7 @@ mod tests {
                    let i = i.wrapping_add(1);\n\
                    let s = p.string(c\"key\", KEY, SIZE);\n\
                    let g = parse_copy::<{ frame::SIZE }, _>(lm, f);\n\
+                   filter_carried::<{ frame::SIZE }, _>(&HOOK, args, f, m, g);\n\
                    let n = walk(p, 0, rows);\n\
                    let w = word.int(4);\n\
                    let k = n + 1;\n\
@@ -951,7 +931,7 @@ mod tests {
             .iter()
             .map(|(f, s)| ((*f).to_owned(), (*s).to_owned()))
             .collect();
-        let table = ConstTable::new(files.iter().flat_map(|(f, s)| literal_consts(f, s)));
+        let table = ConstTable::from_files(&files);
         let mut out = Vec::new();
         for (f, s) in &files {
             for h in layout_hits(f, s, &table) {
@@ -968,6 +948,29 @@ mod tests {
                    const VT_SLOT: usize = 27;\nconst ENTRY_AT: usize = 4 as usize;\n\
                    const NAME_LEN: usize = 16;\nconst OFFSET_FROM: usize = layout::X;\n";
         assert_eq!(flagged(src), [1, 2, 3, 4]);
+        let src = "const X_OFFSET: isize = -8;\nconst Y_OFFSET: usize = 4 * 8;\n\
+                   const Z_OFFSET: usize = NAME + 8;\nconst NAME: usize = 8;\n";
+        let found = hits_in(&[("net/a.rs", src)]);
+        let names: Vec<_> = found.into_iter().filter_map(|(_, _, name)| name).collect();
+        assert_eq!(names, ["X_OFFSET", "Y_OFFSET"]);
+    }
+
+    #[test]
+    fn negative_offsets_are_flagged() {
+        let src = "let a = ptr.offset(-8);\nlet b = ptr.byte_offset(-24);\n\
+                   let c = p.int(c\"k\", at(-8));\nlet d = p.offset(-1);\nlet e = p.offset(PREV);\n\
+                   const PREV: isize = -8;\n";
+        let lines: Vec<usize> = hits_in(&[("net/a.rs", src)]).iter().map(|h| h.1).collect();
+        assert_eq!(lines, [1, 2, 3, 5]);
+    }
+
+    #[test]
+    fn method_copy_sizes_and_mutable_field_ranges_are_flagged() {
+        let src = "src.copy_to_nonoverlapping(dst, 72);\nsrc.copy_to(dst, 72);\n\
+                   dst.copy_from(src, 72);\ndst.copy_from_nonoverlapping(src, 72);\n\
+                   dst.write_bytes(0, 64);\nb.get_mut(24..28);\n\
+                   dst.write_bytes(0, n);\nsrc.copy_to(dst, 1);\nb.get_mut(i..28);\nb.get_mut(0..4);\n";
+        assert_eq!(flagged(src), [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
@@ -1040,8 +1043,17 @@ mod tests {
                    match t { 0x68 => {}, _ => {} }\n\
                    if t == 0x10 {}\n\
                    if 0x20 != t {}\n\
-                   if a && 0x20 != t {}\n";
-        assert_eq!(flagged(src), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+                   if a && 0x20 != t {}\n\
+                   if 0x410 as usize <= n {}\n\
+                   if (0x410 as usize) < n {}\n\
+                   if (0x10..0x20).contains(&n) {}\n\
+                   let d = matches!(t, 0x68);\n\
+                   let e = matches!(t, 1 | 0x1E);\n\
+                   match t { S { kind: 0x68 } => {} _ => {} }\n\
+                   match t { 0x68 if c => {} _ => {} }\n\
+                   if let 0x68 = t {}\n\
+                   if let 0x09..=0x0D = t {}\n";
+        assert_eq!(flagged(src), (1..=19).collect::<Vec<_>>());
     }
 
     #[test]
@@ -1054,7 +1066,10 @@ mod tests {
                    const _: () = assert!(X + Y <= 0x400);\n\
                    match t { 4 => {}, _ => {} }\n\
                    if t & 0x20 != 0 {}\n\
-                   let r = a -> 0x10;\n";
+                   let r = a -> 0x10;\n\
+                   if t & (0x20 as u32) != 0 {}\n\
+                   assert!(matches!(t, 0x68));\n\
+                   let u = matches!(t, 1 if f(2) == x);\n";
         assert!(flagged(src).is_empty(), "{:?}", layout_literals(src));
     }
 
@@ -1065,13 +1080,14 @@ mod tests {
         let files = [("crates/a/src/x.rs".to_owned(), src.to_owned())];
         let entry =
             |name: &str, v: u128| ("crates/a/src/x.rs".to_owned(), name.to_owned(), Some(v));
+        let table = ConstTable::from_files(&files);
         let own: AddressAllowlist =
             [entry("PAGE", 0x1000), entry("CAP", 0x400), entry("GONE", 1)].into();
-        let out = layout_problems(&files, "allow.txt", &own);
+        let out = layout_problems(&files, &table, "allow.txt", &own);
         assert_eq!(out.len(), 1, "{out:?}");
         assert!(out.iter().any(|p| p.contains("GONE")), "{out:?}");
         let own: AddressAllowlist = [entry("PAGE", 0x2000)].into();
-        let out = layout_problems(&files, "allow.txt", &own);
+        let out = layout_problems(&files, &table, "allow.txt", &own);
         assert_eq!(out.len(), 3, "{out:?}");
     }
 

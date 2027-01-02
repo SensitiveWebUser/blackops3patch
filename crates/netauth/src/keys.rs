@@ -5,15 +5,22 @@ use core::fmt;
 
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
+macro_rules! redacted_debug {
+    ($($t:ty),*) => {$(
+        impl fmt::Debug for $t {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("<redacted>")
+            }
+        }
+    )*};
+}
+pub(crate) use redacted_debug;
+
 pub struct ClassKey(Zeroizing<[u8; 16]>);
 
 impl ZeroizeOnDrop for ClassKey {}
 
-impl fmt::Debug for ClassKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
-    }
-}
+redacted_debug!(ClassKey);
 
 impl ClassKey {
     pub fn from_bytes(b: [u8; 16]) -> Self {

@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use crate::limits::ADDRBOOK_MAX;
+use crate::limits::{ADDRBOOK_MAX, SESSION_IDLE_MS};
 
 pub const VERIFIED_FRESH_MS: u64 = 10_000;
 pub const VERIFIED_PER_ID: usize = 2;
@@ -121,6 +121,14 @@ impl AddrBook {
             .position(|e| e.is_some_and(|e| e.adr == *adr))
     }
 
+    fn held(&self, adr: &AdrKey) -> Option<&Entry> {
+        self.entries.iter().flatten().find(|e| e.adr == *adr)
+    }
+
+    fn held_mut(&mut self, adr: &AdrKey) -> Option<&mut Entry> {
+        self.entries.iter_mut().flatten().find(|e| e.adr == *adr)
+    }
+
     fn next_lead(&mut self) -> u64 {
         self.lead = self.lead.saturating_add(1);
         self.lead
@@ -136,10 +144,7 @@ impl AddrBook {
             used_ms: None,
             lead: 0,
         };
-        if let Some(e) = self
-            .at(&adr)
-            .and_then(|i| self.entries.get_mut(i)?.as_mut())
-        {
+        if let Some(e) = self.held_mut(&adr) {
             if e.xuid == xuid {
                 if src.rank() > e.src.rank() {
                     e.src = src;
@@ -160,23 +165,17 @@ impl AddrBook {
         self.prove(adr, xuid, now_ms).bound()
     }
 
-    /// After `xuid` answered a challenge sent to `adr`; the caller has checked the game's live
-    /// tables. Refused until another identity holding it has been quiet `VERIFIED_FRESH_MS`, and
-    /// while `xuid` is sending from another address of that kind,
-    /// so a relay cannot displace the address a peer is using. A new address joins as the
-    /// identity's second, replacing the one that did not lead and is not in use; it leads once a
-    /// newer datagram comes from it ([`Self::used`]).
+    /// `xuid` answered a challenge at `adr`; check the game's live tables first. `Taken`: another
+    /// identity held it within `VERIFIED_FRESH_MS`, or the book has no room. `InUse`: `xuid` is
+    /// sending from another address of that kind, or from both its proven ones.
     pub fn prove(&mut self, adr: AdrKey, xuid: u64, now_ms: u64) -> Bind {
-        let at = self.at(&adr);
-        if let Some(held) = at.and_then(|i| self.entries.get(i).copied().flatten()) {
-            if held.xuid == xuid {
-                if let Some(e) = at.and_then(|i| self.entries.get_mut(i)?.as_mut()) {
-                    e.last_ms = e.last_ms.max(now_ms);
-                    e.used_ms = e.used_ms.map(|t| t.max(now_ms));
-                }
+        if let Some(e) = self.held_mut(&adr) {
+            if e.xuid == xuid {
+                e.last_ms = e.last_ms.max(now_ms);
+                e.used_ms = e.used_ms.map(|t| t.max(now_ms));
                 return Bind::Held;
             }
-            if !held.quiet(now_ms) {
+            if !e.quiet(now_ms) {
                 return Bind::Taken;
             }
         }
@@ -216,7 +215,7 @@ impl AddrBook {
             used_ms: None,
             lead: if others == 0 { self.next_lead() } else { 0 },
         };
-        let slot = match at {
+        let slot = match self.at(&adr) {
             Some(i) => self.entries.get_mut(i),
             None => self.slot_for(Source::Verified, now_ms),
         };
@@ -253,19 +252,20 @@ impl AddrBook {
     /// After a datagram from `adr` committed for `xuid`; `newest` if it carried the highest counter
     /// yet, which makes a proven `adr` its identity's leading address (or leading again).
     pub fn used(&mut self, adr: &AdrKey, xuid: u64, now_ms: u64, newest: bool) {
-        let Some(i) = self
+        let Some(e) = self
             .entries
-            .iter()
-            .position(|e| e.is_some_and(|e| e.adr == *adr && e.xuid == xuid))
+            .iter_mut()
+            .flatten()
+            .find(|e| e.adr == *adr && e.xuid == xuid)
         else {
             return;
         };
-        let lead = newest.then(|| self.next_lead());
-        if let Some(e) = self.entries.get_mut(i).and_then(Option::as_mut) {
-            e.last_ms = e.last_ms.max(now_ms);
-            e.used_ms = e.used_ms.max(Some(now_ms));
-            if let Some(l) = lead.filter(|_| e.src == Source::Verified) {
-                e.lead = l;
+        e.last_ms = e.last_ms.max(now_ms);
+        e.used_ms = e.used_ms.max(Some(now_ms));
+        if newest {
+            self.lead = self.lead.saturating_add(1);
+            if e.src == Source::Verified {
+                e.lead = self.lead;
             }
         }
     }
@@ -281,10 +281,7 @@ impl AddrBook {
     }
 
     pub fn owner(&self, adr: &AdrKey) -> Owner {
-        self.entries
-            .iter()
-            .flatten()
-            .find(|e| e.adr == *adr)
+        self.held(adr)
             .map_or(Owner::None, |e| Owner::Xuid(e.xuid, e.src))
     }
 
@@ -294,6 +291,17 @@ impl AddrBook {
 
     pub fn any_adr(&self, f: impl Fn(&AdrKey) -> bool) -> bool {
         self.entries.iter().flatten().any(|e| f(&e.adr))
+    }
+
+    /// Drops entries idle for more than `SESSION_IDLE_MS` whose identity `keep` does not want.
+    pub fn expire(&mut self, now_ms: u64, keep: impl Fn(u64) -> bool) {
+        for e in &mut self.entries {
+            if e.is_some_and(|e| {
+                now_ms.saturating_sub(e.last_ms) > SESSION_IDLE_MS && !keep(e.xuid)
+            }) {
+                *e = None;
+            }
+        }
     }
 
     pub fn forget(&mut self, xuid: u64) {
@@ -328,10 +336,7 @@ pub fn check_source(
             AdrCheck::Conflict
         };
     }
-    let held = book
-        .at(adr)
-        .and_then(|i| book.entries.get(i).copied().flatten());
-    match held {
+    match book.held(adr) {
         None => AdrCheck::Unverified,
         Some(e) if e.xuid == session_peer => AdrCheck::Ok,
         Some(e) if e.quiet(now_ms) => AdrCheck::Unverified,
@@ -362,6 +367,19 @@ mod tests {
 
     fn len(b: &AddrBook) -> usize {
         b.entries.iter().flatten().count()
+    }
+
+    #[test]
+    fn only_idle_entries_nobody_wants_expire() {
+        let mut b = AddrBook::new();
+        for (n, x, at) in [(1, M, 0), (2, O, 0), (3, O, 1)] {
+            b.learn(adr(n), x, Source::Fragmenter, at);
+        }
+        b.expire(SESSION_IDLE_MS, |_| false);
+        assert_eq!(len(&b), 3);
+        b.expire(SESSION_IDLE_MS + 1, |x| x == M);
+        let left = [1, 2, 3].map(|n| owner_xuid(&b, &adr(n)));
+        assert_eq!(left, [Some(M), None, Some(O)]);
     }
 
     #[test]
@@ -732,7 +750,7 @@ mod tests {
         Used(u32, u64, bool),
         UseHeld(usize, bool),
         Forget(u64),
-        Check(u32, u64, bool),
+        Check(u32, u64, Option<u64>),
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -742,7 +760,8 @@ mod tests {
             (0u32..40, 0u64..8, any::<bool>()).prop_map(|(a, x, n)| Op::Used(a, x, n)),
             (0usize..ADDRBOOK_MAX, any::<bool>()).prop_map(|(i, n)| Op::UseHeld(i, n)),
             (0u64..8).prop_map(Op::Forget),
-            (0u32..40, 0u64..8, any::<bool>()).prop_map(|(a, x, g)| Op::Check(a, x, g)),
+            (0u32..40, 0u64..8, proptest::option::of(0u64..8))
+                .prop_map(|(a, x, g)| Op::Check(a, x, g)),
         ]
     }
 
@@ -753,16 +772,13 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct Model(Vec<(u32, u64, Source, u64)>);
-
     proptest! {
         #[test]
         fn proptest_addrbook_invariants(
             ops in proptest::collection::vec((op(), 0u64..6000), 0..400),
         ) {
             let mut b = AddrBook::new();
-            let mut m = Model::default();
+            let mut proven = std::collections::BTreeMap::<u32, u64>::new();
             let mut now = 0u64;
             for (o, dt) in ops {
                 now += dt;
@@ -795,8 +811,7 @@ mod tests {
                         }
                         if bound {
                             prop_assert_eq!(b.owner(&padr(a)).xuid(), Some(x));
-                            m.0.retain(|e| e.0 != a);
-                            m.0.push((a, x, Source::Verified, now));
+                            proven.insert(a, x);
                         }
                         changed_by = Some((a, false));
                     }
@@ -809,13 +824,14 @@ mod tests {
                     }
                     Op::Forget(x) => b.forget(x),
                     Op::Check(a, x, g) => {
-                        let game = g.then_some(x ^ 1);
-                        let c = check_source(&b, game, &padr(a), x, now);
-                        if c == AdrCheck::Ok {
-                            prop_assert!(game == Some(x) || b.owner(&padr(a)).xuid() == Some(x));
-                        }
-                        if game.is_some() {
-                            prop_assert_eq!(c, AdrCheck::Conflict);
+                        let c = check_source(&b, g, &padr(a), x, now);
+                        match g {
+                            Some(g) if g == x => prop_assert_eq!(c, AdrCheck::Ok),
+                            Some(_) => prop_assert_eq!(c, AdrCheck::Conflict),
+                            None => prop_assert_eq!(
+                                c == AdrCheck::Ok,
+                                b.owner(&padr(a)).xuid() == Some(x)
+                            ),
                         }
                     }
                 }
@@ -839,7 +855,7 @@ mod tests {
                 }
                 for e in b.entries.iter().flatten().filter(|e| e.src == Source::Verified) {
                     let a = u32::from_be_bytes(e.adr.bytes[..4].try_into().unwrap());
-                    prop_assert!(m.0.iter().any(|r| r.0 == a && r.1 == e.xuid));
+                    prop_assert_eq!(proven.get(&a), Some(&e.xuid));
                 }
             }
         }

@@ -2,76 +2,36 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, TryLockError};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
 
 use logging::Level;
 use netauth::limits::{ADDRBOOK_MAX, SESSIONS_MAX};
 
 use netauth_engine::event::{DropWhy, Event, Nick, PacketCount, RejectWhy};
+use netauth_engine::locks::tolerate;
 
 use super::diag::{self, TraceLog};
+use crate::protections::activity::{LogSeen, SINCE_TOGGLE, Turn, bump, window_secs, write_counts};
 use crate::protections::{LOG_PERIOD_MS, SUMMARY_PERIOD_MS, Telemetry};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-enum Kind {
-    Contact,
-    HsStarted,
-    Established,
-    Rejected,
-    TimedOut,
-    Rekeyed,
-    Expired,
-    Evicted,
-    ExemptArmed,
-    ExemptUsed,
-    ExemptEnded,
-    LocalLockout,
-    AddressVerified,
-}
-
-impl Kind {
-    const ALL: [Kind; 13] = [
-        Kind::Contact,
-        Kind::HsStarted,
-        Kind::Established,
-        Kind::Rejected,
-        Kind::TimedOut,
-        Kind::Rekeyed,
-        Kind::Expired,
-        Kind::Evicted,
-        Kind::ExemptArmed,
-        Kind::ExemptUsed,
-        Kind::ExemptEnded,
-        Kind::LocalLockout,
-        Kind::AddressVerified,
-    ];
-
-    const fn index(self) -> usize {
-        self as usize
-    }
-
-    fn word(self) -> &'static str {
-        match self {
-            Kind::Contact => "contact",
-            Kind::HsStarted => "key exchange started",
-            Kind::Established => "established",
-            Kind::Rejected => "rejected",
-            Kind::TimedOut => "timed out",
-            Kind::Rekeyed => "rekeyed",
-            Kind::Expired => "expired",
-            Kind::Evicted => "evicted",
-            Kind::ExemptArmed => "exemption armed",
-            Kind::ExemptUsed => "exemption in use",
-            Kind::ExemptEnded => "exemption ended",
-            Kind::LocalLockout => "not contacted",
-            Kind::AddressVerified => "address verified",
-        }
+netauth_engine::named! {
+    enum Kind {
+        Contact => "contact",
+        HsStarted => "key exchange started",
+        Established => "established",
+        Rejected => "rejected",
+        TimedOut => "timed out",
+        Rekeyed => "rekeyed",
+        Expired => "expired",
+        Evicted => "evicted",
+        ExemptArmed => "exemption armed",
+        ExemptUsed => "exemption in use",
+        ExemptEnded => "exemption ended",
+        LocalLockout => "not contacted",
+        AddressVerified => "address verified",
     }
 }
-
-const _: () = assert!(Kind::AddressVerified.index() + 1 == Kind::ALL.len());
 
 fn kind_of(e: Event) -> Kind {
     match e {
@@ -117,14 +77,10 @@ fn render_event(n: Nick, e: Event, out: &mut String) {
             )
         }
         Event::Rejected(RejectWhy::LocalLimit) => {
-            write!(out, "auth: {n} {}", RejectWhy::LocalLimit.word())
+            write!(out, "auth: {n} {}", RejectWhy::LocalLimit.words())
         }
         Event::Rejected(w) => {
-            write!(
-                out,
-                "{PEER_LEAD}{n} failed the identity check: {}",
-                w.word()
-            )
+            write!(out, "{PEER_LEAD}{n} {}", w.words())
         }
         Event::TimedOut => write!(
             out,
@@ -151,11 +107,6 @@ pub const PEERS_MAX: usize = SESSIONS_MAX;
 pub const LINES_MAX: usize = 8;
 pub const TICK_LINES: usize = 8;
 pub const WINDOW_LINES: usize = 16;
-
-#[inline]
-fn bump(c: &AtomicU32) {
-    let _ = c.try_update(Relaxed, Relaxed, |n| n.checked_add(1));
-}
 
 #[derive(Clone, Copy)]
 struct NickEntry {
@@ -334,18 +285,10 @@ impl Shown {
             .iter()
             .fold(self.queue_full, |a, h| a.saturating_add(*h));
         if total != 0 {
-            let mut line = String::new();
-            let _ = write!(line, "auth: {total} events not shown (");
-            let mut first = true;
-            let parts = kinds
-                .iter()
-                .filter(|(_, n)| *n != 0)
-                .map(|(k, n)| (k.word(), *n))
-                .chain((self.queue_full != 0).then_some(("queue full", self.queue_full)));
-            for (w, n) in parts {
-                let _ = write!(line, "{}{w} x{n}", if first { "" } else { ", " });
-                first = false;
-            }
+            let mut line = format!("auth: {total} events not shown (");
+            let parts = kinds.iter().map(|(k, n)| (k.name(), *n));
+            let parts = parts.chain([("queue full", self.queue_full)]);
+            write_counts(&mut line, parts, usize::MAX);
             line.push(')');
             out.push(line);
         }
@@ -402,16 +345,10 @@ impl Taken {
             "sealed {}, opened {}, dropped {}",
             self.sealed, self.opened, self.dropped
         );
-        let mut first = true;
-        for (w, n) in DropWhy::ALL.iter().zip(self.why) {
-            if n == 0 {
-                continue;
-            }
-            out.push_str(if first { " (" } else { ", " });
-            first = false;
-            let _ = write!(out, "{} x{n}", w.word());
-        }
-        if !first {
+        if self.why.iter().any(|n| *n != 0) {
+            out.push_str(" (");
+            let parts = DropWhy::ALL.iter().zip(self.why);
+            write_counts(out, parts.map(|(w, n)| (w.name(), n)), usize::MAX);
             out.push(')');
         }
     }
@@ -456,10 +393,6 @@ impl PeerCounts {
     }
 }
 
-const SEEN_NONE: u8 = 0;
-const SEEN_OFF: u8 = 1;
-const SEEN_ON: u8 = 2;
-
 pub struct Story {
     nicks: Mutex<Nicks>,
     ring: Mutex<Ring>,
@@ -468,18 +401,10 @@ pub struct Story {
     rest: PeerCounts,
     last_emit_ms: AtomicU64,
     last_peers_ms: AtomicU64,
-    seen: AtomicU8,
+    seen: LogSeen,
     since_toggle: AtomicBool,
     shown: Mutex<Shown>,
     wait_for_nicks: bool,
-}
-
-fn try_lock<T>(m: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
-    match m.try_lock() {
-        Ok(g) => Some(g),
-        Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
-    }
 }
 
 impl Story {
@@ -492,7 +417,7 @@ impl Story {
             rest: PeerCounts::new(),
             last_emit_ms: AtomicU64::new(0),
             last_peers_ms: AtomicU64::new(0),
-            seen: AtomicU8::new(SEEN_NONE),
+            seen: LogSeen::new(),
             since_toggle: AtomicBool::new(false),
             shown: Mutex::new(Shown::new()),
             wait_for_nicks: false,
@@ -507,13 +432,9 @@ impl Story {
 
     fn nicks(&self) -> Option<std::sync::MutexGuard<'_, Nicks>> {
         if self.wait_for_nicks {
-            return Some(
-                self.nicks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
+            return Some(crate::state::locked(&self.nicks));
         }
-        try_lock(&self.nicks)
+        tolerate(self.nicks.try_lock())
     }
 
     pub fn nick_for(&self, xuid: u64) -> Nick {
@@ -532,7 +453,7 @@ impl Story {
             .map_or(Nick::UNKNOWN, |mut m| m.get_or_assign(xuid, true))
     }
 
-    /// Called under the driver lock so a session labelled before the `forget` keeps the name.
+    /// Call under the driver lock, before `forget`.
     pub fn retire(&self, xuid: u64) {
         if let Some(mut m) = self.nicks() {
             m.retire(xuid);
@@ -549,7 +470,7 @@ impl Story {
         if !t.may_log() {
             return;
         }
-        if !try_lock(&self.ring).is_some_and(|mut r| r.push(n, e)) {
+        if !tolerate(self.ring.try_lock()).is_some_and(|mut r| r.push(n, e)) {
             bump(&self.dropped);
         }
     }
@@ -596,13 +517,13 @@ impl Story {
 
     fn track(&self, t: &impl Telemetry, now_ms: u64) -> bool {
         let on = t.may_log();
-        let prev = self.seen.swap(if on { SEEN_ON } else { SEEN_OFF }, Relaxed);
-        if on && prev != SEEN_ON {
-            if prev == SEEN_OFF {
-                if let Some(mut r) = try_lock(&self.ring) {
+        let turn = self.seen.turned(on);
+        if turn != Turn::Unchanged {
+            if turn == Turn::BackOn {
+                if let Some(mut r) = tolerate(self.ring.try_lock()) {
                     let _ = r.take();
                 }
-                if let Some(mut w) = try_lock(&self.shown) {
+                if let Some(mut w) = tolerate(self.shown.try_lock()) {
                     *w = Shown::new();
                 }
                 self.dropped.store(0, Relaxed);
@@ -620,15 +541,6 @@ impl Story {
     }
 
     pub fn emit(&self, t: &impl Telemetry) {
-        self.emit_at(t, false);
-    }
-
-    #[cfg(test)]
-    pub fn flush(&self, t: &impl Telemetry) {
-        self.emit_at(t, true);
-    }
-
-    fn emit_at(&self, t: &impl Telemetry, force: bool) {
         debug_assert_eq!(
             netauth_engine::locks::held_count(),
             0,
@@ -638,30 +550,22 @@ impl Story {
         if !self.track(t, now) {
             return;
         }
-        let Some(mut shown) = try_lock(&self.shown) else {
+        let Some(mut shown) = tolerate(self.shown.try_lock()) else {
             return;
         };
         let mut lines = Vec::new();
         let mut tick = 0usize;
         let last = self.last_emit_ms.load(Relaxed);
         let window = now.saturating_sub(last);
-        if force {
-            self.last_emit_ms.store(now, Relaxed);
-            self.take_events(&mut shown, &mut tick, &mut lines);
+        let close = window >= LOG_PERIOD_MS
+            && self
+                .last_emit_ms
+                .compare_exchange(last, now, Relaxed, Relaxed)
+                .is_ok();
+        if close {
             shown.close(&mut tick, &mut lines);
         }
-        let close = force
-            || (window >= LOG_PERIOD_MS
-                && self
-                    .last_emit_ms
-                    .compare_exchange(last, now, Relaxed, Relaxed)
-                    .is_ok());
-        if !force {
-            if close {
-                shown.close(&mut tick, &mut lines);
-            }
-            self.take_events(&mut shown, &mut tick, &mut lines);
-        }
+        self.take_events(&mut shown, &mut tick, &mut lines);
         drop(shown);
         for l in &lines {
             write_line(t, l);
@@ -670,7 +574,7 @@ impl Story {
             return;
         }
         let since_peers = now.saturating_sub(self.last_peers_ms.load(Relaxed));
-        if force || since_peers >= SUMMARY_PERIOD_MS || self.any_dropped() {
+        if since_peers >= SUMMARY_PERIOD_MS || self.any_dropped() {
             self.last_peers_ms.store(now, Relaxed);
             let since_toggle = self.since_toggle.swap(false, Relaxed);
             self.write_peers(t, since_peers, since_toggle);
@@ -686,7 +590,7 @@ impl Story {
     }
 
     fn take_events(&self, shown: &mut Shown, tick: &mut usize, out: &mut Vec<String>) {
-        if let Some(events) = try_lock(&self.ring).map(|mut r| r.take()) {
+        if let Some(events) = tolerate(self.ring.try_lock()).map(|mut r| r.take()) {
             for (n, e, times) in events.iter().flatten() {
                 shown.offer(*n, *e, *times, tick, out);
             }
@@ -711,12 +615,8 @@ impl Story {
             rest.add(o);
         }
         own.sort_by_key(|p| p.nick);
-        let secs = window_ms.saturating_add(500).saturating_div(1000).max(1);
-        let suffix = if since_toggle {
-            " (counting since logging was turned on)"
-        } else {
-            ""
-        };
+        let secs = window_secs(window_ms);
+        let suffix = if since_toggle { SINCE_TOGGLE } else { "" };
         let mut line = String::new();
         for p in own.iter().filter(|p| !p.is_quiet()) {
             line.clear();

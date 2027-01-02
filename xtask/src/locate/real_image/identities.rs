@@ -14,8 +14,16 @@ use game_data::layout::lobby_vmt;
 use game_data::patches::MEMORY_PATCHES;
 use game_data::steam::{NETWORKING_IS_P2P_PACKET_AVAILABLE, NETWORKING_READ_P2P_PACKET};
 
-use super::matcher::{Insn, call_setup, call_target, displacement, jmp_target, rip_target, sets};
-use super::{Image, Loaded, Site, calls_slot_after_load, function_insns, loaded, skip};
+use super::matcher::{
+    Insn, Shows, call_setup, call_target, calls_to, displacement, imm, jmp_target, last_fixed,
+    last_put, last_writer, next_call, operands, rip_target, row, sets,
+};
+use super::ui_pins::calls_slot_after_load;
+use super::{
+    Image, Loaded, Site, asset_stream_pins, check, controls_miss, fastfile_chunk_pins,
+    function_insns, none_off,
+};
+use crate::source_checks::whole_ident_at;
 
 const DW_LOBBY_OBJECT_SIZE: u64 = 0x630;
 const READY_DVAR_HASH: u32 = 0xD1EF_F758;
@@ -49,54 +57,48 @@ enum DataProof {
     VCalls(&'static [usize]),
 }
 
-macro_rules! e {
-    ($name:ident) => {
-        (stringify!($name), addr::$name)
-    };
-}
-
 fn code_facts() -> Vec<((&'static str, Rva), Proof)> {
     use Proof::{
         Calls, CallsWith, EndsRegistered, FollowedBy, Formatted, Names, PassesInRcx, Reads,
         Registered, TailJumps, TailJumpsToNaming,
     };
     vec![
-        (e!(G_CLIENT_COMMAND), Names("follownextalive")),
-        (e!(LIVE_SYSTEM_INFO), Names("MENU_SYSINFO_NAT_TYPE_STRICT")),
-        (e!(SYS_ERROR), Names("sys_error")),
-        (e!(HK_VISUAL_DEBUGGER_SERVE), Names("hkVisualDebugger.cpp")),
-        (e!(CINEMATIC_START_PLAYBACK), Names("https://")),
-        (e!(HKS_LOADER_C), Names("cpath")),
-        (e!(HKS_LOADER_C_ROOT), Names("cpath")),
-        (e!(HKS_REQUIRE_C_LOADER), Names("luaopen_")),
-        (e!(HKS_LOADER_LUA), Registered("Lua loader")),
-        (e!(HKS_LOADER_C), Registered("C loader")),
-        (e!(HKS_LOADER_C_ROOT), Registered("All-in-one loader")),
+        (f!(G_CLIENT_COMMAND), Names("follownextalive")),
+        (f!(LIVE_SYSTEM_INFO), Names("MENU_SYSINFO_NAT_TYPE_STRICT")),
+        (f!(SYS_ERROR), Names("sys_error")),
+        (f!(HK_VISUAL_DEBUGGER_SERVE), Names("hkVisualDebugger.cpp")),
+        (f!(CINEMATIC_START_PLAYBACK), Names("https://")),
+        (f!(HKS_LOADER_C), Names("cpath")),
+        (f!(HKS_LOADER_C_ROOT), Names("cpath")),
+        (f!(HKS_REQUIRE_C_LOADER), Names("luaopen_")),
+        (f!(HKS_LOADER_LUA), Registered("Lua loader")),
+        (f!(HKS_LOADER_C), Registered("C loader")),
+        (f!(HKS_LOADER_C_ROOT), Registered("All-in-one loader")),
         (
-            e!(LIVE_INVITES_ACCEPT_INVITE),
+            f!(LIVE_INVITES_ACCEPT_INVITE),
             Names("PLATFORM_DIFFEXE_NOT_FRIEND_NOT_JOINABLE"),
         ),
         (
-            e!(LIVE_STEAM_INIT_SERVER),
+            f!(LIVE_STEAM_INIT_SERVER),
             Names("PLATFORM_COULDNT_INIT_STEAM_SERVER"),
         ),
-        (e!(SCR_ADD_STRING), Names("Internal script stack overflow")),
-        (e!(STEAM_GS_CONTEXT_INIT), Names("SteamGameServer012")),
-        (e!(UI_COUNT_TEXT_LINES), EndsRegistered("GetNumTextLines")),
-        (e!(CON_PRINT_TEXT), Calls(TEXT_BREAK_READER.1)),
-        (e!(SCR_ADD_STRING), Calls(addr::SYS_ERROR)),
-        (e!(UI_MODEL_ALLOCATE_NODE), Calls(addr::SYS_ERROR)),
+        (f!(SCR_ADD_STRING), Names("Internal script stack overflow")),
+        (f!(STEAM_GS_CONTEXT_INIT), Names("SteamGameServer012")),
+        (f!(UI_COUNT_TEXT_LINES), EndsRegistered("GetNumTextLines")),
+        (f!(CON_PRINT_TEXT), Calls(TEXT_BREAK_READER.1)),
+        (f!(SCR_ADD_STRING), Calls(addr::SYS_ERROR)),
+        (f!(UI_MODEL_ALLOCATE_NODE), Calls(addr::SYS_ERROR)),
         (
-            e!(CL_SWITCH_STATE_IDLE_UPDATE),
+            f!(CL_SWITCH_STATE_IDLE_UPDATE),
             Calls(addr::CL_GET_CONFIG_STRING),
         ),
-        (e!(CL_STORE_CONFIG_STRING), Calls(addr::QMEMCPY)),
+        (f!(CL_STORE_CONFIG_STRING), Calls(addr::QMEMCPY)),
         (
-            e!(DW_INSTANT_DISPATCH_MESSAGE),
+            f!(DW_INSTANT_DISPATCH_MESSAGE),
             Calls(addr::MSG_BEGIN_READING),
         ),
         (
-            e!(DW_INSTANT_DISPATCH_MESSAGE),
+            f!(DW_INSTANT_DISPATCH_MESSAGE),
             Calls(addr::MSG_INIT_READ_ONLY),
         ),
         (
@@ -105,83 +107,83 @@ fn code_facts() -> Vec<((&'static str, Rva), Proof)> {
         ),
         (DW_INSTANT_HANDLE_LOBBY_MESSAGE, Calls(addr::MSG_READ_DATA)),
         (
-            e!(DW_INSTANT_SEND_MESSAGE),
+            f!(DW_INSTANT_SEND_MESSAGE),
             Calls(addr::DW_INSTANT_DISPATCH_MESSAGE),
         ),
-        (e!(G_CLIENT_COMMAND), Calls(addr::CMD_MENU_RESPONSE_F)),
+        (f!(G_CLIENT_COMMAND), Calls(addr::CMD_MENU_RESPONSE_F)),
         (
-            e!(G_CLIENT_COMMAND),
+            f!(G_CLIENT_COMMAND),
             Calls(addr::CMD_MENU_RESPONSE_CACHED_F),
         ),
-        (e!(G_CLIENT_COMMAND), Calls(addr::I_STRICMP)),
-        (e!(G_CLIENT_COMMAND), Calls(addr::SV_CMD_ARGV_BUFFER)),
+        (f!(G_CLIENT_COMMAND), Calls(addr::I_STRICMP)),
+        (f!(G_CLIENT_COMMAND), Calls(addr::SV_CMD_ARGV_BUFFER)),
         (
-            e!(CMD_MENU_RESPONSE_CACHED_F),
+            f!(CMD_MENU_RESPONSE_CACHED_F),
             Calls(addr::BG_CACHE_GET_EVENT_STRING_NAME_FOR_INDEX),
         ),
         (
-            e!(CMD_MENU_RESPONSE_CACHED_F),
+            f!(CMD_MENU_RESPONSE_CACHED_F),
             Calls(addr::BG_CACHE_GET_SCRIPT_MENU_NAME_FOR_INDEX),
         ),
-        (e!(CMD_MENU_RESPONSE_CACHED_F), Calls(addr::SCR_ADD_STRING)),
+        (f!(CMD_MENU_RESPONSE_CACHED_F), Calls(addr::SCR_ADD_STRING)),
         (
-            e!(CMD_MENU_RESPONSE_CACHED_F),
+            f!(CMD_MENU_RESPONSE_CACHED_F),
             Calls(addr::SCR_EXEC_ENT_THREAD),
         ),
-        (e!(CMD_MENU_RESPONSE_CACHED_F), Calls(addr::SCR_FREE_THREAD)),
-        (e!(CMD_MENU_RESPONSE_F), Calls(addr::CBUF_ADD_TEXT)),
-        (e!(CMD_MENU_RESPONSE_F), Calls(addr::LOBBY_HOST_IS_HOST)),
-        (e!(HKS_LOADER_C), Calls(addr::HKS_REQUIRE_C_LOADER)),
-        (e!(HKS_LOADER_C_ROOT), Calls(addr::HKS_REQUIRE_C_LOADER)),
-        (e!(HKS_LOADER_C_ROOT), Calls(addr::HKS_OBJECT_TO_STRING)),
-        (e!(HKS_LOADER_LUA), Calls(addr::HKS_EXPAND_PATH_TEMPLATE)),
+        (f!(CMD_MENU_RESPONSE_CACHED_F), Calls(addr::SCR_FREE_THREAD)),
+        (f!(CMD_MENU_RESPONSE_F), Calls(addr::CBUF_ADD_TEXT)),
+        (f!(CMD_MENU_RESPONSE_F), Calls(addr::LOBBY_HOST_IS_HOST)),
+        (f!(HKS_LOADER_C), Calls(addr::HKS_REQUIRE_C_LOADER)),
+        (f!(HKS_LOADER_C_ROOT), Calls(addr::HKS_REQUIRE_C_LOADER)),
+        (f!(HKS_LOADER_C_ROOT), Calls(addr::HKS_OBJECT_TO_STRING)),
+        (f!(HKS_LOADER_LUA), Calls(addr::HKS_EXPAND_PATH_TEMPLATE)),
         (
-            e!(HKS_REQUIRE_C_LOADER),
+            f!(HKS_REQUIRE_C_LOADER),
             Calls(addr::HKS_EXPAND_PATH_TEMPLATE),
         ),
-        (e!(HKS_EXPAND_PATH_TEMPLATE), Calls(addr::QMEMCPY)),
+        (f!(HKS_EXPAND_PATH_TEMPLATE), Calls(addr::QMEMCPY)),
         (
-            e!(LIVE_SYSTEM_INFO),
+            f!(LIVE_SYSTEM_INFO),
             Calls(addr::LOBBY_SESSION_GET_CONTROLLING_LOBBY_SESSION),
         ),
         (
-            e!(LOBBY_SESSION_GET_CONTROLLING_LOBBY_SESSION),
+            f!(LOBBY_SESSION_GET_CONTROLLING_LOBBY_SESSION),
             Calls(addr::LOBBY_SESSION_GET_SESSION),
         ),
         (
-            e!(LIVE_INVITES_SEND_JOIN_INFO),
+            f!(LIVE_INVITES_SEND_JOIN_INFO),
             Calls(addr::DW_INSTANT_SEND_MESSAGE),
         ),
-        (e!(LIVE_INVITES_ACCEPT_INVITE), Calls(addr::CBUF_ADD_TEXT)),
+        (f!(LIVE_INVITES_ACCEPT_INVITE), Calls(addr::CBUF_ADD_TEXT)),
         (
-            e!(LIVE_STEAM_INIT_SERVER),
+            f!(LIVE_STEAM_INIT_SERVER),
             Calls(addr::STEAM_GS_CONTEXT_INIT),
         ),
-        (e!(LIVE_USER_GET_NAME), Calls(addr::LIVE_BASE_USER_GET_NAME)),
-        (e!(LIVE_USER_GET_NAME), Calls(addr::MEMSET)),
-        (e!(LOBBY_CLIENT_CONTENT_HANDLER), Calls(addr::MEMSET)),
+        (f!(LIVE_USER_GET_NAME), Calls(addr::LIVE_BASE_USER_GET_NAME)),
+        (f!(LIVE_USER_GET_NAME), Calls(addr::MEMSET)),
+        (f!(LOBBY_CLIENT_CONTENT_HANDLER), Calls(addr::MEMSET)),
         (
-            e!(LOBBY_MSG_RW_PREP_WRITE_MSG),
+            f!(LOBBY_MSG_RW_PREP_WRITE_MSG),
             Calls(addr::LOBBY_TYPES_GET_MSG_TYPE_NAME),
         ),
         (
-            e!(LOBBY_MSG_RW_PRINT_MESSAGE),
+            f!(LOBBY_MSG_RW_PRINT_MESSAGE),
             Calls(addr::LOBBY_MSG_RW_PRINT_DEBUG_MESSAGE),
         ),
         (
-            e!(LOBBY_MSG_RW_PREP_READ_MSG),
+            f!(LOBBY_MSG_RW_PREP_READ_MSG),
             Calls(addr::LOBBY_MSG_RW_PRINT_DEBUG_MESSAGE),
         ),
         (
-            e!(LOBBY_MSG_HANDLE_IM),
+            f!(LOBBY_MSG_HANDLE_IM),
             Calls(addr::LOBBY_MSG_RW_PREP_READ_DATA),
         ),
         (
-            e!(LOBBY_MSG_RW_PREP_READ_DATA),
+            f!(LOBBY_MSG_RW_PREP_READ_DATA),
             TailJumps(addr::LOBBY_MSG_RW_PREP_READ_MSG),
         ),
         (
-            e!(LOBBY_HOST_IS_HOST),
+            f!(LOBBY_HOST_IS_HOST),
             Calls(addr::LOBBY_SESSION_FOR_TYPE_0D),
         ),
         (
@@ -189,103 +191,103 @@ fn code_facts() -> Vec<((&'static str, Rva), Proof)> {
             Calls(addr::NET_FRAGMENT_SEND),
         ),
         (
-            e!(UI_MODEL_GET_MODEL_FROM_PATH_0),
+            f!(UI_MODEL_GET_MODEL_FROM_PATH_0),
             Calls(addr::UI_MODEL_ALLOCATE_NODE),
         ),
         (
-            e!(UI_MODEL_CREATE_MODEL_FROM_PATH),
+            f!(UI_MODEL_CREATE_MODEL_FROM_PATH),
             Calls(addr::UI_MODEL_ALLOCATE_NODE),
         ),
-        (e!(NET_BUNDLE_SEND), Calls(addr::NET_SEND_PACKET)),
-        (e!(NET_GET_PACKET), Calls(addr::SYS_VERIFY_PACKET_CHECKSUM)),
-        (e!(SYS_VERIFY_PACKET_CHECKSUM), Calls(addr::SYS_CHECKSUM)),
-        (e!(SV_EXECUTE_CLIENT_MESSAGE), Calls(addr::SV_DROP_CLIENT)),
-        (e!(EXEC_LUA_CMD), Calls(addr::SYS_GET_TLS)),
-        (e!(CL_CONNECTIONLESS_CMD), Calls(addr::SYS_GET_TLS)),
-        (e!(PARAGON_ICON_IMAGE), Calls(addr::PARAGON_ICON_LOOKUP)),
-        (e!(PARAGON_ICON_NAME), Calls(addr::PARAGON_ICON_LOOKUP)),
-        (e!(CL_GET_CONFIG_STRING), Reads(addr::CONFIGSTRING_BUFFER)),
-        (e!(CL_STORE_CONFIG_STRING), Reads(addr::CONFIGSTRING_BUFFER)),
-        (e!(PARAGON_ICON_LOOKUP), Reads(addr::PARAGON_ICON_TABLE)),
+        (f!(NET_BUNDLE_SEND), Calls(addr::NET_SEND_PACKET)),
+        (f!(NET_GET_PACKET), Calls(addr::SYS_VERIFY_PACKET_CHECKSUM)),
+        (f!(SYS_VERIFY_PACKET_CHECKSUM), Calls(addr::SYS_CHECKSUM)),
+        (f!(SV_EXECUTE_CLIENT_MESSAGE), Calls(addr::SV_DROP_CLIENT)),
+        (f!(EXEC_LUA_CMD), Calls(addr::SYS_GET_TLS)),
+        (f!(CL_CONNECTIONLESS_CMD), Calls(addr::SYS_GET_TLS)),
+        (f!(PARAGON_ICON_IMAGE), Calls(addr::PARAGON_ICON_LOOKUP)),
+        (f!(PARAGON_ICON_NAME), Calls(addr::PARAGON_ICON_LOOKUP)),
+        (f!(CL_GET_CONFIG_STRING), Reads(addr::CONFIGSTRING_BUFFER)),
+        (f!(CL_STORE_CONFIG_STRING), Reads(addr::CONFIGSTRING_BUFFER)),
+        (f!(PARAGON_ICON_LOOKUP), Reads(addr::PARAGON_ICON_TABLE)),
         (
-            e!(CMD_MENU_RESPONSE_CACHED_F),
+            f!(CMD_MENU_RESPONSE_CACHED_F),
             Reads(addr::MENU_RESPONSE_SCRIPT_FN),
         ),
         (
-            e!(CMD_MENU_RESPONSE_F),
+            f!(CMD_MENU_RESPONSE_F),
             Reads(addr::MENU_RESPONSE_SCRIPT_FN),
         ),
-        (e!(CMD_MENU_RESPONSE_CACHED_F), Reads(addr::SV_CMD_ARGC)),
-        (e!(SV_CMD_ARGV_BUFFER), Reads(addr::SV_CMD_NESTING)),
+        (f!(CMD_MENU_RESPONSE_CACHED_F), Reads(addr::SV_CMD_ARGC)),
+        (f!(SV_CMD_ARGV_BUFFER), Reads(addr::SV_CMD_NESTING)),
         (
-            e!(LIVE_INVITES_ACCEPT_INVITE),
+            f!(LIVE_INVITES_ACCEPT_INVITE),
             Reads(addr::MAIN_THREAD_RAND_TARGET),
         ),
         (
-            e!(LIVE_INVITES_JOIN_MESSAGE_ACTION),
+            f!(LIVE_INVITES_JOIN_MESSAGE_ACTION),
             Reads(addr::MAIN_THREAD_RAND_TARGET),
         ),
-        (e!(LIVE_BASE_USER_GET_NAME), Reads(addr::NAME_1)),
+        (f!(LIVE_BASE_USER_GET_NAME), Reads(addr::NAME_1)),
         (
-            e!(LIVE_BASE_USER_GET_NAME),
+            f!(LIVE_BASE_USER_GET_NAME),
             Reads(addr::STEAM_FRIENDS_IFACE),
         ),
-        (e!(UI_BROWSER_OPEN), Reads(addr::STEAM_FRIENDS_IFACE)),
-        (e!(LOBBY_CREATE_AGAIN), Reads(addr::STEAM_MATCHMAKING_IFACE)),
+        (f!(UI_BROWSER_OPEN), Reads(addr::STEAM_FRIENDS_IFACE)),
+        (f!(LOBBY_CREATE_AGAIN), Reads(addr::STEAM_MATCHMAKING_IFACE)),
         (
-            e!(LIVE_STEAM_INIT_SERVER),
+            f!(LIVE_STEAM_INIT_SERVER),
             PassesInRcx(addr::STEAM_GS_CONTEXT_INIT, addr::STEAM_GS_CONTEXT),
         ),
         (
-            e!(LIVE_STEAM_INIT_SERVER),
+            f!(LIVE_STEAM_INIT_SERVER),
             Reads(addr::STEAM_GS_GET_HSTEAMPIPE_IAT),
         ),
         (
-            e!(STEAM_GS_P2P_PUMP),
+            f!(STEAM_GS_P2P_PUMP),
             Reads(addr::STEAM_GS_NETWORKING_IFACE),
         ),
         (
-            e!(LOBBY_JOIN_SOURCE_IP),
+            f!(LOBBY_JOIN_SOURCE_IP),
             Reads(addr::CONNECT_ADDRESS_STRING),
         ),
-        (e!(UI_MODEL_ALLOCATE_NODE), Reads(addr::UI_MODEL_FREE_HEAD)),
+        (f!(UI_MODEL_ALLOCATE_NODE), Reads(addr::UI_MODEL_FREE_HEAD)),
         (
-            e!(COM_SESSION_MODE_GET_MODE_NAME),
+            f!(COM_SESSION_MODE_GET_MODE_NAME),
             Reads(addr::DATAMASK_STATE),
         ),
         (
             LOBBY_CREATE_CALLER,
             PassesInRcx(addr::LOBBY_CREATE_AGAIN, addr::LOBBY_CREATE_AGAIN_ARG),
         ),
-        (e!(DVAR_NAME_HASH), FollowedBy(addr::DVAR_FIND_VAR)),
+        (f!(DVAR_NAME_HASH), FollowedBy(addr::DVAR_FIND_VAR)),
         (DVAR_SET_WORKER, Calls(addr::DVAR_NAME_HASH)),
         (DVAR_SET_WORKER, Calls(addr::DVAR_FIND_VAR)),
         (
-            e!(DVAR_SET_FROM_STRING_BY_NAME),
+            f!(DVAR_SET_FROM_STRING_BY_NAME),
             CallsWith(DVAR_SET_WORKER.1, "r8d", 0),
         ),
-        (e!(COD_GET_BUILD_TITLE), Formatted("%s - %s%s")),
-        (e!(MODS_SUBSCRIBE_UGC), EndsRegistered("Mods_SubscribeUGC")),
-        (e!(HKS_PACKAGE_LOADLIB), EndsRegistered("loadlib")),
+        (f!(COD_GET_BUILD_TITLE), Formatted("%s - %s%s")),
+        (f!(MODS_SUBSCRIBE_UGC), EndsRegistered("Mods_SubscribeUGC")),
+        (f!(HKS_PACKAGE_LOADLIB), EndsRegistered("loadlib")),
         (HKS_IO_OPEN, Registered("open")),
         (HKS_IO_OPEN, Calls(addr::HKS_IO_FILE_OPEN)),
         (HKS_IO_REDIRECT, Calls(addr::HKS_IO_FILE_OPEN)),
         (
-            e!(HKS_IO_FILE_OPEN),
+            f!(HKS_IO_FILE_OPEN),
             CallsWith(CRT_FSOPEN.1, "r8d", SHARE_ALL),
         ),
-        (e!(HKS_IO_LINES), Registered("lines")),
-        (e!(HKS_IO_LINES), CallsWith(CRT_FSOPEN.1, "r8d", SHARE_ALL)),
-        (e!(HKS_PROFILE_MEMORY_STATS), Registered("memorystats")),
-        (e!(HKS_PROFILE_GRAPH_HEAP), Registered("graphheap")),
+        (f!(HKS_IO_LINES), Registered("lines")),
+        (f!(HKS_IO_LINES), CallsWith(CRT_FSOPEN.1, "r8d", SHARE_ALL)),
+        (f!(HKS_PROFILE_MEMORY_STATS), Registered("memorystats")),
+        (f!(HKS_PROFILE_GRAPH_HEAP), Registered("graphheap")),
         (CRT_POPEN, Names("cmd.exe")),
         (HKS_IO_POPEN, Registered("popen")),
         (HKS_IO_POPEN, Calls(addr::HKS_IO_PROCESS_OPEN)),
-        (e!(HKS_IO_PROCESS_OPEN), Calls(CRT_POPEN.1)),
-        (e!(VOICE_PACKET_PROCESS), TailJumpsToNaming("voice.wav")),
-        (e!(VOICE_PACKET_DISPATCH), Calls(addr::VOICE_PACKET_PROCESS)),
+        (f!(HKS_IO_PROCESS_OPEN), Calls(CRT_POPEN.1)),
+        (f!(VOICE_PACKET_PROCESS), TailJumpsToNaming("voice.wav")),
+        (f!(VOICE_PACKET_DISPATCH), Calls(addr::VOICE_PACKET_PROCESS)),
         (
-            e!(LOBBY_MSG_RW_PACKAGE_ARRAY_START),
+            f!(LOBBY_MSG_RW_PACKAGE_ARRAY_START),
             FollowedBy(addr::LOBBY_MSG_RW_PACKAGE_ELEMENT),
         ),
     ]
@@ -298,30 +300,30 @@ fn data_facts() -> Vec<((&'static str, Rva), DataProof)> {
     };
     vec![
         (
-            e!(EXE_LOST_RELIABLE_COMMANDS),
+            f!(EXE_LOST_RELIABLE_COMMANDS),
             IsString("EXE_LOSTRELIABLECOMMANDS"),
         ),
         (
-            e!(COM_ERROR_MESSAGE),
+            f!(COM_ERROR_MESSAGE),
             ReadBeside("Com_Error called within a task success/failure callback"),
         ),
-        (e!(USERMAP_NAME), ReadBeside("ModsGlobal.update")),
-        (e!(MODS_LOADED_MOD_NAME), ReadBeside("ModsGlobal.update")),
-        (e!(DVAR_G_ALLOWVOTE), DvarHandle("g_allowvote")),
+        (f!(USERMAP_NAME), ReadBeside("ModsGlobal.update")),
+        (f!(MODS_LOADED_MOD_NAME), ReadBeside("ModsGlobal.update")),
+        (f!(DVAR_G_ALLOWVOTE), DvarHandle("g_allowvote")),
         (
-            e!(DVAR_UI_ERROR_CALLSTACK_SHIP),
+            f!(DVAR_UI_ERROR_CALLSTACK_SHIP),
             DvarHandle("ui_error_callstack_ship"),
         ),
-        (e!(ARXAN_READY_SIGNAL), DvarHandleHash(READY_DVAR_HASH)),
+        (f!(ARXAN_READY_SIGNAL), DvarHandleHash(READY_DVAR_HASH)),
         (
-            e!(S_RUNNING_UI_LEVEL),
+            f!(S_RUNNING_UI_LEVEL),
             StoredBeside("EXE_DISCONNECTEDFROMOWNLISTENSERVER", 1),
         ),
-        (e!(S_RUNNING_UI_LEVEL), ReadWith(addr::ARXAN_READY_SIGNAL)),
-        (e!(DW_LOBBY), Allocates(DW_LOBBY_OBJECT_SIZE)),
-        (e!(UPDATE_PRELOAD_IDLE_FN), CallSlot(8)),
+        (f!(S_RUNNING_UI_LEVEL), ReadWith(addr::ARXAN_READY_SIGNAL)),
+        (f!(DW_LOBBY), Allocates(DW_LOBBY_OBJECT_SIZE)),
+        (f!(UPDATE_PRELOAD_IDLE_FN), CallSlot(8)),
         (
-            e!(STEAM_NETWORKING_IFACE),
+            f!(STEAM_NETWORKING_IFACE),
             VCalls(&[
                 NETWORKING_IS_P2P_PACKET_AVAILABLE,
                 NETWORKING_READ_P2P_PACKET,
@@ -330,26 +332,32 @@ fn data_facts() -> Vec<((&'static str, Rva), DataProof)> {
     ]
 }
 
-const PINNED_ELSEWHERE: &[(&str, &str)] = &[
+#[derive(Clone, Copy)]
+struct Pinned {
+    by: &'static str,
+    named_in: &'static str,
+}
+
+const fn itself(test: &'static str) -> Pinned {
+    Pinned {
+        by: test,
+        named_in: test,
+    }
+}
+
+const PINNED_ELSEWHERE: &[(&str, Pinned)] = &[
     ("ACTIVE_CLIENT_POOL", LAYOUT),
     ("CG_LOCALIZE_MESSAGE_FORMATTER", CAPS),
-    ("CG_PARSE_LUI_NOTIFY", NET_BOUNDS),
+    ("CG_PARSE_LUI_NOTIFY", UI_VALUES),
     ("CL_CONNECTIONS_PTR", RUNTIME),
     ("CL_CONNECTION_STATE", RUNTIME),
     ("CL_SYSTEM_INFO_SET_RETURN", SERVER_DVARS),
     ("CONFIG_DVAR_TABLE", SERVER_DVARS),
     ("DEMO_ADD_XANIM", LAYOUT),
     ("DEMO_XANIM_COUNT", LAYOUT),
-    ("FASTFILE_CHUNK_UNPACK", FASTFILE_CHUNK),
     ("FL_SOME_WEIRD_CHARACTER_INDEX", UI_VALUES),
-    ("LIVE_PRESENCE_SERIALIZE", LAYOUT),
+    ("LIVE_PRESENCE_SERIALIZE", CHECKED_BOUNDS),
     ("LOBBY_AGREEMENT_RESPONSE_HANDLER", HANDLER_TABLES),
-    ("LOAD_RESOLVE_ADDRESS", ASSET_STREAM),
-    ("LOAD_RESOLVE_ALIAS", ASSET_STREAM),
-    ("LOAD_STREAM", ASSET_STREAM),
-    ("LOAD_STREAM_BLOCKS", ASSET_STREAM),
-    ("LOAD_STREAM_DEFERRED", ASSET_STREAM),
-    ("LOAD_STREAM_INDEX", ASSET_STREAM),
     ("LOBBY_CLIENT_DISCONNECT_HANDLER", FIELD_ROWS),
     ("LOBBY_CLIENT_RELIABLE_HANDLER", HANDLER_TABLES),
     ("LOBBY_HOST_DISCONNECT_HANDLER", HANDLER_TABLES),
@@ -357,26 +365,29 @@ const PINNED_ELSEWHERE: &[(&str, &str)] = &[
     ("LOBBY_MIGRATE_START_HANDLER", FIELD_ROWS),
     ("LOBBY_MIGRATE_TEST_HANDLER", FIELD_ROWS),
     ("LOBBY_RELIABLE_REMOVE_RETURN", REMOVAL),
-    ("LOBBY_MSG_RW_PACKAGE_BOOL", FIELD_ROWS),
-    ("LOBBY_MSG_RW_PACKAGE_FLOAT", FIELD_ROWS),
-    ("LOBBY_MSG_RW_PACKAGE_GLOB", FIELD_ROWS),
-    ("LOBBY_MSG_RW_PACKAGE_INT", FIELD_ROWS),
-    ("LOBBY_MSG_RW_PACKAGE_SHORT", FIELD_ROWS),
-    ("LOBBY_MSG_RW_PACKAGE_STRING", FIELD_ROWS),
-    ("LOBBY_MSG_RW_PACKAGE_UCHAR", FIELD_ROWS),
-    ("LOBBY_MSG_RW_PACKAGE_UINT", FIELD_ROWS),
-    ("LOBBY_MSG_RW_PACKAGE_UINT64", FIELD_ROWS),
-    ("LOBBY_MSG_RW_PACKAGE_XUID", FIELD_ROWS),
+    ("LOBBY_MSG_RW_PACKAGE_BOOL", PACKAGERS),
+    ("LOBBY_MSG_RW_PACKAGE_FLOAT", PACKAGERS),
+    ("LOBBY_MSG_RW_PACKAGE_GLOB", PACKAGERS),
+    ("LOBBY_MSG_RW_PACKAGE_INT", PACKAGERS),
+    ("LOBBY_MSG_RW_PACKAGE_SHORT", PACKAGERS),
+    ("LOBBY_MSG_RW_PACKAGE_STRING", PACKAGERS),
+    ("LOBBY_MSG_RW_PACKAGE_UCHAR", PACKAGERS),
+    ("LOBBY_MSG_RW_PACKAGE_UINT", PACKAGERS),
+    ("LOBBY_MSG_RW_PACKAGE_UINT64", PACKAGERS),
+    ("LOBBY_MSG_RW_PACKAGE_XUID", PACKAGERS),
     ("LOBBY_PEER_INFO_HANDLER", FIELD_ROWS),
     ("LOBBY_SESSION_GET_CLIENT_BY_CLIENT_NUM", LAYOUT),
     ("LUA_ENGINE_OPEN_URL", RUNTIME),
     (
         "MSG_MUTABLE_CLIENT_INFO_PACKAGE",
-        "the_mutable_client_info_size_covers_every_field_its_packager_writes",
+        itself("the_mutable_client_info_size_covers_every_field_its_packager_writes"),
     ),
     ("MSG_READ_BYTE", LAYOUT),
     ("NAME_2", UI_VALUES),
-    ("NAME_BUFFER", "the_name_buffer_is_a_member_records_name"),
+    (
+        "NAME_BUFFER",
+        itself("the_name_buffer_is_a_member_records_name"),
+    ),
     ("NET_FRAGMENT_ASSEMBLE", CAPS),
     ("P2P_SEND_INSTANT", CAPS),
     ("SCRVM_ERROR", RUNTIME),
@@ -388,16 +399,16 @@ const PINNED_ELSEWHERE: &[(&str, &str)] = &[
     ("SEH_REPLACE_DIRECTIVE_IN_STRING_WITH_BINDING", UI_VALUES),
     (
         "STEAM_APPS_IFACE",
-        "swapped_steam_slots_match_the_game_call_sites",
+        itself("swapped_steam_slots_match_the_game_call_sites"),
     ),
     (
         "STEAM_P2P_DISPATCH",
-        "lobby_message_layouts_agree_with_their_readers",
+        itself("lobby_message_layouts_agree_with_their_readers"),
     ),
     ("SV_SERVER_ID", LAYOUT),
     (
         "SYS_ERROR_REQUESTED_MESSAGE",
-        "sys_error_format_buffers_are_the_games",
+        itself("sys_error_format_buffers_are_the_games"),
     ),
     ("S_PLAYER_DATA_PTR", LAYOUT),
     ("UI_DO_MODEL_STRING_REPLACEMENT", UI_VALUES),
@@ -405,31 +416,37 @@ const PINNED_ELSEWHERE: &[(&str, &str)] = &[
     ("USER_DATA", UI_VALUES),
     ("XASSET_POOLS", RUNTIME),
 ];
-const ASSET_STREAM: &str = "asset_stream_layout_agrees_with_the_loader";
-const FASTFILE_CHUNK: &str = "fastfile_chunk_layout_agrees_with_the_unpacker_and_the_reader";
-const LAYOUT: &str = "layout_offsets_agree_with_the_instructions_that_use_them";
-const CAPS: &str = "enforced_size_limits_match_the_game_caps";
-const NET_BOUNDS: &str = "net_bounds_and_flags_match_the_game";
-const RUNTIME: &str = "runtime_layout_values_agree_with_the_instructions_that_use_them";
-const UI_VALUES: &str = "ui_steam_and_lua_values_match_the_game";
-const FIELD_ROWS: &str = "field_rows_agree_with_the_readers_that_package_them";
-const SERVER_DVARS: &str = "server_dvar_routes_and_the_saved_table_match_the_game";
-const REMOVAL: &str = "a_reliable_disconnect_bit_reaches_the_hooked_removal";
-const HANDLER_TABLES: &str = "lobby_handler_tables_dispatch_the_pinned_types";
+const LAYOUT: Pinned = itself("layout_offsets_agree_with_the_instructions_that_use_them");
+const CAPS: Pinned = itself("enforced_size_limits_match_the_game_caps");
+const CHECKED_BOUNDS: Pinned = itself("bounds_sit_in_the_checks_that_use_them");
+const RUNTIME: Pinned = Pinned {
+    by: "runtime_layout_values_agree_with_the_instructions_that_use_them",
+    named_in: "pins",
+};
+const UI_VALUES: Pinned = itself("ui_steam_and_lua_values_match_the_game");
+const FIELD_ROWS: Pinned = itself("field_rows_agree_with_the_readers_that_package_them");
+const PACKAGERS: Pinned = Pinned {
+    named_in: "packager_of",
+    ..FIELD_ROWS
+};
+const SERVER_DVARS: Pinned = itself("server_dvar_routes_and_the_saved_table_match_the_game");
+const REMOVAL: Pinned = itself("a_reliable_disconnect_bit_reaches_the_hooked_removal");
+const HANDLER_TABLES: Pinned = itself("lobby_handler_tables_dispatch_the_pinned_types");
 
 const UNPROVABLE: &[(&str, &str)] = &[(
     "NAME_0",
     "no instruction names it: it lies inside a lobby member record, at no known field",
 )];
 
-const TEST_SOURCES: [&str; 7] = [
-    include_str!("asset_stream_pins.rs"),
-    include_str!("fastfile_chunk_pins.rs"),
-    include_str!("../real_image.rs"),
+const TEST_SOURCES: [&str; 8] = [
+    include_str!("error_pins.rs"),
     include_str!("layout_pins.rs"),
+    include_str!("layout_rows.rs"),
+    include_str!("message_layouts.rs"),
     include_str!("net_pins.rs"),
     include_str!("runtime_layout.rs"),
     include_str!("site_pins.rs"),
+    include_str!("ui_pins.rs"),
 ];
 
 const DVAR_HASH_BASIS: u32 = 0x4B9A_CE2F;
@@ -471,11 +488,7 @@ impl Index {
                 let fns = copies[name]
                     .iter()
                     .flat_map(|&c| img.qword_slots_in(base + u64::from(c), true))
-                    .filter_map(|slot| {
-                        let q = img.bytes_at(slot.checked_add(8)?, 8)?;
-                        let p = u64::from_le_bytes(<[u8; 8]>::try_from(q).ok()?);
-                        u32::try_from(p.checked_sub(base)?).ok()
-                    })
+                    .filter_map(|slot| img.ptr_at(slot.checked_add(8)?))
                     .collect();
                 (name, fns)
             })
@@ -532,20 +545,14 @@ impl Index {
 }
 
 fn puts(setup: &[Insn], dst: &str, imm: u64) -> bool {
-    let zeroes = format!("{dst},{dst}");
-    sets(setup, dst, imm)
-        || (imm == 0
-            && setup.iter().any(|i| {
-                i.mnemonic() == "xor" && i.text.split_whitespace().nth(1) == Some(zeroes.as_str())
-            }))
+    last_fixed(setup, dst).and_then(|n| u64::try_from(n).ok()) == Some(imm)
 }
 
-fn has_operands(i: &Insn, mnemonic: &str, ops: &str) -> bool {
-    i.mnemonic() == mnemonic && i.text.split_whitespace().nth(1) == Some(ops)
-}
-
-fn next_call(list: &[Insn], at: usize) -> Option<usize> {
-    (at + 1..list.len()).find(|&j| list.get(j).is_some_and(|i| i.mnemonic() == "call"))
+/// Whether the last thing put in rcx is one of the addresses `to`.
+fn rcx_points_at(setup: &[Insn], to: &[u64]) -> bool {
+    last_writer(setup, "rcx").is_some_and(|w| {
+        setup[w].mnemonic() == "lea" && rip_target(&setup[w]).is_some_and(|a| to.contains(&a))
+    })
 }
 
 fn formats_result(list: &[Insn], base: u64, entry: u32, fmt: &[u64]) -> bool {
@@ -553,12 +560,7 @@ fn formats_result(list: &[Insn], base: u64, entry: u32, fmt: &[u64]) -> bool {
         call_target(i, base) == Some(entry)
             && next_call(list, at).is_some_and(|next| {
                 let setup = call_setup(list, next);
-                setup.iter().any(|s| has_operands(s, "mov", "rdx,rax"))
-                    && setup.iter().any(|s| {
-                        s.mnemonic() == "lea"
-                            && s.text.contains("rcx,")
-                            && rip_target(s).is_some_and(|a| fmt.contains(&a))
-                    })
+                last_put(setup, "rdx") == Some(("mov", "rdx", "rax")) && rcx_points_at(setup, fmt)
             })
     })
 }
@@ -578,13 +580,7 @@ fn calls_through_slot(list: &[Insn], base: u64, entry: u32, disp: u32) -> bool {
     };
     list.iter()
         .filter(|i| i.mnemonic() == "lea" && rip_target(i) == Some(base + u64::from(table)))
-        .filter_map(|i| {
-            i.text
-                .split_whitespace()
-                .nth(1)?
-                .split_once(',')
-                .map(|(r, _)| r)
-        })
+        .filter_map(|i| operands(&i.text).map(|(_, reg, _)| reg))
         .any(|reg| {
             let operand = format!("PTR [{reg}+");
             list.iter().any(|c| {
@@ -597,13 +593,28 @@ fn calls_through_slot(list: &[Insn], base: u64, entry: u32, disp: u32) -> bool {
 
 fn code_problem(l: &Loaded, img: &Image, ix: &Index, func: Rva, proof: Proof) -> Option<String> {
     let base = img.image_base();
-    if let Proof::Names(s) = proof {
-        return (!ix.functions_naming(img, s).contains(&func.0))
-            .then(|| format!("does not name {s:?}"));
-    }
+    let own_code = |holds: &dyn Fn(&[Insn]) -> bool| match function_insns(l, img, func.0) {
+        Ok(list) => (!holds(&list)).then(|| String::from("no instruction shows it")),
+        Err(why) => Some(why),
+    };
     match proof {
+        Proof::Names(s) => {
+            (!ix.functions_naming(img, s).contains(&func.0)).then(|| format!("does not name {s:?}"))
+        }
+        Proof::Registered(name) => {
+            let copies = ix.copies.get(name).cloned().unwrap_or_default();
+            let named = img
+                .qword_slots(base + u64::from(func.0))
+                .iter()
+                .any(|&slot| {
+                    slot.checked_sub(8)
+                        .and_then(|n| img.ptr_at(n))
+                        .is_some_and(|p| copies.contains(&p))
+                });
+            (!named).then(|| format!("is not listed as {name:?}"))
+        }
         Proof::FollowedBy(next) => {
-            return (!Index::any_holds(l, img, ix.functions_at(img, func.0), |list| {
+            (!Index::any_holds(l, img, ix.functions_at(img, func.0), |list| {
                 list.iter().enumerate().any(|(at, i)| {
                     call_target(i, base) == Some(func.0)
                         && next_call(list, at)
@@ -611,14 +622,14 @@ fn code_problem(l: &Loaded, img: &Image, ix: &Index, func: Rva, proof: Proof) ->
                             .is_some_and(|n| call_target(n, base) == Some(next.0))
                 })
             }))
-            .then(|| String::from("no caller calls the next entry straight after"));
+            .then(|| String::from("no caller calls the next entry straight after"))
         }
         Proof::EndsRegistered(name) => {
             let fns = ix.registered.get(name).cloned().unwrap_or_default();
-            return (!Index::any_holds(l, img, fns, |list| {
+            (!Index::any_holds(l, img, fns, |list| {
                 last_transfer(list, base) == Some(func.0)
             }))
-            .then(|| format!("{name:?} does not end here"));
+            .then(|| format!("{name:?} does not end here"))
         }
         Proof::Formatted(fmt) => {
             let copies: Vec<u64> = ix
@@ -628,58 +639,35 @@ fn code_problem(l: &Loaded, img: &Image, ix: &Index, func: Rva, proof: Proof) ->
                 .flatten()
                 .map(|&c| base + u64::from(c))
                 .collect();
-            return (!Index::any_holds(l, img, ix.functions_naming(img, fmt), |list| {
+            (!Index::any_holds(l, img, ix.functions_naming(img, fmt), |list| {
                 formats_result(list, base, func.0, &copies)
             }))
-            .then(|| format!("no call formats its result with {fmt:?}"));
+            .then(|| format!("no call formats its result with {fmt:?}"))
         }
-        _ => {}
-    }
-    if let Proof::Registered(name) = proof {
-        let copies = ix.copies.get(name).cloned().unwrap_or_default();
-        let named = img
-            .qword_slots(base + u64::from(func.0))
-            .iter()
-            .any(|&slot| {
-                slot.checked_sub(8)
-                    .and_then(|n| img.bytes_at(n, 8))
-                    .and_then(|q| <[u8; 8]>::try_from(q).ok())
-                    .map(u64::from_le_bytes)
-                    .is_some_and(|p| copies.iter().any(|&c| p == base + u64::from(c)))
-            });
-        return (!named).then(|| format!("is not listed as {name:?}"));
-    }
-    let list = match function_insns(l, img, func.0) {
-        Ok(list) => list,
-        Err(why) => return Some(why),
-    };
-    let ok = match proof {
-        Proof::Names(_)
-        | Proof::Registered(_)
-        | Proof::FollowedBy(_)
-        | Proof::EndsRegistered(_)
-        | Proof::Formatted(_) => true,
-        Proof::Calls(t) => list.iter().any(|i| call_target(i, base) == Some(t.0)),
-        Proof::TailJumps(t) => list.iter().any(|i| jmp_target(i, base) == Some(t.0)),
-        Proof::Reads(t) => refs(&list, base, t),
-        Proof::PassesInRcx(callee, arg) => list.iter().enumerate().any(|(at, i)| {
-            call_target(i, base) == Some(callee.0)
-                && call_setup(&list, at).iter().any(|s| {
-                    s.mnemonic() == "lea"
-                        && s.text.contains("rcx,")
-                        && rip_target(s) == Some(base + u64::from(arg.0))
-                })
+        Proof::Calls(t) => own_code(&|list| !calls_to(list, t, base).is_empty()),
+        Proof::TailJumps(t) => {
+            own_code(&|list| list.iter().any(|i| jmp_target(i, base) == Some(t.0)))
+        }
+        Proof::Reads(t) => own_code(&|list| refs(list, base, t)),
+        Proof::PassesInRcx(callee, arg) => own_code(&|list| {
+            list.iter().enumerate().any(|(at, i)| {
+                call_target(i, base) == Some(callee.0)
+                    && rcx_points_at(call_setup(list, at), &[base + u64::from(arg.0)])
+            })
         }),
-        Proof::CallsWith(callee, reg, imm) => list.iter().enumerate().any(|(at, i)| {
-            call_target(i, base) == Some(callee.0) && puts(call_setup(&list, at), reg, imm)
+        Proof::CallsWith(callee, reg, imm) => own_code(&|list| {
+            list.iter().enumerate().any(|(at, i)| {
+                call_target(i, base) == Some(callee.0) && puts(call_setup(list, at), reg, imm)
+            })
         }),
         Proof::TailJumpsToNaming(s) => {
             let named = ix.functions_naming(img, s);
-            list.iter()
-                .any(|i| jmp_target(i, base).is_some_and(|t| named.contains(&t)))
+            own_code(&|list| {
+                list.iter()
+                    .any(|i| jmp_target(i, base).is_some_and(|t| named.contains(&t)))
+            })
         }
-    };
-    (!ok).then(|| String::from("no instruction shows it"))
+    }
 }
 
 fn dvar_handle_problem(
@@ -696,13 +684,8 @@ fn dvar_handle_problem(
             continue;
         };
         for (s, insn) in list.iter().enumerate() {
-            let stores_rax = insn.mnemonic() == "mov"
-                && rip_target(insn) == Some(target)
-                && insn
-                    .text
-                    .split('#')
-                    .next()
-                    .is_some_and(|t| t.trim_end().ends_with(",rax"));
+            let stores_rax = rip_target(insn) == Some(target)
+                && matches!(operands(&insn.text), Some(("mov", _, "rax")));
             if !stores_rax {
                 continue;
             }
@@ -727,47 +710,40 @@ fn data_problem(
     entry: Rva,
     proof: DataProof,
 ) -> Option<String> {
+    let base = img.image_base();
     match proof {
         DataProof::IsString(s) => {
             let mut want = s.as_bytes().to_vec();
             want.push(0);
-            (img.bytes_at(entry.0, want.len()) != Some(want.as_slice()))
+            (img.raw(entry.0, want.len()) != Some(want.as_slice()))
                 .then(|| format!("does not hold {s:?}"))
         }
         DataProof::ReadBeside(s) => {
-            let base = img.image_base();
-            let fns = ix.functions_naming(img, s);
-            (!fns
-                .iter()
-                .any(|&f| function_insns(l, img, f).is_ok_and(|list| refs(&list, base, entry))))
+            (!Index::any_holds(l, img, ix.functions_naming(img, s), |list| {
+                refs(list, base, entry)
+            }))
             .then(|| format!("no function naming {s:?} reads it"))
         }
         DataProof::DvarHandle(name) => dvar_handle_problem(l, img, ix, entry, dvar_hash(name)),
         DataProof::DvarHandleHash(hash) => dvar_handle_problem(l, img, ix, entry, hash),
         DataProof::StoredBeside(s, imm) => {
-            let target = img.image_base() + u64::from(entry.0);
-            let value = format!(",{imm:#x}");
+            let target = base + u64::from(entry.0);
+            let value = format!("{imm:#x}");
             (!Index::any_holds(l, img, ix.functions_naming(img, s), |list| {
                 list.iter().any(|i| {
-                    i.mnemonic() == "mov"
-                        && rip_target(i) == Some(target)
-                        && i.text
-                            .split('#')
-                            .next()
-                            .is_some_and(|t| t.trim_end().ends_with(&value))
+                    rip_target(i) == Some(target)
+                        && operands(&i.text).is_some_and(|(m, _, src)| m == "mov" && src == value)
                 })
             }))
             .then(|| format!("no function naming {s:?} stores {imm:#x} here"))
         }
         DataProof::ReadWith(other) => {
-            let base = img.image_base();
             (!Index::any_holds(l, img, ix.functions_at(img, other.0), |list| {
                 refs(list, base, entry)
             }))
             .then(|| String::from("no function reading the other entry reads it"))
         }
         DataProof::Allocates(size) => {
-            let base = img.image_base();
             (!Index::any_holds(l, img, ix.functions_at(img, entry.0), |list| {
                 refs(list, base, entry)
                     && list.iter().enumerate().any(|(at, i)| {
@@ -777,7 +753,6 @@ fn data_problem(
             .then(|| format!("no function loading it allocates {size:#x} bytes"))
         }
         DataProof::CallSlot(disp) => {
-            let base = img.image_base();
             let funcs = entry
                 .0
                 .checked_sub(disp)
@@ -789,7 +764,6 @@ fn data_problem(
             .then(|| format!("no call goes through it as slot +{disp:#x}"))
         }
         DataProof::VCalls(slots) => {
-            let base = img.image_base();
             (!Index::any_holds(l, img, ix.functions_at(img, entry.0), |list| {
                 slots
                     .iter()
@@ -896,12 +870,7 @@ fn data_neighbours() -> Vec<(&'static str, Rva, DataProof)> {
 
 #[test]
 fn address_entries_have_identity_proofs() {
-    let Some(l) = loaded() else {
-        skip();
-        return;
-    };
-    let img = Image::parse(&l.bytes).expect("BO3P_EXE is not a PE image");
-    img.require_supported().expect("not the supported build");
+    image_or_skip!(l, img);
     let code = code_facts();
     let data = data_facts();
     let (mut strings, mut targets, tables) = lookups(&code, &data);
@@ -925,31 +894,22 @@ fn address_entries_have_identity_proofs() {
             data_problem(l, &img, &ix, rva, p).map(|w| format!("{n}: {w}"))
         }))
         .collect();
-    let hash_rows = [
-        super::Expect {
-            func: e!(DVAR_NAME_HASH),
-            shows: super::Shows::Imm {
-                mnemonic: "xor",
-                imm: u64::from(DVAR_HASH_BASIS),
-            },
-            proves: "the dvar hash basis",
-        },
-        super::Expect {
-            func: e!(DVAR_NAME_HASH),
-            shows: super::Shows::Imm {
-                mnemonic: "imul",
-                imm: u64::from(FNV_PRIME),
-            },
-            proves: "the dvar hash prime",
-        },
-    ];
-    bad.extend(super::check(l, &img, &hash_rows));
-    assert!(
-        bad.is_empty(),
-        "{} proofs off:\n{}",
-        bad.len(),
-        bad.join("\n")
-    );
+    let hash_rows = |delta: u64| {
+        [
+            row(
+                f!(DVAR_NAME_HASH),
+                imm("xor", u64::from(DVAR_HASH_BASIS) + delta),
+                "the dvar hash basis",
+            ),
+            row(
+                f!(DVAR_NAME_HASH),
+                imm("imul", u64::from(FNV_PRIME) + delta),
+                "the dvar hash prime",
+            ),
+        ]
+    };
+    bad.extend(check(l, &img, &hash_rows(0)));
+    none_off(&bad, "proofs");
     assert!(
         (lobby_vmt::OBJECT_FROM_DW_LOBBY as u64) + 8 <= DW_LOBBY_OBJECT_SIZE,
         "the listener pointer lies outside the lobby object"
@@ -1043,13 +1003,7 @@ fn address_entries_have_identity_proofs() {
             "{n}: the proof held for a neighbour"
         );
     }
-    let mut off = hash_rows;
-    for r in &mut off {
-        if let super::Shows::Imm { imm, .. } = &mut r.shows {
-            *imm += 1;
-        }
-    }
-    assert_eq!(super::check(l, &img, &off).len(), off.len());
+    controls_miss(l, &img, &hash_rows(1));
 }
 
 fn proved_rvas() -> HashSet<u32> {
@@ -1076,16 +1030,45 @@ fn proved_rvas() -> HashSet<u32> {
     let patches = MEMORY_PATCHES
         .iter()
         .flat_map(|p| [p.protect_at, p.write_at]);
+    let rows = asset_stream_pins::rows(0)
+        .into_iter()
+        .chain(fastfile_chunk_pins::rows(0))
+        .flat_map(|r| {
+            let shown = match r.shows {
+                Shows::Rip { target, .. } => Some(target),
+                _ => None,
+            };
+            [Some(r.func.1), shown].into_iter().flatten()
+        });
     code.chain(data)
         .chain(redirects)
         .chain(patches)
+        .chain(rows)
         .map(|r| r.0)
         .collect()
 }
 
 fn names(src: &str, n: &str) -> bool {
-    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    src.split(|c| !ident(c)).any(|w| w == n)
+    whole_ident_at(src, n).next().is_some()
+}
+
+/// Whether the function `holder` in `src` names `n`.
+fn holds(src: &str, holder: &str, n: &str) -> bool {
+    src.split_once(&format!("fn {holder}("))
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .is_some_and(|(body, _)| names(body, n))
+}
+
+#[test]
+fn an_entry_named_outside_its_holder_is_not_pinned() {
+    let src = "fn before() {\n    use_it(addr::A);\n}\n\n\
+               fn pins(d: u32) {\n    row(addr::B, d);\n}\n\n\
+               fn after() {\n    use_it(addr::C);\n}\n";
+    assert!(holds(src, "pins", "B"));
+    for outside in ["A", "C"] {
+        assert!(!holds(src, "pins", outside), "{outside}");
+    }
+    assert!(!holds(src, "pin", "B"), "no such function");
 }
 
 #[test]
@@ -1108,11 +1091,11 @@ fn every_address_entry_has_a_proof_or_a_reason() {
             _ => {}
         }
     }
-    for (n, test) in PINNED_ELSEWHERE {
-        let shown = format!("fn {test}()");
+    for (n, Pinned { by, named_in }) in PINNED_ELSEWHERE {
+        let shown = format!("fn {by}()");
         let src = TEST_SOURCES.iter().find(|s| s.contains(&shown));
-        if named(n).is_none() || !src.is_some_and(|s| names(s, n)) {
-            bad.push(format!("{n}: not an entry `{test}` names"));
+        if named(n).is_none() || !src.is_some_and(|s| holds(s, named_in, n)) {
+            bad.push(format!("{n}: not an entry `{named_in}` names for `{by}`"));
         }
     }
     for (n, why) in UNPROVABLE {
@@ -1120,10 +1103,5 @@ fn every_address_entry_has_a_proof_or_a_reason() {
             bad.push(format!("{n}: not an entry, or no reason"));
         }
     }
-    assert!(
-        bad.is_empty(),
-        "{} entries off:\n{}",
-        bad.len(),
-        bad.join("\n")
-    );
+    none_off(&bad, "entries");
 }

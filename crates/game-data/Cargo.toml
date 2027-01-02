@@ -21,6 +21,7 @@ contracts = { workspace = true }
 pe = { workspace = true }
 
 [dev-dependencies]
+pe = { workspace = true, features = ["test-support"] }
 proptest = { workspace = true }
 
 [lints]

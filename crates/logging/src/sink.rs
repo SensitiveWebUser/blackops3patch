@@ -21,14 +21,7 @@ impl FileSink {
     }
 
     fn open(path: &Path) -> io::Result<File> {
-        let mut opts = OpenOptions::new();
-        opts.append(true).create(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt as _;
-            opts.share_mode(0x1 | 0x2 | 0x4);
-        }
-        opts.open(path)
+        OpenOptions::new().append(true).create(true).open(path)
     }
 }
 
@@ -48,15 +41,20 @@ impl crate::Sink for FileSink {
         }
     }
 
-    /// Close, remove `.1`, rename to `.1`. Missing files are fine; other failures are errors so
-    /// the caller can refuse to outgrow the bound.
+    /// Replaces the old log, even a read-only one. A missing file is not an error; any other
+    /// failure is, and keeps the old log.
     fn rotate(&mut self) -> io::Result<()> {
         self.file = None;
-        match std::fs::remove_file(&self.rotated) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        match std::fs::rename(&self.path, &self.rotated) {
+        let rename = || std::fs::rename(&self.path, &self.rotated);
+        let moved = match rename() {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                let writable = std::fs::metadata(&self.path)?.permissions();
+                std::fs::set_permissions(&self.rotated, writable)?;
+                rename()
+            }
+            moved => moved,
+        };
+        match moved {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
@@ -147,6 +145,43 @@ mod tests {
         assert_eq!(s.ensure_open().unwrap(), 0);
         s.append(b"fresh\r\n").unwrap();
         assert_eq!(read(&dir, "trace.log").unwrap(), b"fresh\r\n");
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_moved_keeps_the_previous_one() {
+        let dir = TempDir::new("rotate-blocked");
+        let log = dir.path().join("trace.log");
+        std::fs::write(dir.path().join("trace.log.1"), b"ancient").unwrap();
+        #[cfg(windows)]
+        let _held = {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+            std::fs::write(&log, b"current").unwrap();
+            OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&log)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        std::fs::create_dir(&log).unwrap();
+        assert!(sink(&dir).rotate().is_err());
+        assert_eq!(read(&dir, "trace.log.1").unwrap(), b"ancient");
+    }
+
+    #[test]
+    fn rotate_replaces_a_read_only_previous_log() {
+        let dir = TempDir::new("rotate-read-only");
+        let old = dir.path().join("trace.log.1");
+        std::fs::write(&old, b"ancient").unwrap();
+        let mut locked = std::fs::metadata(&old).unwrap().permissions();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&old, locked).unwrap();
+        let mut s = sink(&dir);
+        s.ensure_open().unwrap();
+        s.append(b"current\r\n").unwrap();
+        s.rotate().unwrap();
+        assert_eq!(read(&dir, "trace.log.1").unwrap(), b"current\r\n");
     }
 
     #[test]

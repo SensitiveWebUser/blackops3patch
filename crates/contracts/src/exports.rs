@@ -20,13 +20,6 @@ pub const DSOUND_EXPORTS: [(u16, &str); 12] = [
     (12, "DirectSoundCaptureCreate8"),
 ];
 
-pub fn dsound_export_name(ordinal: u16) -> Option<&'static str> {
-    DSOUND_EXPORTS
-        .iter()
-        .find(|(o, _)| *o == ordinal)
-        .map(|(_, n)| *n)
-}
-
 pub fn dsound_module_definition() -> String {
     let mut def = String::from("EXPORTS\n");
     for (ordinal, name) in DSOUND_EXPORTS {
@@ -58,14 +51,6 @@ mod tests {
     fn dsound_ordinals_are_dense_from_one() {
         let ordinals: Vec<u16> = DSOUND_EXPORTS.iter().map(|(o, _)| *o).collect();
         assert_eq!(ordinals, (1..=12).collect::<Vec<u16>>());
-    }
-
-    #[test]
-    fn dsound_create8_is_ordinal_11() {
-        assert_eq!(dsound_export_name(11), Some("DirectSoundCreate8"));
-        assert_eq!(dsound_export_name(5), Some("DllGetClassObject"));
-        assert_eq!(dsound_export_name(0), None);
-        assert_eq!(dsound_export_name(13), None);
     }
 
     #[test]

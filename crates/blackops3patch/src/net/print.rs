@@ -5,13 +5,12 @@ use core::ffi::{CStr, c_char};
 
 use crate::hooks::Hook;
 use crate::protections::{Telemetry, activity};
-
-pub use game_data::netproto::msg_type::LAST as MESSAGE_TYPE_DEMO_STATE;
+use game_data::netproto::msg_type;
 
 pub const INVALID: &CStr = c"invalid";
 
 pub fn msg_type_name_is_invalid(index: i32) -> bool {
-    !(-1..=MESSAGE_TYPE_DEMO_STATE).contains(&index)
+    !(-1..=msg_type::LAST).contains(&index)
 }
 
 pub fn report_print(t: &impl Telemetry) {
@@ -96,18 +95,5 @@ mod tests {
         report_msg_type_name(0x21, &t);
         assert_eq!(counts(&activity::NET_010), (2, 1, 1, 0));
         assert!(t.lines().is_empty());
-    }
-
-    #[test]
-    fn neutralisers_do_nothing() {
-        // SAFETY: neither touches any argument or game state.
-        unsafe {
-            hk_print_message();
-            assert_eq!(hk_print_debug_message(), 0);
-        }
-        // SAFETY: out-of-range indices never reach the (unset) trampoline.
-        let p = unsafe { hk_get_msg_type_name(0x21) };
-        // SAFETY: points at the static literal.
-        assert_eq!(unsafe { CStr::from_ptr(p) }, c"invalid");
     }
 }

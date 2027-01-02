@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use game_data::addr::Rva;
 use game_data::anchors::{LOCAL_ID_BUILDER, LOCAL_SIGN_IN, STRING_HASH_64};
 
-use super::matcher::{Insn, call_target, direct_target};
-use super::{Image, function_insns, loaded, skip};
+use super::function_insns;
+use super::matcher::{Insn, call_target, calls_to, direct_target};
 
-fn guests_take_the_hash(list: &[Insn], base: u64, hash: u32) -> Result<(), &'static str> {
-    let hashes: Vec<usize> = (0..list.len())
-        .filter(|&i| call_target(&list[i], base) == Some(hash))
-        .collect();
-    let [at] = hashes[..] else {
+fn guests_take_the_hash(list: &[Insn], base: u64, hash: Rva) -> Result<(), &'static str> {
+    let [at] = calls_to(list, hash, base)[..] else {
         return Err("not exactly one call to the hash");
     };
     let [store, after] = list.get(at + 1..at + 3).ok_or("the hash call is last")? else {
@@ -47,24 +45,21 @@ fn guests_take_the_hash(list: &[Insn], base: u64, hash: u32) -> Result<(), &'sta
 #[test]
 fn a_guests_id_is_a_hash() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let base = img.image_base();
     let insns = |rva| function_insns(l, &img, rva).expect("a function entry");
     let builder = insns(LOCAL_ID_BUILDER.1.0);
     assert_eq!(
-        guests_take_the_hash(&builder, base, STRING_HASH_64.1.0),
+        guests_take_the_hash(&builder, base, STRING_HASH_64.1),
         Ok(())
     );
     assert!(
-        insns(LOCAL_SIGN_IN.1.0)
-            .iter()
-            .any(|i| call_target(i, base) == Some(LOCAL_ID_BUILDER.1.0)),
+        !calls_to(&insns(LOCAL_SIGN_IN.1.0), LOCAL_ID_BUILDER.1, base).is_empty(),
         "sign-in does not build the id there"
     );
     for other in builder.iter().filter_map(|i| call_target(i, base)) {
         if other != STRING_HASH_64.1.0 {
             assert!(
-                guests_take_the_hash(&builder, base, other).is_err(),
+                guests_take_the_hash(&builder, base, Rva(other)).is_err(),
                 "{other:#x} passes for the hash"
             );
         }

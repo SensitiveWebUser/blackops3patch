@@ -23,62 +23,18 @@ impl Protection for MigrateTest {
 
     // NET-055: A player answering a host-migration test for someone else.
     fn inspect(i: &CarriedXuidInput) -> Option<Evidence<MigrateTestClass>> {
-        i.names_another().then_some(Evidence {
-            class: MigrateTestClass::AckForAnother,
-            value: None,
-        })
+        i.names_another()
+            .then_some(Evidence::of(MigrateTestClass::AckForAnother))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
-
-    const A: u64 = 0x0110_0000_0000_0001;
-    const B: u64 = 0x0110_0000_0000_0002;
-    const GUEST: u64 = 0x9C3E_5A71_D204_8B6F;
-
-    fn input(carried_xuid: u64, sender: u64) -> CarriedXuidInput {
-        CarriedXuidInput {
-            parse_ok: true,
-            carried_xuid,
-            sender,
-            carried_is_member: true,
-        }
-    }
-
-    fn flagged(i: CarriedXuidInput) -> bool {
-        MigrateTest::inspect(&i).is_some()
-    }
+    use crate::protections::carried_ids::testkit::flags_only_another;
 
     #[test]
-    fn an_own_ack_passes() {
-        assert!(!flagged(input(A, A)));
-    }
-
-    #[test]
-    fn an_ack_for_another_is_flagged() {
-        let ev = MigrateTest::inspect(&input(B, A)).unwrap();
-        assert_eq!(ev.class, MigrateTestClass::AckForAnother);
-        assert_eq!(ev.value, None);
-    }
-
-    #[test]
-    fn an_ack_for_a_guest_passes() {
-        assert!(!flagged(input(GUEST, A)));
-    }
-
-    #[test]
-    fn class_name_is_migrate_test_ack_for_another() {
-        assert_eq!(
-            MigrateTestClass::AckForAnother.name(),
-            "migrate-test-ack-for-another"
-        );
-    }
-
-    #[test]
-    fn net_055_switch_matches_id() {
-        assert_eq!(MigrateTest::switch().id(), MigrateTest::ID);
+    fn net_055_flags_only_another() {
+        flags_only_another::<MigrateTest>(MigrateTestClass::AckForAnother);
     }
 }

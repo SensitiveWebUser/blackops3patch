@@ -62,14 +62,13 @@ impl Protection for ParagonIconIndex {
                 Some(_) => return None,
             }
         };
-        Some(Evidence { class, value: None })
+        Some(Evidence::of(class))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
     use proptest::prelude::*;
 
     fn class(id: i32, record: Option<u32>) -> Option<ParagonIconIndexClass> {
@@ -146,37 +145,15 @@ mod tests {
         assert_eq!(record_index(block1, table, -1), Some(u32::MAX));
     }
 
-    #[test]
-    fn class_names_are_fixed() {
-        assert_eq!(
-            ParagonIconIndexClass::IdOutOfRange.name(),
-            "paragon-icon-id-range"
-        );
-        assert_eq!(
-            ParagonIconIndexClass::NoRecord.name(),
-            "paragon-icon-no-record"
-        );
-        assert_eq!(
-            ParagonIconIndexClass::PastEnd.name(),
-            "paragon-icon-past-end"
-        );
-    }
-
-    #[test]
-    fn steam_025_switch_matches_id() {
-        assert_eq!(ParagonIconIndex::switch().id(), ParagonIconIndex::ID);
-    }
-
     proptest! {
         #[test]
-        fn steam_025_inspect_never_panics(id in any::<i32>(), record in any::<Option<u32>>()) {
-            let _ = ParagonIconIndex::inspect(&ParagonIconInput { id, record });
-        }
-
-        #[test]
         fn steam_025_passes_only_an_in_range_id_with_its_record(
-            id in any::<i32>(),
-            record in any::<Option<u32>>(),
+            id in prop_oneof![-2..PARAGON_ICON_COUNT as i32 + 2, any::<i32>()],
+            record in prop::option::of(prop_oneof![
+                PARAGON_ICON_COUNT - 2..PARAGON_ICON_COUNT + 2,
+                0..PARAGON_ICON_COUNT,
+                any::<u32>(),
+            ]),
         ) {
             let pass = class(id, record).is_none();
             let want = (0..PARAGON_ICON_COUNT as i32).contains(&id) && record.is_some_and(|r| r < PARAGON_ICON_COUNT);

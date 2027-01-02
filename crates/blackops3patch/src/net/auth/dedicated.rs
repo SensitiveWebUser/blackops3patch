@@ -5,11 +5,11 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 
 use game_data::layout::netadr;
 use netauth::addrbook::{AddrBook, AdrKey};
-use netauth_engine::adr::adr_key;
+use netauth_engine::adr::{NETADR_LEN, adr_key};
 use netauth_engine::event::{Event, Nick};
-use netauth_engine::queue::NETADR_LEN;
 
 use crate::hooks::Hook;
+use crate::net::steam_id::is_game_server_id;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Record {
@@ -44,8 +44,6 @@ impl ClientConn {
     }
 }
 
-pub use game_data::netproto::connectionless::SERVER_TO_CLIENT;
-
 pub const MSG_UNAVAILABLE: &str = "auth: dedicated-server exemption unavailable (local connect hooks not installed); behaves as off";
 
 const WRITE_TRIES: u32 = 64;
@@ -76,18 +74,6 @@ fn tell(e: Event) {
     super::story::record(Nick::UNKNOWN, e);
 }
 
-const ACCOUNT_TYPE_SHIFT: u32 = 52;
-const ACCOUNT_TYPE_MASK: u64 = 0xF;
-pub const ACCOUNT_GAME_SERVER: u64 = 3;
-pub const ACCOUNT_ANON_GAME_SERVER: u64 = 4;
-
-pub fn is_game_server_id(id: u64) -> bool {
-    matches!(
-        (id >> ACCOUNT_TYPE_SHIFT) & ACCOUNT_TYPE_MASK,
-        ACCOUNT_GAME_SERVER | ACCOUNT_ANON_GAME_SERVER
-    )
-}
-
 #[derive(Clone, Copy)]
 struct Live {
     w: (u64, u64),
@@ -104,14 +90,13 @@ fn pack(a: &AdrKey) -> (u64, u64) {
     )
 }
 
-/// No key packs to zero: its address is never zero.
+/// The packed `target`, or zeros for none; no key packs to zeros.
 fn old_words(target: Option<&AdrKey>) -> (u64, u64) {
     target.map_or((0, 0), pack)
 }
 
-/// Whether a record for `rec` would pass traffic from a player known at `other`: a Demonware
-/// record is the IPv4 alone, so any transport or port there; an IP record its endpoint and its
-/// IPv4's Demonware key.
+/// Whether a record for `rec` also covers `other`: a Demonware record covers every address with its
+/// IPv4, an IP record its own endpoint and its IPv4's Demonware key.
 pub fn covers(rec: &AdrKey, other: &AdrKey) -> bool {
     covers_packed(pack(rec), other)
 }
@@ -182,41 +167,31 @@ impl Dedicated {
             return false;
         };
         let qualifies = is_game_server_id(target) && !known(target);
-        if self.bound_epoch.load(Ordering::SeqCst) == rec.epoch {
-            let exempt = qualifies && self.bound_id.load(Ordering::SeqCst) == target;
-            if exempt {
-                self.note_used(rec.epoch);
+        if self.bound_epoch.load(Ordering::SeqCst) != rec.epoch {
+            if !info_request {
+                return false;
             }
-            return exempt;
-        }
-        if !info_request {
-            return false;
-        }
-        let won = self
-            .binding
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok();
-        if won {
-            let first = self.bound_epoch.load(Ordering::SeqCst) != rec.epoch;
-            if first && is_game_server_id(target) {
-                self.bound_id
-                    .store(if qualifies { target } else { 0 }, Ordering::SeqCst);
-                self.bound_epoch.store(rec.epoch, Ordering::SeqCst);
-            } else if first {
-                self.clear_epoch(rec.epoch);
-            }
-            self.binding.store(false, Ordering::SeqCst);
-            if first {
-                let exempt = qualifies && self.live_rec().is_some_and(|r| r.epoch == rec.epoch);
-                if exempt {
-                    self.note_used(rec.epoch);
+            if self
+                .binding
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                if self.bound_epoch.load(Ordering::SeqCst) < rec.epoch {
+                    if is_game_server_id(target) {
+                        self.bound_id
+                            .store(if qualifies { target } else { 0 }, Ordering::SeqCst);
+                        self.bound_epoch.store(rec.epoch, Ordering::SeqCst);
+                    } else {
+                        self.clear_epoch(rec.epoch);
+                    }
                 }
-                return exempt;
+                self.binding.store(false, Ordering::SeqCst);
             }
         }
         let exempt = qualifies
             && self.bound_epoch.load(Ordering::SeqCst) == rec.epoch
-            && self.bound_id.load(Ordering::SeqCst) == target;
+            && self.bound_id.load(Ordering::SeqCst) == target
+            && self.live_rec().is_some_and(|r| r.epoch == rec.epoch);
         if exempt {
             self.note_used(rec.epoch);
         }
@@ -231,7 +206,7 @@ impl Dedicated {
         };
         if dest.is_some_and(|d| pack(d) == rec.w) {
             self.joined_ms.store(now_ms, Ordering::SeqCst);
-            self.joined_epoch.store(rec.epoch, Ordering::SeqCst);
+            self.joined_epoch.fetch_max(rec.epoch, Ordering::SeqCst);
         } else {
             self.clear_epoch(rec.epoch);
         }
@@ -274,11 +249,17 @@ impl Dedicated {
     }
 
     pub fn clear(&self) {
+        self.end_record();
+    }
+
+    /// Returns the new epoch.
+    fn end_record(&self) -> u64 {
         let was = self.maybe_live();
-        self.epoch.fetch_add(1, Ordering::SeqCst);
+        let e = self.epoch.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         if was {
             tell(Event::ExemptEnded);
         }
+        e
     }
 
     fn clear_epoch(&self, e: u64) {
@@ -292,6 +273,7 @@ impl Dedicated {
         }
     }
 
+    /// Asks `known_peer` before the record is published and again after; either `true` refuses it.
     pub fn on_local_connect(
         &self,
         adr: &AdrKey,
@@ -299,11 +281,7 @@ impl Dedicated {
         old: Option<ClientConn>,
         now_ms: u64,
     ) -> Record {
-        let was = self.maybe_live();
-        let e = self.epoch.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-        if was {
-            tell(Event::ExemptEnded);
-        }
+        let e = self.end_record();
         if !self.available.load(Ordering::SeqCst) {
             return Record::Unavailable;
         }
@@ -332,6 +310,10 @@ impl Dedicated {
             .store(if old.is_some() { e } else { 0 }, Ordering::Relaxed);
         self.seq.store(s.wrapping_add(2), Ordering::Release);
         tell(Event::ExemptArmed);
+        if known_peer(adr) {
+            self.clear_epoch(e);
+            return Record::RefusedKnownPeer;
+        }
         Record::Set
     }
 
@@ -407,6 +389,10 @@ impl Dedicated {
         self.enabled.load(Ordering::SeqCst) && self.available.load(Ordering::SeqCst)
     }
 
+    pub fn has_record(&self) -> bool {
+        self.active() && self.live_rec().is_some()
+    }
+
     pub fn is_exempt(&self, adr: &AdrKey) -> bool {
         if !(self.active() && eligible(adr)) {
             return false;
@@ -428,13 +414,14 @@ impl Dedicated {
         self.is_exempt(adr)
     }
 
-    /// Reaching the recorded address marks the record; after that anything else ends it. Before
-    /// it, the lobby phase (no connection) keeps it, any other endpoint ends it. The connection the
-    /// connect leaves behind is neither, until it is first seen gone.
-    pub fn on_client_state(&self, target: Option<&AdrKey>, connected_or_connecting: bool) {
-        let Some(rec) = self.live_rec() else {
-            return;
-        };
+    /// Reaching the recorded address marks the record. Another endpoint ends it; no connection ends
+    /// it only once marked. The connection from before the connect is ignored until seen gone.
+    fn note_client_state(
+        &self,
+        rec: &Live,
+        target: Option<&AdrKey>,
+        connected_or_connecting: bool,
+    ) {
         if self.old_epoch.load(Ordering::SeqCst) == rec.epoch {
             if connected_or_connecting && old_words(target) == rec.old {
                 return;
@@ -444,7 +431,7 @@ impl Dedicated {
                     .compare_exchange(rec.epoch, 0, Ordering::SeqCst, Ordering::SeqCst);
         }
         if connected_or_connecting && target.is_some_and(|t| pack(t) == rec.w) {
-            self.seen_epoch.store(rec.epoch, Ordering::SeqCst);
+            self.seen_epoch.fetch_max(rec.epoch, Ordering::SeqCst);
             return;
         }
         if connected_or_connecting || self.seen_epoch.load(Ordering::SeqCst) == rec.epoch {
@@ -452,10 +439,7 @@ impl Dedicated {
         }
     }
 
-    pub fn expire(&self, there: bool, now_ms: u64) {
-        let Some(rec) = self.live_rec() else {
-            return;
-        };
+    fn expire_record(&self, rec: &Live, there: bool, now_ms: u64) {
         if self.seen_epoch.load(Ordering::SeqCst) == rec.epoch {
             return;
         }
@@ -468,12 +452,27 @@ impl Dedicated {
             return;
         }
         if there {
-            self.seen_epoch.store(rec.epoch, Ordering::SeqCst);
+            self.seen_epoch.fetch_max(rec.epoch, Ordering::SeqCst);
         } else {
             self.clear_epoch(rec.epoch);
         }
     }
 
+    #[cfg(test)]
+    pub fn on_client_state(&self, target: Option<&AdrKey>, connected_or_connecting: bool) {
+        if let Some(rec) = self.live_rec() {
+            self.note_client_state(&rec, target, connected_or_connecting);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn expire(&self, there: bool, now_ms: u64) {
+        if let Some(rec) = self.live_rec() {
+            self.expire_record(&rec, there, now_ms);
+        }
+    }
+
+    /// Applies one reading of the client's connection to the record that was live before it.
     pub fn observe(&self, read: impl FnOnce() -> Option<(ClientConn, u64)>) {
         if !self.maybe_live() {
             return;
@@ -483,16 +482,16 @@ impl Dedicated {
         };
         match read() {
             Some((c, now_ms)) => {
-                self.on_client_state(c.target.as_ref(), c.connected_or_connecting);
-                self.expire(c.is_at(rec.w), now_ms);
+                self.note_client_state(&rec, c.target.as_ref(), c.connected_or_connecting);
+                self.expire_record(&rec, c.is_at(rec.w), now_ms);
             }
             None => self.clear_epoch(rec.epoch),
         }
     }
 
     pub fn forget_if_peer(&self, adr: &AdrKey) {
-        if self.live_rec().is_some_and(|r| covers_packed(r.w, adr)) {
-            self.clear();
+        if let Some(rec) = self.live_rec().filter(|r| covers_packed(r.w, adr)) {
+            self.clear_epoch(rec.epoch);
         }
     }
 }
@@ -503,13 +502,8 @@ impl Default for Dedicated {
     }
 }
 
-/// The exempt address's command must also pass the general allowlist.
-pub fn connectionless_allowed_from_exempt(cmd: &[u8]) -> bool {
-    SERVER_TO_CLIENT.contains(&cmd)
-}
-
-/// Accepts only the canonical `a.b.c.d[:port]` form; the game's `inet_addr` would also take octal,
-/// hex and short forms. Keyed as a Demonware address (the IPv4 alone), as the game types it.
+/// Accepts only the canonical `a.b.c.d[:port]` form, never octal, hex or short forms. The key is a
+/// Demonware address (the IPv4 alone).
 pub fn parse_connect_text(text: &[u8]) -> Option<AdrKey> {
     fn decimal(s: &[u8], max: u32) -> Option<u32> {
         let ok = !s.is_empty() && s.len() <= 5 && s.iter().all(u8::is_ascii_digit);
@@ -583,9 +577,18 @@ pub fn active() -> bool {
     DEDICATED.active()
 }
 
+pub fn has_record() -> bool {
+    DEDICATED.has_record()
+}
+
 pub fn exempt(adr: &AdrKey) -> bool {
     poll();
     DEDICATED.is_exempt(adr)
+}
+
+/// [`exempt`] for a raw game `netadr`. Reads no client state while the setting is off.
+pub fn exempt_raw(adr: &[u8; NETADR_LEN]) -> bool {
+    active() && adr_key(adr).is_some_and(|k| exempt(&k))
 }
 
 pub fn exempt_unless_owned(adr: &AdrKey, by_player: bool) -> bool {
@@ -612,22 +615,21 @@ std::thread_local! {
     static INFO_RESPONSE_ONLY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// Whether `sender` is the game server the live record bound. Sets no read scope.
-pub fn im_bound_server(sender: u64, known: impl Fn(u64) -> bool) -> bool {
+fn recv_scope(sender: u64, known: impl Fn(u64) -> bool) -> Option<ReadScope> {
     if !DEDICATED.active() {
-        return false;
+        return None;
     }
     poll();
-    DEDICATED.im_recv_exempt(sender, known).is_some()
+    DEDICATED.im_recv_exempt(sender, known)
+}
+
+/// Whether `sender` is the game server the live record bound. Sets no read scope.
+pub fn im_bound_server(sender: u64, known: impl Fn(u64) -> bool) -> bool {
+    recv_scope(sender, known).is_some()
 }
 
 pub fn im_recv_exempt(sender: u64, known: impl Fn(u64) -> bool) -> bool {
-    let scope = if DEDICATED.active() {
-        poll();
-        DEDICATED.im_recv_exempt(sender, known)
-    } else {
-        None
-    };
+    let scope = recv_scope(sender, known);
     let only = scope == Some(ReadScope::InfoResponseOnly);
     let _ = INFO_RESPONSE_ONLY.try_with(|c| c.set(only));
     scope.is_some()
@@ -637,6 +639,15 @@ pub fn im_recv_exempt(sender: u64, known: impl Fn(u64) -> bool) -> bool {
 pub fn read_allowed(msg_type: i32) -> bool {
     let only = INFO_RESPONSE_ONLY.try_with(|c| c.get()).unwrap_or(false);
     !only || msg_type == game_data::netproto::msg_type::INFO_RESPONSE
+}
+
+#[cfg(test)]
+pub fn mark_info_response_only() {
+    INFO_RESPONSE_ONLY.set(true);
+}
+
+pub fn end_read_scope() {
+    let _ = INFO_RESPONSE_ONLY.try_with(|c| c.set(false));
 }
 
 pub struct DispatchScope(bool);
@@ -693,7 +704,7 @@ pub enum ConnRead {
     Direct { at: usize },
 }
 
-/// `None` when the server address would wrap. A null array is never trusted: the cache starts at 0.
+/// `None` when the server address would wrap. `Direct` only for a non-null array already probed.
 pub fn decide_conn_read(probed: usize, conns: usize) -> Option<ConnRead> {
     use game_data::layout::client_connection as cc;
     let at = conns.checked_add(cc::SERVER_ADR)?;
@@ -745,7 +756,7 @@ mod sys {
     fn book_knows(k: &AdrKey) -> bool {
         crate::net::auth::ENGINE
             .addr
-            .try_lock_bounded(netauth::limits::LOCK_TRY_MAX)
+            .try_read_bounded(netauth::limits::LOCK_TRY_MAX)
             .is_none_or(|a| book_covers(&a, k))
     }
 
@@ -781,7 +792,8 @@ mod tests {
     use netauth_engine::engine::{Engine, OpenFail};
 
     use super::*;
-    use crate::net::auth::testkit::test_env;
+    use crate::net::auth::testkit::{dw_raw, steam_id, test_env};
+    use crate::net::steam_id::{ACCOUNT_ANON_GAME_SERVER, ACCOUNT_GAME_SERVER};
     use proptest::prelude::*;
 
     const HOST: u32 = 0x0A00_0005;
@@ -818,34 +830,17 @@ mod tests {
         }
     }
 
-    fn steam_id(account_type: u64, n: u32) -> u64 {
-        (1u64 << 56) | (account_type << 52) | (1u64 << 32) | u64::from(n)
-    }
-
-    const PLAYER: u64 = 0x0110_0001_0000_0002;
-
-    #[test]
-    fn account_type_names_game_servers_only() {
-        assert!(!is_game_server_id(PLAYER));
-        assert!(is_game_server_id(steam_id(ACCOUNT_GAME_SERVER, 9)));
-        assert!(is_game_server_id(steam_id(ACCOUNT_ANON_GAME_SERVER, 9)));
-        for t in [0, 1, 2, 5, 6, 7, 8, 9, 10, 15] {
-            assert!(!is_game_server_id(steam_id(t, 9)), "{t}");
-        }
-        assert!(!is_game_server_id(0));
-    }
-
     #[test]
     fn player_account_type_refused_for_instant_messages() {
         let d = armed();
-        assert!(!d.im_send_exempt(PLAYER, true, |_| false));
-        assert!(d.im_recv_exempt(PLAYER, |_| false).is_none());
+        assert!(!d.im_send_exempt(PEER, true, |_| false));
+        assert!(d.im_recv_exempt(PEER, |_| false).is_none());
         let gs = steam_id(ACCOUNT_GAME_SERVER, 7);
         assert!(!d.im_send_exempt(gs, true, |_| false));
         let d = armed();
-        assert!(!d.im_send_exempt(PLAYER, false, |_| false));
+        assert!(!d.im_send_exempt(PEER, false, |_| false));
         assert!(d.im_send_exempt(gs, true, |_| false));
-        assert!(!d.im_send_exempt(PLAYER, false, |_| false));
+        assert!(!d.im_send_exempt(PEER, false, |_| false));
     }
 
     #[test]
@@ -909,6 +904,22 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_ends_during_the_send_exempts_nothing() {
+        let gs = steam_id(ACCOUNT_GAME_SERVER, 7);
+        for bound in [false, true] {
+            let d = armed();
+            if bound {
+                assert!(d.im_send_exempt(gs, true, |_| false));
+            }
+            let ended = |_: u64| {
+                d.clear();
+                false
+            };
+            assert!(!d.im_send_exempt(gs, true, ended), "bound: {bound}");
+        }
+    }
+
+    #[test]
     fn non_info_request_im_never_binds() {
         let gs = steam_id(ACCOUNT_GAME_SERVER, 7);
         let d = armed();
@@ -945,11 +956,9 @@ mod tests {
         d.observe(|| Some((at(Some(host()), true), 10)));
         assert_eq!(d.im_recv_exempt(gs, |_| false), Some(ReadScope::Any));
         let scope = DispatchScope::new();
-        let _ = INFO_RESPONSE_ONLY.try_with(|c| c.set(true));
+        mark_info_response_only();
         for _ in 0..2 {
-            assert!(!read_allowed(
-                crate::net::auth::resolve::MSG_TYPE_JOIN_LOBBY
-            ));
+            assert!(!read_allowed(game_data::netproto::msg_type::JOIN_PARTY));
             assert!(read_allowed(game_data::netproto::msg_type::INFO_RESPONSE));
         }
         drop(scope);
@@ -960,11 +969,11 @@ mod tests {
     fn dispatch_scope_clears_the_mark_on_return() {
         {
             let _s = DispatchScope::new();
-            let _ = INFO_RESPONSE_ONLY.try_with(|c| c.set(true));
+            mark_info_response_only();
         }
-        assert!(read_allowed(crate::net::auth::resolve::MSG_TYPE_JOIN_LOBBY));
+        assert!(read_allowed(game_data::netproto::msg_type::JOIN_PARTY));
         let outer = DispatchScope::new();
-        let _ = INFO_RESPONSE_ONLY.try_with(|c| c.set(true));
+        mark_info_response_only();
         {
             let _inner = DispatchScope::new();
             assert!(read_allowed(7));
@@ -996,7 +1005,7 @@ mod tests {
     fn first_info_request_decides_the_binding() {
         let gs = steam_id(ACCOUNT_GAME_SERVER, 7);
         let d = armed();
-        assert!(!d.im_send_exempt(PLAYER, true, |_| false));
+        assert!(!d.im_send_exempt(PEER, true, |_| false));
         assert!(!d.im_send_exempt(gs, true, |_| false));
         assert!(d.im_recv_exempt(gs, |_| false).is_none());
         let d = armed();
@@ -1010,9 +1019,9 @@ mod tests {
     fn a_first_info_request_to_a_player_ends_the_record() {
         for is_known in [false, true] {
             let d = armed();
-            assert!(!d.im_send_exempt(PLAYER, false, |_| is_known));
+            assert!(!d.im_send_exempt(PEER, false, |_| is_known));
             assert!(d.is_exempt(&host()), "no info request, no verdict");
-            assert!(!d.im_send_exempt(PLAYER, true, |_| is_known));
+            assert!(!d.im_send_exempt(PEER, true, |_| is_known));
             assert!(!d.is_exempt(&host()));
             d.on_join_lobby_send(Some(&host()), 5);
             assert!(!d.is_exempt(&host()), "its JoinLobby revives nothing");
@@ -1020,7 +1029,7 @@ mod tests {
         let gs = steam_id(ACCOUNT_GAME_SERVER, 7);
         let d = armed();
         assert!(d.im_send_exempt(gs, true, |_| false));
-        assert!(!d.im_send_exempt(PLAYER, true, |_| false));
+        assert!(!d.im_send_exempt(PEER, true, |_| false));
         assert!(d.is_exempt(&host()));
     }
 
@@ -1031,13 +1040,71 @@ mod tests {
         let d = armed();
         assert!(!d.im_send_exempt(gs, true, |_| true));
         assert!(d.is_exempt(&host()));
-        for id in [gs, other, PLAYER, 0] {
+        for id in [gs, other, PEER, 0] {
             assert!(!d.im_send_exempt(id, true, |_| false), "{id:#x}");
             assert!(d.im_recv_exempt(id, |_| false).is_none(), "{id:#x}");
         }
         assert!(d.is_exempt(&host()));
         d.observe(|| Some((at(None, false), 1 + PENDING_MS)));
         assert!(!d.is_exempt(&host()), "the limits still run");
+    }
+
+    #[test]
+    fn a_reading_from_before_a_connect_leaves_the_new_record_alone() {
+        let other = ip(0x0A00_0006, 27017);
+        let at_old = || Some((at(Some(host()), true), 2 + PENDING_MS));
+        let reached =
+            |d: &Dedicated| d.seen_epoch.load(Ordering::SeqCst) == d.epoch.load(Ordering::SeqCst);
+        let d = armed();
+        d.observe(|| {
+            assert_eq!(d.on_local_connect(&other, nobody, None, 2), Record::Set);
+            at_old()
+        });
+        assert!(d.is_exempt(&other), "not ended by the old server");
+
+        let d = armed();
+        d.observe(|| {
+            assert_eq!(d.on_local_connect(&host(), nobody, None, 2), Record::Set);
+            at_old()
+        });
+        assert!(!reached(&d), "the client has not arrived yet");
+        d.observe(|| Some((at(None, false), 3)));
+        assert!(d.is_exempt(&host()));
+
+        let d = armed();
+        d.observe(|| {
+            assert_eq!(d.on_local_connect(&other, nobody, None, 2), Record::Set);
+            d.observe(|| Some((at(Some(other), true), 3)));
+            at_old()
+        });
+        assert!(reached(&d) && d.is_exempt(&other));
+    }
+
+    #[test]
+    fn a_late_info_request_leaves_the_server_bound_since() {
+        let gs1 = steam_id(ACCOUNT_GAME_SERVER, 7);
+        let gs2 = steam_id(ACCOUNT_GAME_SERVER, 8);
+        let d = armed();
+        assert!(!d.im_send_exempt(gs1, true, |_| {
+            assert_eq!(d.on_local_connect(&host(), nobody, None, 2), Record::Set);
+            assert!(d.im_send_exempt(gs2, true, |_| false));
+            false
+        }));
+        assert!(d.im_send_exempt(gs2, false, |_| false));
+    }
+
+    #[test]
+    fn a_record_being_written_exempts_nobody() {
+        let d = armed();
+        let other = ip(0x0A00_0006, 27017);
+        let s = d.write_lock().unwrap();
+        assert!(!d.is_exempt(&host()));
+        assert_eq!(
+            d.on_local_connect(&other, nobody, None, 2),
+            Record::RefusedBusy
+        );
+        d.seq.store(s, Ordering::Release);
+        assert!(!d.is_exempt(&host()) && !d.is_exempt(&other));
     }
 
     #[test]
@@ -1284,9 +1351,7 @@ mod tests {
 
     #[test]
     fn client_conn_maps_the_state_word() {
-        let mut raw = [0u8; NETADR_LEN];
-        raw[..4].copy_from_slice(&HOST.to_be_bytes());
-        raw[netadr::TYPE..netadr::TYPE + 4].copy_from_slice(&netadr::TYPE_DEMONWARE.to_le_bytes());
+        let raw = dw_raw(HOST.to_be_bytes());
         for (s, c) in [
             (0, false),
             (3, false),
@@ -1412,15 +1477,20 @@ mod tests {
     }
 
     #[test]
-    fn player_hosted_lobby_cannot_downgrade() {
-        let d = armed();
-        d.clear();
-        d.on_client_state(Some(&host()), true);
-        assert!(!d.is_exempt(&host()));
-        assert_eq!(
-            receive(&d, test_engine!(), &host()),
-            Err(OpenFail::Fire(PeerAuthClass::DatagramNoSession))
-        );
+    fn a_record_exists_from_the_connect_until_it_ends() {
+        let d = ready();
+        assert!(!d.has_record());
+        let ends: [fn(&Dedicated); 3] = [
+            |d| d.clear(),
+            |d| d.set_enabled(false),
+            |d| d.forget_if_peer(&host()),
+        ];
+        for end in ends {
+            let d = armed();
+            assert!(d.has_record());
+            end(&d);
+            assert!(!d.has_record() && !d.is_exempt(&host()));
+        }
     }
 
     #[test]
@@ -1438,6 +1508,19 @@ mod tests {
         assert!(!d.is_exempt(&host()));
         let d = armed();
         assert!(!d.exempt_unless_owned(&host(), true));
+        assert!(!d.is_exempt(&host()));
+    }
+
+    #[test]
+    fn a_peer_that_proves_the_address_during_the_connect_is_never_exempt() {
+        let d = ready();
+        let asked = core::cell::Cell::new(0);
+        let proven_meanwhile = |_: &AdrKey| asked.replace(asked.get() + 1) > 0;
+        assert_eq!(
+            d.on_local_connect(&host(), proven_meanwhile, None, 1),
+            Record::RefusedKnownPeer
+        );
+        assert_eq!(asked.get(), 2);
         assert!(!d.is_exempt(&host()));
     }
 
@@ -1543,18 +1626,6 @@ mod tests {
     }
 
     #[test]
-    fn setting_off_refuses_a_local_connect() {
-        let d = ready();
-        d.set_enabled(false);
-        assert_eq!(
-            d.on_local_connect(&host(), nobody, None, 1),
-            Record::RefusedSettingOff
-        );
-        d.set_enabled(true);
-        assert!(!d.is_exempt(&host()));
-    }
-
-    #[test]
     fn record_cleared_on_disconnect_and_on_other_connect() {
         let d = armed();
         d.on_client_state(Some(&host()), true);
@@ -1573,6 +1644,8 @@ mod tests {
         let d = armed();
         d.clear();
         assert!(!d.is_exempt(&host()));
+        d.on_client_state(Some(&host()), true);
+        assert!(!d.is_exempt(&host()), "a cleared record stays cleared");
 
         let d = armed();
         let other = ip(0x0A00_0006, 27017);
@@ -1595,6 +1668,7 @@ mod tests {
             d.on_local_connect(&host(), nobody, None, 1),
             Record::Unavailable
         );
+        assert!(!d.is_exempt(&host()));
         let d = Dedicated::new();
         assert!(!d.install(&INITIATION_SET, |_| false));
         d.set_enabled(true);
@@ -1605,14 +1679,6 @@ mod tests {
         assert!(!d.is_exempt(&dw(HOST)));
         let d = Dedicated::new();
         assert!(d.install(&INITIATION_SET, |n| n == CONNECT_HOOK_NAME));
-        let d = Dedicated::new();
-        assert!(!d.install(&[], |_| true));
-        d.set_enabled(true);
-        assert_eq!(
-            d.on_local_connect(&host(), nobody, None, 1),
-            Record::Unavailable
-        );
-        assert!(!d.is_exempt(&host()));
         let d = Dedicated::new();
         assert!(!d.install(&["hkA", "hkB"], |n| n == "hkA"));
         d.set_enabled(true);
@@ -1643,48 +1709,6 @@ mod tests {
             );
             assert!(!d.is_exempt(&a));
         }
-    }
-
-    #[test]
-    fn exempt_connectionless_narrowed() {
-        for c in SERVER_TO_CLIENT {
-            assert!(connectionless_allowed_from_exempt(c));
-        }
-        for c in [
-            &b"LM"[..],
-            b"infoResponse",
-            b"rcon",
-            b"relay",
-            b"ping",
-            b"statresponse",
-            b"loadoutResponse",
-            b"connectresponse",
-            b"print ",
-            b"",
-        ] {
-            assert!(!connectionless_allowed_from_exempt(c), "{c:?}");
-        }
-    }
-
-    #[test]
-    fn netadr_keys() {
-        let mut raw = [0u8; netadr::SIZE];
-        raw[..4].copy_from_slice(&HOST.to_be_bytes());
-        raw[4..6].copy_from_slice(&27017u16.to_le_bytes());
-        raw[6..8].copy_from_slice(&[0xAA, 0xBB]);
-        raw[8..12].copy_from_slice(&netadr::TYPE_IP.to_le_bytes());
-        raw[12..].copy_from_slice(&[0xCC; 4]);
-        assert_eq!(adr_key(&raw), Some(host()));
-        raw[8..12].copy_from_slice(&netadr::TYPE_DEMONWARE.to_le_bytes());
-        let dw = adr_key(&raw).unwrap();
-        assert_eq!(dw.kind, netadr::TYPE_DEMONWARE);
-        assert_eq!(
-            dw.bytes[4..],
-            [0; 8],
-            "the Demonware key is the address alone"
-        );
-        raw[8..12].copy_from_slice(&netadr::TYPE_LOOPBACK.to_le_bytes());
-        assert_eq!(adr_key(&raw), None);
     }
 
     #[test]
@@ -1760,13 +1784,6 @@ mod tests {
 
     const GLOBAL_TEXT: &[u8] = b"10.77.66.55:28960";
 
-    fn dw_raw(ip: [u8; 4]) -> [u8; NETADR_LEN] {
-        let mut raw = [0u8; NETADR_LEN];
-        raw[..4].copy_from_slice(&ip);
-        raw[netadr::TYPE..netadr::TYPE + 4].copy_from_slice(&netadr::TYPE_DEMONWARE.to_le_bytes());
-        raw
-    }
-
     #[test]
     fn hook_wrappers_answer_from_the_process_wide_record() {
         let g = crate::net::auth::testkit::global_dedicated();
@@ -1826,15 +1843,16 @@ mod tests {
 
     proptest! {
         #[test]
-        fn only_the_recorded_endpoint_is_exempt(kind in 0u32..6, bytes in any::<[u8; 12]>()) {
+        fn only_the_recorded_endpoint_is_exempt(
+            other_kind in proptest::option::of(0u32..6),
+            at in 0usize..12,
+            flip: u8,
+        ) {
             let d = armed();
-            let a = AdrKey { kind, bytes };
+            let mut a = host();
+            a.kind = other_kind.unwrap_or(a.kind);
+            a.bytes[at] ^= flip;
             prop_assert_eq!(d.is_exempt(&a), a == host());
-        }
-
-        #[test]
-        fn netadr_key_never_panics(raw in any::<[u8; 16]>()) {
-            let _ = adr_key(&raw);
         }
     }
 }

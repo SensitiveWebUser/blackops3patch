@@ -27,5 +27,8 @@ netauth-engine = { workspace = true, features = ["test-support"] }
 logging = { workspace = true }
 pe = { workspace = true, features = ["test-support"] }
 
+[dev-dependencies]
+contracts = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

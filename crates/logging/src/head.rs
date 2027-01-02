@@ -1,50 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use crate::{Level, Timestamp};
+use crate::{Level, LineBuf, Timestamp};
 use core::fmt;
 
-pub(crate) const MODULE_WIDTH: usize = 12;
-const TID_WIDTH: usize = 5;
+pub const MODULE_WIDTH: usize = 12;
+pub const TID_WIDTH: usize = 5;
 
 const HEAD_MAX: usize = 64;
 
-pub(crate) struct Head {
-    buf: [u8; HEAD_MAX],
-    len: usize,
-}
-
-impl Head {
-    pub(crate) fn new(ts: Timestamp, level: Level, thread_id: u32) -> Self {
-        let mut h = Self {
-            buf: [0; HEAD_MAX],
-            len: 0,
-        };
-        h.push(&date_time(ts));
-        h.push(level.label().as_bytes());
-        h.push(b" t");
-        let digits = Digits::new(thread_id);
-        h.push(digits.as_bytes());
-        h.spaces(TID_WIDTH.saturating_sub(digits.as_bytes().len()));
-        h.push(b" ");
-        h
+pub(crate) fn head(ts: Timestamp, level: Level, thread_id: u32) -> LineBuf<HEAD_MAX> {
+    let mut h = LineBuf::new();
+    let digits = Digits::new(thread_id);
+    let fill = TID_WIDTH.saturating_sub(digits.as_bytes().len());
+    for part in [
+        &date_time(ts),
+        level.label().as_bytes(),
+        b" t",
+        digits.as_bytes(),
+        SPACES.get(..fill).unwrap_or(SPACES),
+        b" ",
+    ] {
+        h.copy_in(part);
     }
-
-    pub(crate) fn as_str(&self) -> &str {
-        core::str::from_utf8(self.buf.get(..self.len).unwrap_or(&[])).unwrap_or("")
-    }
-
-    fn push(&mut self, bytes: &[u8]) {
-        let end = self.len.saturating_add(bytes.len());
-        if let Some(dst) = self.buf.get_mut(self.len..end) {
-            dst.copy_from_slice(bytes);
-            self.len = end;
-        }
-    }
-
-    fn spaces(&mut self, n: usize) {
-        self.push(SPACES.get(..n).unwrap_or(SPACES));
-    }
+    h
 }
 
 pub(crate) fn stamp(at: &[u8; 24]) -> &str {
@@ -125,7 +104,7 @@ pub(crate) fn write_padded(out: &mut impl fmt::Write, s: &str, width: usize) -> 
     out.write_str(spaces.get(..fill).unwrap_or(spaces))
 }
 
-/// Every C0 control but tab is written as `\xNN`, so a CR/LF cannot forge a log line.
+/// True for every character below a space but tab: none may reach the log unescaped.
 fn escaped(c: char) -> bool {
     c < ' ' && c != '\t'
 }
@@ -155,7 +134,7 @@ impl<W: fmt::Write> fmt::Write for Escape<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LINE_MAX, LineBuf, render_line};
+    use crate::{LINE_MAX, render_line};
     use core::fmt::Write as _;
     use proptest::prelude::*;
 
@@ -199,7 +178,7 @@ mod tests {
     fn digits_and_padding_edges() {
         assert_eq!(Digits::new(0).as_bytes(), b"0");
         assert_eq!(Digits::new(u32::MAX).as_bytes(), b"4294967295");
-        let h = Head::new(
+        let h = head(
             Timestamp {
                 year: u16::MAX,
                 month: u8::MAX,
@@ -223,7 +202,7 @@ mod tests {
             millis: 999,
         };
         assert_eq!(
-            Head::new(real, Level::Info, 1).as_str(),
+            head(real, Level::Info, 1).as_str(),
             "9999-99-99 99:99:99.999 INFO  t1     "
         );
         let mut s = String::new();

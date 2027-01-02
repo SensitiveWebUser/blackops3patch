@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use core::cell::RefCell;
+use core::cell::Cell;
 use core::ptr::NonNull;
-use std::alloc::{Layout, alloc_zeroed};
+use std::alloc::{Layout, alloc_zeroed, dealloc};
 
 use game_data::layout::{
     HOST_HEARTBEAT_SIZE, JOIN_PARTY_SIZE, LOBBY_STATE_GAME_BLOB, LOBBY_STATE_GAME_SIZE,
 };
+use game_data::netproto::msg_type;
 
-use crate::protections::net::lobby_inspect::{
-    self, MESSAGE_TYPE_HOST_HEARTBEAT, MESSAGE_TYPE_JOIN_PARTY, MESSAGE_TYPE_LOBBY_STATE,
-    MESSAGE_TYPE_LOBBY_STATE_GAME,
-};
+use crate::protections::net::lobby_inspect;
 use crate::protections::{Decision, Telemetry};
 
 const SIZE: usize = LOBBY_STATE_GAME_SIZE;
@@ -20,11 +18,11 @@ const ALIGN: usize = 16;
 
 pub fn struct_for(msg_type: i32) -> Option<(usize, usize)> {
     match msg_type {
-        MESSAGE_TYPE_JOIN_PARTY => Some((JOIN_PARTY_SIZE, JOIN_PARTY_SIZE)),
-        MESSAGE_TYPE_LOBBY_STATE | MESSAGE_TYPE_LOBBY_STATE_GAME => {
+        msg_type::JOIN_PARTY => Some((JOIN_PARTY_SIZE, JOIN_PARTY_SIZE)),
+        msg_type::LOBBY_STATE | msg_type::LOBBY_STATE_GAME => {
             Some((LOBBY_STATE_GAME_SIZE, LOBBY_STATE_GAME_BLOB))
         }
-        MESSAGE_TYPE_HOST_HEARTBEAT => Some((HOST_HEARTBEAT_SIZE, HOST_HEARTBEAT_SIZE)),
+        msg_type::HOST_HEARTBEAT => Some((HOST_HEARTBEAT_SIZE, HOST_HEARTBEAT_SIZE)),
         _ => None,
     }
 }
@@ -33,54 +31,73 @@ const _: () = assert!(
     JOIN_PARTY_SIZE <= SIZE && LOBBY_STATE_GAME_BLOB <= SIZE && HOST_HEARTBEAT_SIZE <= SIZE
 );
 
-pub struct Scratch(NonNull<u8>);
+pub struct Scratch<const N: usize>(NonNull<u8>);
 
-impl Scratch {
+impl<const N: usize> Scratch<N> {
+    fn layout() -> Option<Layout> {
+        const { assert!(N != 0) };
+        Layout::from_size_align(N, ALIGN).ok()
+    }
+
     pub fn alloc() -> Option<Self> {
-        let layout = Layout::from_size_align(SIZE, ALIGN).ok()?;
-        // SAFETY: `layout` has a non-zero size.
-        NonNull::new(unsafe { alloc_zeroed(layout) }).map(Scratch)
+        // SAFETY: the layout has a non-zero size.
+        NonNull::new(unsafe { alloc_zeroed(Self::layout()?) }).map(Scratch)
     }
 
-    fn bytes(&mut self) -> &mut [u8] {
-        // SAFETY: from `alloc_zeroed` with SIZE bytes, never freed, unique through `&mut self`.
-        unsafe { core::slice::from_raw_parts_mut(self.0.as_ptr(), SIZE) }
+    fn bytes(&mut self) -> &mut [u8; N] {
+        // SAFETY: from `alloc_zeroed` with N bytes, freed only by value, unique through `&mut self`.
+        unsafe { &mut *self.0.as_ptr().cast::<[u8; N]>() }
     }
+
+    /// The only way to release the buffer: a drop leaks it.
+    fn free(self) {
+        if let Some(layout) = Self::layout() {
+            // SAFETY: from `alloc_zeroed` with this layout, and taken by value, so freed once.
+            unsafe { dealloc(self.0.as_ptr(), layout) };
+        }
+    }
+}
+
+pub type Lent<const N: usize> = Cell<Option<Scratch<N>>>;
+
+/// Runs `run` with the buffer of `cell`, which is empty meanwhile: a nested call gets a buffer of
+/// its own, and after a game call that never returns here the next one does. `None` without memory.
+pub fn lend<const N: usize, R>(
+    cell: &Lent<N>,
+    alloc: impl FnOnce() -> Option<Scratch<N>>,
+    run: impl FnOnce(&mut [u8; N]) -> R,
+) -> Option<R> {
+    let mut scratch = cell.take().or_else(alloc)?;
+    let r = run(scratch.bytes());
+    if let Some(nested) = cell.replace(Some(scratch)) {
+        nested.free();
+    }
+    Some(r)
 }
 
 /// A type without an inspector gets an empty struct and no buffer work. An unavailable buffer
 /// refuses the message without calling `run`.
 pub fn with_scratch(
     msg_type: i32,
-    cell: &RefCell<Option<Scratch>>,
-    alloc: impl FnOnce() -> Option<Scratch>,
+    cell: &Lent<SIZE>,
+    alloc: impl FnOnce() -> Option<Scratch<SIZE>>,
     t: &impl Telemetry,
     run: impl FnOnce(&mut [u8]) -> Decision,
 ) -> Decision {
     let Some((len, zero)) = struct_for(msg_type) else {
         return run(&mut []);
     };
-    let Ok(mut slot) = cell.try_borrow_mut() else {
-        return lobby_inspect::uninspected(msg_type, t);
-    };
-    if slot.is_none() {
-        *slot = alloc();
-    }
-    let Some(scratch) = slot.as_mut() else {
-        return lobby_inspect::uninspected(msg_type, t);
-    };
-    let Some(out) = scratch.bytes().get_mut(..len) else {
-        return lobby_inspect::uninspected(msg_type, t);
-    };
-    let Some(head) = out.get_mut(..zero) else {
-        return lobby_inspect::uninspected(msg_type, t);
-    };
-    head.fill(0);
-    run(out)
+    lend(cell, alloc, |bytes| {
+        let out = bytes.get_mut(..len)?;
+        out.get_mut(..zero)?.fill(0);
+        Some(run(out))
+    })
+    .flatten()
+    .unwrap_or_else(|| lobby_inspect::uninspected(msg_type, t))
 }
 
 std::thread_local! {
-    static THREAD_SCRATCH: RefCell<Option<Scratch>> = const { RefCell::new(None) };
+    static THREAD_SCRATCH: Lent<SIZE> = const { Cell::new(None) };
 }
 
 pub fn with_thread_scratch(
@@ -100,10 +117,10 @@ pub fn with_thread_scratch(
 mod tests {
     use super::*;
     use crate::net::scripted::{Call, FnPackager, put_i32};
+    use crate::protections::CountOnly;
+    use crate::protections::recording::{Recording, serial};
     use crate::protections::sites::{LobbyMsgInput, prep_read_msg};
-    use crate::protections::{CountOnly, LOG_PERIOD_MS, Telemetry};
-    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    use logging::Level;
+    use core::cell::RefCell;
     use std::collections::VecDeque;
 
     fn slice_packager<'a>(
@@ -128,12 +145,11 @@ mod tests {
         })
     }
 
-    fn gate(
-        cell: &RefCell<Option<Scratch>>,
-        msg_type: i32,
-        results: &[bool],
-        ints: &[(usize, i32)],
-    ) -> Decision {
+    fn unused(cell: &Lent<SIZE>) -> bool {
+        cell.replace(None).is_none()
+    }
+
+    fn gate(cell: &Lent<SIZE>, msg_type: i32, results: &[bool], ints: &[(usize, i32)]) -> Decision {
         with_scratch(msg_type, cell, Scratch::alloc, &CountOnly, |out| {
             let p = RefCell::new(slice_packager(out, results, ints));
             prep_read_msg(
@@ -148,7 +164,7 @@ mod tests {
 
     #[test]
     fn non_inspected_type_never_touches_the_buffer() {
-        let cell = RefCell::new(None);
+        let cell = Cell::new(None);
         for ty in [0, 1, 4, 5, 6, 8, 0xF, 0x11, 0x107, 0x110, -1] {
             for want in [Decision::Continue, Decision::Block] {
                 let d = with_scratch(
@@ -162,7 +178,7 @@ mod tests {
                     },
                 );
                 assert_eq!(d, want, "{ty}");
-                assert!(cell.borrow().is_none(), "{ty}");
+                assert!(unused(&cell), "{ty}");
                 let d = with_thread_scratch(ty, &CountOnly, |out| {
                     assert!(out.is_empty(), "{ty}: thread buffer handed out");
                     want
@@ -173,46 +189,8 @@ mod tests {
     }
 
     #[test]
-    fn a_borrowed_buffer_still_refuses_an_out_of_range_type() {
-        let cell = RefCell::new(Scratch::alloc());
-        let _held = cell.borrow_mut();
-        let d = with_scratch(
-            0x107,
-            &cell,
-            || panic!("created while borrowed"),
-            &CountOnly,
-            |out| {
-                assert!(
-                    out.is_empty(),
-                    "a type with no struct must not get a buffer"
-                );
-                let p = RefCell::new(slice_packager(out, &[], &[]));
-                prep_read_msg(
-                    &LobbyMsgInput {
-                        msg_type: 0x107,
-                        packager: &p,
-                    },
-                    &CountOnly,
-                )
-            },
-        );
-        assert_eq!(d, Decision::Block);
-    }
-
-    struct Capture(RefCell<Vec<String>>);
-    impl Telemetry for Capture {
-        fn now_ms(&self) -> u64 {
-            static NOW: AtomicU64 = AtomicU64::new(1 << 40);
-            NOW.fetch_add(LOG_PERIOD_MS * 2, Relaxed)
-        }
-        fn log(&self, _: Level, args: core::fmt::Arguments<'_>) {
-            self.0.borrow_mut().push(args.to_string());
-        }
-    }
-
-    #[test]
-    fn a_taken_or_failed_buffer_drops_the_message() {
-        let _serial = crate::protections::recording::serial();
+    fn a_failed_buffer_drops_the_message() {
+        let _serial = serial();
         let owners = [
             (0x10, "NET-036"),
             (2, "NET-037"),
@@ -220,31 +198,27 @@ mod tests {
             (7, "NET-039"),
         ];
         let refused =
-            |ty: i32, id: &str, cell: &RefCell<Option<Scratch>>, alloc: fn() -> Option<Scratch>| {
-                let t = Capture(RefCell::new(Vec::new()));
+            |ty: i32, id: &str, cell: &Lent<SIZE>, alloc: fn() -> Option<Scratch<SIZE>>| {
+                let t = Recording::new();
+                t.now.set(1 << 40);
                 let d = with_scratch(ty, cell, alloc, &t, |_| panic!("{ty}: buffer handed out"));
                 assert_eq!(d, Decision::Block, "{ty}");
                 let want = format!("protect: {id} enforce: blocked class=inspector-unavailable ");
-                let lines = t.0.borrow();
+                let lines = t.lines();
                 assert_eq!(lines.len(), 1, "{ty}");
                 assert!(lines[0].starts_with(&want), "{ty}: {}", lines[0]);
             };
         for (ty, id) in owners {
             assert!(struct_for(ty).is_some(), "{ty}");
-            let cell = RefCell::new(None);
+            let cell = Cell::new(None);
             refused(ty, id, &cell, || None);
-            assert!(cell.borrow().is_none());
-        }
-        let cell = RefCell::new(Scratch::alloc());
-        let _held = cell.borrow_mut();
-        for (ty, id) in owners {
-            refused(ty, id, &cell, || panic!("created again"));
+            assert!(unused(&cell));
         }
     }
 
     #[test]
     fn the_struct_is_sized_and_cleared_per_type() {
-        let cell = RefCell::new(None);
+        let cell = Cell::new(None);
         let seen = |ty| {
             let mut got = (0, true);
             let _ = with_scratch(ty, &cell, Scratch::alloc, &CountOnly, |out| {
@@ -268,7 +242,7 @@ mod tests {
 
     #[test]
     fn reuse_leaves_no_stale_data() {
-        let cell = RefCell::new(None);
+        let cell = Cell::new(None);
         let mut jp = vec![true; 20];
         jp.extend([false, true]);
         let mut jp2 = vec![true; 20];
@@ -303,25 +277,28 @@ mod tests {
     }
 
     #[test]
-    fn the_thread_buffer_is_sized_cleared_and_refuses_reentry() {
+    fn the_thread_buffer_is_sized_and_cleared_and_a_nested_message_gets_its_own() {
         for (ty, len) in [
             (0x10, JOIN_PARTY_SIZE),
             (3, LOBBY_STATE_GAME_SIZE),
             (7, HOST_HEARTBEAT_SIZE),
         ] {
-            for _ in 0..2 {
+            let clean = |out: &[u8]| {
+                assert_eq!(out.len(), len, "{ty}");
+                let head = &out[..len.min(LOBBY_STATE_GAME_BLOB)];
+                assert!(head.iter().all(|&b| b == 0), "{ty}");
+            };
+            for want in [Decision::Continue, Decision::Block] {
                 let d = with_thread_scratch(ty, &CountOnly, |out| {
-                    assert_eq!(out.len(), len, "{ty}");
-                    assert!(
-                        out[..len.min(LOBBY_STATE_GAME_BLOB)]
-                            .iter()
-                            .all(|&b| b == 0)
-                    );
+                    clean(out);
                     out.fill(0xAB);
-                    let inner = with_thread_scratch(ty, &CountOnly, |_| {
-                        panic!("{ty}: buffer handed out twice")
+                    let inner = with_thread_scratch(ty, &CountOnly, |own| {
+                        clean(own);
+                        own.fill(0xCD);
+                        want
                     });
-                    assert_eq!(inner, Decision::Block, "{ty}: re-entry must refuse");
+                    assert_eq!(inner, want, "{ty}: the nested message is judged");
+                    assert!(out.iter().all(|&b| b == 0xAB), "{ty}: shared buffer");
                     Decision::Continue
                 });
                 assert_eq!(d, Decision::Continue, "{ty}");
@@ -330,10 +307,33 @@ mod tests {
     }
 
     #[test]
+    fn a_game_call_that_never_returns_leaves_the_next_messages_inspected() {
+        for ty in [0x10, 2, 3, 7] {
+            let cell = Cell::new(None);
+            let _ = with_scratch(ty, &cell, Scratch::alloc, &CountOnly, |_| {
+                let allocs = Cell::new(0);
+                for want in [Decision::Continue, Decision::Block, Decision::Continue] {
+                    let alloc = || {
+                        allocs.set(allocs.get() + 1);
+                        Scratch::alloc()
+                    };
+                    let d = with_scratch(ty, &cell, alloc, &CountOnly, |out| {
+                        assert!(!out.is_empty(), "{ty}");
+                        want
+                    });
+                    assert_eq!(d, want, "{ty}");
+                }
+                assert_eq!(allocs.get(), 1, "{ty}: one new buffer serves them all");
+                Decision::Continue
+            });
+        }
+    }
+
+    #[test]
     fn alloc_gives_a_zeroed_aligned_buffer() {
-        let mut s = Scratch::alloc().expect("allocated");
+        let mut s = Scratch::<SIZE>::alloc().expect("allocated");
         assert_eq!(s.0.as_ptr().align_offset(ALIGN), 0);
         assert!(s.bytes().iter().all(|&b| b == 0));
-        assert_eq!(s.bytes().len(), SIZE);
+        s.free();
     }
 }

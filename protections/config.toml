@@ -17,7 +17,6 @@ tests = [
   "crates/contracts/src/conf.rs#caps_apply_to_the_trimmed_value",
   "crates/contracts/src/conf.rs#parsers_never_panic",
   "crates/contracts/src/conf.rs#round_trip",
-  "crates/blackops3patch/src/attacks/startup.rs#cfg_001_005_over_long_values_are_cut_and_never_logged",
 ]
 attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_001_005_over_long_values_are_cut_and_never_logged"
 activity = "startup"
@@ -35,22 +34,26 @@ tests = [
   "crates/contracts/src/conf.rs#friends_only_bad_value_keeps_the_current_value",
   "crates/contracts/src/conf.rs#parse_flag_vectors",
   "crates/contracts/src/conf.rs#autoinstallmods_is_on_only_for_exactly_one",
-  "crates/blackops3patch/src/attacks/startup.rs#cfg_002_only_a_clear_off_turns_friends_only_off",
 ]
 attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_002_only_a_clear_off_turns_friends_only_off"
 activity = "startup"
 
 [[protection]]
 id = "CFG-003"
-title = "Friends-only and auto-install flags: initial off, set from the conf"
+title = "Friends-only starts on and auto-install off, then both are set from the conf"
 guards = "Friends-only and mod-install settings used before they are read"
 rust = [
   "crates/blackops3patch/src/settings.rs#set_friends_only",
   "crates/blackops3patch/src/settings.rs#set_auto_install_mods",
+  "crates/blackops3patch/src/settings.rs#set_gate",
 ]
 tests = [
   "crates/blackops3patch/src/settings.rs#flags_are_stored_and_logged",
-  "crates/blackops3patch/src/settings.rs#the_initial_state_is_off_unset_and_empty",
+  "crates/blackops3patch/src/settings.rs#the_initial_state_is_closed_unset_and_empty",
+  "crates/blackops3patch/src/settings.rs#the_lobby_stays_closed_while_a_closed_conf_is_applied",
+  "crates/blackops3patch/src/settings.rs#the_lobby_opens_only_after_a_new_password_is_set",
+  "crates/blackops3patch/src/settings.rs#a_waiting_password_keeps_the_lobby_closed_until_it_is_taken_or_refused",
+  "crates/blackops3patch/src/settings.rs#a_newer_closed_conf_replaces_an_opening_that_waits",
 ]
 no_attack = "Groundwork: it takes no input"
 activity = "startup"
@@ -71,7 +74,6 @@ tests = [
   "crates/blackops3patch/src/settings.rs#name_buffer_store_cuts_at_nul_and_15_bytes_and_zero_fills",
   "crates/blackops3patch/src/settings.rs#the_name_is_trimmed_before_the_length_check",
   "crates/blackops3patch/src/settings.rs#install_and_conf_write_the_same_name_to_the_game",
-  "crates/blackops3patch/src/attacks/startup.rs#cfg_004_hostile_names_never_reach_the_game",
 ]
 attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_004_hostile_names_never_reach_the_game"
 activity = "startup"
@@ -87,11 +89,10 @@ rust = [
 tests = [
   "crates/blackops3patch/src/settings.rs#password_logs_only_set_or_cleared_on_every_call",
   "crates/blackops3patch/src/settings.rs#password_trim_rules_unchanged",
-  "crates/blackops3patch/src/settings.rs#apply_with_an_empty_password_clears_it",
+  "crates/blackops3patch/src/settings.rs#a_conf_value_is_applied_trimmed",
   "crates/contracts/src/password.rs#of_semantics",
   "crates/contracts/src/password.rs#of_a_string_that_starts_with_nul_is_none",
   "crates/contracts/src/password.rs#of_is_case_sensitive",
-  "crates/blackops3patch/src/attacks/startup.rs#cfg_001_005_over_long_values_are_cut_and_never_logged",
 ]
 attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_001_005_over_long_values_are_cut_and_never_logged"
 activity = "startup"
@@ -103,18 +104,37 @@ guards = "Settings changes that are missed or read half-written"
 rust = [
   "crates/blackops3patch/src/config_watch.rs#run",
   "crates/blackops3patch/src/config_watch.rs#load_initial",
+  "crates/blackops3patch/src/config_watch.rs#look",
   "crates/blackops3patch/src/settings.rs#apply",
   "crates/contracts/src/conf/change.rs#observe",
+  "crates/blackops3patch/src/config_watch.rs#reload",
 ]
 tests = [
-  "crates/blackops3patch/src/config_watch.rs#watcher_ignores_a_filesystem_error",
   "crates/blackops3patch/src/config_watch.rs#watcher_reapplies_when_the_file_changes_or_is_deleted",
-  "crates/blackops3patch/src/config_watch.rs#initial_load_applies_even_when_the_file_cannot_be_opened",
+  "crates/blackops3patch/src/config_watch.rs#a_file_that_cannot_be_opened_is_tried_once_without_a_wait_at_install",
+  "crates/blackops3patch/src/config_watch.rs#the_defaults_are_applied_when_the_file_cannot_be_opened_for_five_seconds",
+  "crates/blackops3patch/src/config_watch.rs#a_missing_conf_does_not_wait_even_if_the_defaults_cannot_be_saved",
+  "crates/blackops3patch/src/config_watch.rs#a_conf_freed_after_a_second_opens_online_play_with_no_message",
+  "crates/blackops3patch/src/config_watch.rs#a_conf_that_is_never_freed_keeps_online_play_off_and_says_so_once",
+  "crates/blackops3patch/src/config_watch.rs#the_password_and_the_gates_are_in_force_before_the_first_remote_packet",
+  "crates/blackops3patch/src/config_watch.rs#a_late_conf_never_opens_online_play_that_is_blocked_for_another_reason",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_conf_not_read_yet_installs_everything_and_leaves_online_play_to_the_watcher",
+  "crates/blackops3patch/src/lifecycle/tests.rs#a_conf_not_read_and_no_watcher_blocks_online_play_for_the_session",
   "crates/blackops3patch/src/settings.rs#apply_runs_its_steps_in_order",
   "crates/contracts/src/conf/change.rs#change_detector_error_is_no_change_and_keeps_state",
   "crates/blackops3patch/src/config_watch.rs#a_conf_unreadable_at_start_is_applied_once_it_can_be_read",
+  "crates/blackops3patch/src/config_watch.rs#a_conf_half_written_at_start_never_opens_online_play_without_the_password",
+  "crates/blackops3patch/src/config_watch.rs#a_conf_missing_for_a_moment_never_opens_online_play_with_the_defaults",
+  "crates/blackops3patch/src/config_watch.rs#a_conf_deleted_after_the_defaults_were_used_opens_online_play_two_seconds_later",
+  "crates/blackops3patch/src/config_watch.rs#the_settings_that_need_a_game_restart_are_named_however_late_the_conf_is_read",
+  "crates/blackops3patch/src/config_watch.rs#watcher_ignores_a_filesystem_error",
+  "crates/blackops3patch/src/config_watch.rs#an_emptied_conf_waits_a_tick_for_the_editor_to_write_it",
+  "crates/blackops3patch/src/config_watch.rs#a_conf_cut_mid_line_waits_a_tick_for_the_rest",
+  "crates/blackops3patch/src/config_watch.rs#an_unreadable_change_keeps_the_settings_and_is_retried",
+  "crates/blackops3patch/src/config_watch.rs#a_conf_cut_short_while_it_is_waited_for_gets_a_second_look",
+  "crates/blackops3patch/src/config_watch.rs#a_conf_made_while_ours_was_being_written_is_read_before_online_play",
 ]
-attack = "crates/blackops3patch/src/config_watch.rs#watcher_ignores_a_filesystem_error"
+attack = "crates/blackops3patch/src/config_watch.rs#a_conf_that_changes_during_the_read_is_not_applied_until_it_settles"
 activity = "startup"
 
 [[protection]]
@@ -129,7 +149,6 @@ tests = [
   "crates/contracts/src/conf.rs#early_reader_last_match_wins",
   "crates/contracts/src/conf.rs#debuglog_line_vectors",
   "crates/blackops3patch/src/lifecycle/tests.rs#early_conf_keeps_debuglog_and_overrides_but_no_secret",
-  "crates/blackops3patch/src/attacks/startup.rs#cfg_008_before_the_build_is_known_only_harmless_settings_are_read",
 ]
 attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_008_before_the_build_is_known_only_harmless_settings_are_read"
 activity = "startup"
@@ -145,7 +164,6 @@ rust = [
 tests = [
   "crates/blackops3patch/src/lua/mod_name.rs#safe_mod_names_are_1_to_63_bytes_of_alnum_underscore_dash",
   "crates/blackops3patch/src/lua/mod_name.rs#active_mod_name_reads_a_bounded_safe_name",
-  "crates/blackops3patch/src/attacks/game.rs#cfg_011_traversal_and_odd_mod_names_are_no_mod",
   "crates/blackops3patch/src/attacks/game.rs#cfg_011_a_safe_name_is_one_path_component",
 ]
 attack = "crates/blackops3patch/src/attacks/game.rs#cfg_011_traversal_and_odd_mod_names_are_no_mod"
@@ -166,9 +184,10 @@ rust = [
 ]
 tests = [
   "crates/blackops3patch/src/game/campaign_fixes.rs#leaves_anything_unexpected_alone",
+  "crates/blackops3patch/src/game/campaign_fixes.rs#a_script_with_too_many_exports_is_left_alone",
   "crates/blackops3patch/src/game/campaign_fixes.rs#the_bound_is_clamped_to_the_buffer_region",
   "crates/blackops3patch/src/game/campaign_fixes.rs#the_header_bound_still_applies_in_a_larger_region",
-  "crates/blackops3patch/src/game/campaign_fixes.rs#the_region_is_queried_only_for_a_candidate_script",
+  "crates/blackops3patch/src/game/campaign_fixes.rs#the_costly_bounds_are_asked_only_when_needed",
   "crates/blackops3patch/src/game/campaign_fixes.rs#only_a_readable_committed_region_gives_a_length",
   "crates/blackops3patch/src/game/campaign_fixes.rs#a_header_size_above_64_mib_is_left_alone",
   "crates/blackops3patch/src/game/campaign_fixes.rs#the_last_offset_that_fits_is_patched",
@@ -179,17 +198,15 @@ tests = [
   "crates/blackops3patch/src/game/campaign_fixes.rs#asset_len_below_target_skips_patch",
   "crates/blackops3patch/src/game/campaign_fixes.rs#missing_asset_record_skips_patch",
   "crates/blackops3patch/src/game/campaign_fixes.rs#asset_len_is_one_of_three_bounds",
-  "crates/blackops3patch/src/game/campaign_fixes.rs#the_asset_length_is_asked_only_for_a_target_script",
   "crates/blackops3patch/src/game/campaign_fixes.rs#script_len_finds_record_by_buffer",
   "crates/blackops3patch/src/game/campaign_fixes.rs#script_len_takes_the_first_record_for_a_buffer",
   "crates/blackops3patch/src/game/campaign_fixes.rs#script_len_refuses_wrong_item_size",
   "crates/blackops3patch/src/game/campaign_fixes.rs#script_len_refuses_oversized_count",
   "crates/blackops3patch/src/game/campaign_fixes.rs#script_len_fails_closed_on_unreadable_memory",
-  "crates/blackops3patch/src/game/campaign_fixes.rs#image_bounded_refuses_reads_outside_its_range",
+  "crates/blackops3patch/src/mem.rs#bounded_refuses_reads_outside_its_range",
   "crates/blackops3patch/src/game/campaign_fixes.rs#script_len_never_panics",
-  "xtask/src/locate/real_image.rs#the_script_pool_matches_the_xasset_layout",
+  "xtask/src/locate/real_image/layout_rows.rs#the_script_pool_matches_the_xasset_layout",
   "crates/blackops3patch/src/hooks/table.rs#every_hook_targets_its_address",
-  "crates/blackops3patch/src/attacks/game.rs#cfg_015_lying_script_headers_are_left_alone",
   "crates/blackops3patch/src/attacks/game.rs#cfg_015_any_header_writes_only_inside_the_buffer",
 ]
 attack = "crates/blackops3patch/src/attacks/game.rs#cfg_015_lying_script_headers_are_left_alone"
@@ -228,10 +245,10 @@ tests = [
   "crates/blackops3patch/src/image_load_policy.rs#observe_never_sets_the_policy",
   "crates/blackops3patch/src/image_load_policy.rs#a_remote_install_is_skipped_in_every_active_mode",
   "crates/blackops3patch/src/image_load_policy.rs#enforce_sets_once_and_reports_each_result",
-  "crates/blackops3patch/src/image_load_policy.rs#the_switch_is_a_free_beta_observing_by_default",
+  "crates/blackops3patch/src/image_load_policy.rs#a_policy_that_is_already_on_counts_as_applied_when_setting_it_fails",
+  "crates/blackops3patch/src/image_load_policy.rs#restrictions_already_on_are_kept",
   "crates/blackops3patch/src/lifecycle/tests.rs#run_patching_success_runs_every_step_in_order_and_latches",
   "crates/blackops3patch/src/lifecycle/tests.rs#a_failed_attempt_can_be_retried_and_then_installs",
-  "crates/blackops3patch/src/attacks/startup.rs#cfg_017_only_a_provably_local_folder_gets_the_network_rule",
 ]
 attack = "crates/blackops3patch/src/attacks/startup.rs#cfg_017_only_a_provably_local_folder_gets_the_network_rule"
 stage = "beta"

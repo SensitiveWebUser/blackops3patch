@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use crate::protections::{Evidence, Protection, Switch, Telemetry, record, registry};
+use crate::protections::{Evidence, Protection, Switch, Telemetry, gate_record, registry};
 
-pub use game_data::layout::asset_stream::{
-    BLOCK_NAMES, DEFERRED_MAX, is_deferred, is_filled_by_loads,
-};
+use game_data::layout::asset_stream::{DEFERRED_MAX, block_name, is_deferred, is_filled_by_loads};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Block {
@@ -34,7 +32,7 @@ input_class! {
 
 #[inline]
 pub fn asset_load(i: &AssetLoad, t: &impl Telemetry) {
-    record::<AssetStream>(&registry::STEAM_037, i, t);
+    gate_record::<AssetStream>(i, t);
 }
 
 pub struct AssetStream;
@@ -78,15 +76,14 @@ impl Protection for AssetStream {
     }
 
     fn value_name(v: u32) -> Option<&'static str> {
-        BLOCK_NAMES.get(usize::try_from(v).ok()?).copied()
+        block_name(v)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::recording::Recording;
-    use crate::protections::{Lock, Mode, Stage};
+    use crate::protections::recording::only_records;
     use proptest::prelude::*;
 
     const BASE: usize = 0x10_0000;
@@ -186,31 +183,11 @@ mod tests {
     }
 
     #[test]
-    fn steam_037_switch_matches_id() {
-        assert_eq!(AssetStream::switch().id(), AssetStream::ID);
-    }
-
-    #[test]
     fn steam_037_never_says_it_blocked_even_when_set_to_enforce() {
-        for (mode, want) in [
-            (Mode::Off, None),
-            (Mode::Observe, Some("observe")),
-            (Mode::Enforce, Some("enforce")),
-        ] {
-            let t = Recording::new();
-            let sw = Switch::new("STEAM-037", Stage::Beta, mode, Lock::Free);
-            record::<AssetStream>(&sw, &load(BASE, 0x1001), &t);
-            let want: Vec<String> = want
-                .map(|m| {
-                    format!(
-                        "protect: STEAM-037 {m}: recorded class=asset-load-past-block-end \
-                         value=5 type=virtual (fired 1)"
-                    )
-                })
-                .into_iter()
-                .collect();
-            assert_eq!(t.lines(), want);
-        }
+        only_records::<AssetStream>(
+            &load(BASE, 0x1001),
+            "class=asset-load-past-block-end value=5 type=virtual",
+        );
     }
 
     proptest! {

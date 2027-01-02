@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Located, parse_anchor};
+use crate::source_checks::module_path;
 
 pub fn summary(entries: &[Located]) -> String {
     let mut areas: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
@@ -55,7 +56,7 @@ pub fn listed_tests(entries: &[Located]) -> Vec<(String, String)> {
     let mut seen = BTreeSet::new();
     entries
         .iter()
-        .flat_map(|l| l.entry.tests.iter())
+        .flat_map(|l| l.entry.all_tests())
         .filter_map(|t| parse_anchor(t))
         .filter(|t| seen.insert(*t))
         .map(|(p, n)| (p.to_owned(), n.to_owned()))
@@ -83,26 +84,16 @@ pub fn parse_test_output(stdout: &str) -> BTreeMap<String, Vec<bool>> {
 }
 
 pub fn test_module(file: &str) -> String {
-    let file = file.trim_end_matches(".rs");
-    let in_src = match file.rsplit_once("/src/") {
-        Some((_, rest)) => rest,
-        None => match file.strip_prefix("src/") {
-            Some(rest) => rest,
-            None if file.starts_with("tests/") || file.contains("/tests/") => return String::new(),
-            None => file,
-        },
-    };
-    let mut segs: Vec<&str> = in_src.split('/').collect();
-    if segs
-        .last()
-        .is_some_and(|l| matches!(*l, "mod" | "lib" | "main"))
-    {
-        segs.pop();
+    if file.contains("/tests/") && !file.contains("/src/") {
+        return String::new();
     }
-    segs.join("::")
+    module_path(file).1.join("::")
 }
 
 pub(super) fn is_cited_test(ran: &str, file: &str, name: &str) -> bool {
+    if !ran.ends_with(name) {
+        return false;
+    }
     let module = test_module(file);
     let join = |parts: &[&str]| {
         parts

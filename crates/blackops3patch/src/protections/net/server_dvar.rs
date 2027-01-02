@@ -12,8 +12,7 @@ pub const PROTECTED: u32 = F_LATCH | F_ROM | F_INIT | F_CHEAT;
 
 pub use game_data::caps::CONFIGSTRING_BUFFER_LEN;
 
-/// The replicated-dvar loop's names always point into this buffer and no local caller's do, so
-/// this marks a server-driven write unambiguously.
+/// True when `ptr` is in the configstring buffer, where only a server-driven write keeps its name.
 pub const fn in_cs_buffer(ptr: usize, base: usize) -> bool {
     base != 0 && ptr >= base && ptr < base.saturating_add(CONFIGSTRING_BUFFER_LEN)
 }
@@ -33,8 +32,7 @@ pub struct Origin {
 }
 
 impl Origin {
-    /// `None` for a local write. The system-info name is a stack copy, so only the return address
-    /// tells that route; it is read per call, so an error unwinding past the loop leaves nothing.
+    /// `None` for a local write.
     pub const fn route(self) -> Option<Route> {
         if self.info_return != 0 && self.return_to == self.info_return {
             return Some(Route::SystemInfo);
@@ -55,31 +53,15 @@ pub fn saved_at_quit(table: &[u8; config_dvars::SIZE], hash: u32) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DvarFlags {
-    Missing,
-    Known(u32),
-}
-
-impl DvarFlags {
-    pub fn as_option(self) -> Option<u32> {
-        match self {
-            DvarFlags::Missing => None,
-            DvarFlags::Known(f) => Some(f),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Target {
-    pub flags: DvarFlags,
+    pub flags: Option<u32>,
     pub saved: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ServerDvarWrite {
     pub route: Route,
-    pub flags: Option<u32>,
-    pub saved: bool,
+    pub target: Target,
 }
 
 input_class! {
@@ -103,21 +85,20 @@ impl Protection for ServerDvar {
 
     // NET-047: A server changing protected or saved game settings.
     fn inspect(w: &ServerDvarWrite) -> Option<Evidence<ServerDvarClass>> {
-        let class = match w.flags {
-            _ if w.saved => ServerDvarClass::Persisted,
+        let class = match w.target.flags {
+            _ if w.target.saved => ServerDvarClass::Persisted,
             None => ServerDvarClass::Create,
             Some(f) if w.route == Route::SystemInfo && f & F_SYSTEMINFO != 0 => return None,
             Some(f) if f & PROTECTED != 0 => ServerDvarClass::Protected,
             Some(_) => return None,
         };
-        Some(Evidence { class, value: None })
+        Some(Evidence::of(class))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
     use proptest::prelude::*;
 
     const ROUTES: [Route; 2] = [Route::Replicated, Route::SystemInfo];
@@ -127,8 +108,7 @@ mod tests {
     fn class(route: Route, flags: Option<u32>, saved: bool) -> Option<ServerDvarClass> {
         ServerDvar::inspect(&ServerDvarWrite {
             route,
-            flags,
-            saved,
+            target: Target { flags, saved },
         })
         .map(|e| e.class)
     }
@@ -235,26 +215,43 @@ mod tests {
         assert!(!in_cs_buffer(0, 0));
     }
 
-    #[test]
-    fn class_names_are_fixed() {
-        assert_eq!(ServerDvarClass::Protected.name(), "server-dvar-protected");
-        assert_eq!(ServerDvarClass::Create.name(), "server-dvar-create");
-        assert_eq!(ServerDvarClass::Persisted.name(), "server-dvar-persisted");
-    }
-
-    #[test]
-    fn net_047_switch_matches_id() {
-        assert_eq!(ServerDvar::switch().id(), ServerDvar::ID);
-    }
-
     proptest! {
         #[test]
-        fn net_047_inspect_never_panics(flags in any::<Option<u32>>(), saved: bool, info: bool) {
-            let _ = class(ROUTES[usize::from(info)], flags, saved);
+        fn net_047_passes_only_an_unsaved_dvar_the_server_may_set(
+            flags in prop::option::of((any::<u32>(), any::<bool>()).prop_map(|(f, ordinary)| {
+                if ordinary { f & !PROTECTED } else { f }
+            })),
+            saved: bool,
+            info: bool,
+        ) {
+            let has = |bit| flags.is_some_and(|f| f & bit != 0);
+            let protected = [F_LATCH, F_ROM, F_INIT, F_CHEAT].into_iter().any(has);
+            let want = if saved {
+                Some(ServerDvarClass::Persisted)
+            } else if flags.is_none() {
+                Some(ServerDvarClass::Create)
+            } else if protected && !(info && has(F_SYSTEMINFO)) {
+                Some(ServerDvarClass::Protected)
+            } else {
+                None
+            };
+            prop_assert_eq!(class(ROUTES[usize::from(info)], flags, saved), want);
         }
         #[test]
-        fn in_cs_buffer_never_panics(ptr in any::<usize>(), base in any::<usize>()) {
-            let _ = in_cs_buffer(ptr, base);
+        fn in_cs_buffer_iff_the_offset_is_inside_it(
+            base in prop_oneof![Just(0), 1..usize::MAX - 2 * CONFIGSTRING_BUFFER_LEN],
+            offset in prop_oneof![
+                0..2usize,
+                CONFIGSTRING_BUFFER_LEN - 2..CONFIGSTRING_BUFFER_LEN + 2,
+                0..2 * CONFIGSTRING_BUFFER_LEN,
+            ],
+            before: bool,
+        ) {
+            let ptr = if before { base.wrapping_sub(offset) } else { base + offset };
+            let inside = base != 0
+                && offset < CONFIGSTRING_BUFFER_LEN
+                && (!before || offset == 0);
+            prop_assert_eq!(in_cs_buffer(ptr, base), inside);
         }
         #[test]
         fn only_the_exact_return_address_or_the_buffer_makes_a_route(

@@ -24,10 +24,10 @@ fn an_unknown_fingerprint_is_refused() {
     assert_eq!(img.report_redirects(&|_, _| None), Err(refused));
     assert_eq!(img.named("1000").map(|n| n.is_some()), Ok(false));
     img.build = Some(September2026);
-    let (e, rva) = img.named("lobby_host_is_host").unwrap().unwrap();
+    let e = img.named("lobby_host_is_host").unwrap().unwrap();
     assert_eq!(
-        (e.name, rva),
-        ("LOBBY_HOST_IS_HOST", addr::LOBBY_HOST_IS_HOST.0)
+        (e.name, e.rva),
+        ("LOBBY_HOST_IS_HOST", addr::LOBBY_HOST_IS_HOST)
     );
     assert!(img.report_redirects(&|_, _| None).is_ok());
 }
@@ -46,10 +46,8 @@ fn xref_image() -> Vec<u8> {
     text[0x180..0x180 + NEEDLE.len()].copy_from_slice(NEEDLE);
     text[0x1A0..0x1A0 + NEEDLE.len()].copy_from_slice(NEEDLE);
     let spec = Spec {
-        text,
         exports: vec![(CODE_IN_DATA.to_vec(), 0x1000)],
-        exception_directory: Some((0x1100, 12)),
-        ..Spec::default()
+        ..Spec::with_pdata(text, 1)
     };
     build(&spec, pe::Layout::File).bytes
 }
@@ -146,12 +144,7 @@ fn pdata_image() -> Vec<u8> {
     put_runtime_function(&mut text, 0x1100, a);
     put_runtime_function(&mut text, 0x110C, (0x1040, 0x1080, 0x1180));
     put_runtime_function(&mut text, 0x1118, (0x1080, 0x10A0, 0x1190));
-    let spec = Spec {
-        text,
-        exception_directory: Some((0x1100, 36)),
-        ..Spec::default()
-    };
-    build(&spec, pe::Layout::File).bytes
+    build(&Spec::with_pdata(text, 3), pe::Layout::File).bytes
 }
 
 fn put_codes(text: &mut [u8], rva: u32, codes: &[[u8; 2]]) {
@@ -187,12 +180,7 @@ fn a_prologue_that_only_saves_registers_is_not_inside_the_prologue() {
     put_runtime_function(&mut text, 0x110C, d);
     put_runtime_function(&mut text, 0x1118, c);
     put_runtime_function(&mut text, 0x1124, e);
-    let spec = Spec {
-        text,
-        exception_directory: Some((0x1100, 48)),
-        ..Spec::default()
-    };
-    let bytes = build(&spec, pe::Layout::File).bytes;
+    let bytes = build(&Spec::with_pdata(text, 4), pe::Layout::File).bytes;
     let img = Image::parse(&bytes).unwrap();
     let v = |fault, resume| verdict(&img.site(fault), &img.site(resume));
     assert_eq!(v(0x1084, 0x1090), Verdict::SameFunction);
@@ -303,14 +291,11 @@ fn verify_redirects_flags_cross_function_resume() {
 fn unreadable_unwind_info_is_unverifiable_with_the_table_facts() {
     let mut text = vec![0xCCu8; 0x200];
     text[0x180] = 0xF7;
+    text[0x10..0x17].copy_from_slice(&[0x48, 0x8D, 0x0D, 0x89, 0x01, 0x00, 0x00]);
+    text[0x1A0..][..NEEDLE.len()].copy_from_slice(NEEDLE);
     put_runtime_function(&mut text, 0x1100, (0x1000, 0x1040, 0x1180));
     put_runtime_function(&mut text, 0x110C, (0x1040, 0x1080, 0x1180));
-    let spec = Spec {
-        text,
-        exception_directory: Some((0x1100, 24)),
-        ..Spec::default()
-    };
-    let bytes = build(&spec, pe::Layout::File).bytes;
+    let bytes = build(&Spec::with_pdata(text, 2), pe::Layout::File).bytes;
     let img = Image::parse(&bytes).unwrap();
     let v = |fault, resume| verdict(&img.site(fault), &img.site(resume));
     let Verdict::Unverifiable(same) = v(0x1010, 0x1020) else {
@@ -325,6 +310,11 @@ fn unreadable_unwind_info_is_unverifiable_with_the_table_facts() {
         "{two}"
     );
     assert_eq!(img.function_of(0x1010), None);
+    let report = img.report_string("needle string");
+    assert!(
+        report.contains("insn 0x0001010  function unknown\n"),
+        "{report}"
+    );
 }
 
 fn encrypted_image() -> Vec<u8> {
@@ -337,12 +327,7 @@ fn encrypted_image() -> Vec<u8> {
     let a = (0x1000, 0x1040, 0x1180);
     put_unwind_info(&mut text, 0x1180, 0, None);
     put_runtime_function(&mut text, 0x1100, a);
-    let spec = Spec {
-        text,
-        exception_directory: Some((0x1100, 12)),
-        ..Spec::default()
-    };
-    build(&spec, pe::Layout::File).bytes
+    build(&Spec::with_pdata(text, 1), pe::Layout::File).bytes
 }
 
 #[test]
@@ -424,7 +409,7 @@ fn only_a_same_frame_verdict_is_counted_as_the_same_function() {
 }
 
 #[test]
-fn instruction_starts_come_from_objdump_lines() {
+fn an_instruction_start_has_only_decoded_code_before_it() {
     let out = "\n\
         x.exe:     file format pei-x86-64\n\
         \n\
@@ -433,14 +418,17 @@ fn instruction_starts_come_from_objdump_lines() {
         0000000140001000 <.text>:\n\
         \x20  140001000:\tsub    rsp,0x28\n\
         \x20  140001004:\tlea    rcx,[rip+0x179]\n\
-        \x20  14000100b:\t(bad)\n";
-    let (starts, bad) = instruction_starts(out, u64::MAX);
-    assert_eq!(starts, vec![0x1_4000_1000, 0x1_4000_1004, 0x1_4000_100B]);
-    assert!(bad);
-    let upto = (vec![0x1_4000_1000, 0x1_4000_1004], false);
-    assert_eq!(instruction_starts(out, 0x1_4000_1004), upto);
-    assert!(instruction_starts("140001000:\t<unknown>\n", u64::MAX).1);
-    assert!(!instruction_starts("   140001000:\tret\n", u64::MAX).1);
+        \x20  14000100b:\t(bad)\n\
+        \x20  14000100c:\tret\n";
+    let lines: Vec<_> = objdump_lines(out).collect();
+    assert_eq!(lines[0], (0x1_4000_1000, "sub    rsp,0x28"));
+    assert_eq!(lines.len(), 4);
+    assert!(is_start(out, 0x1_4000_1000) && is_start(out, 0x1_4000_1004));
+    for not_a_start in [0x1_4000_0FFF, 0x1_4000_1002, 0x1_4000_100B, 0x1_4000_100C] {
+        assert!(!is_start(out, not_a_start), "{not_a_start:#x}");
+    }
+    assert!(!is_start("140001000:\t<unknown>\n", 0x1_4000_1000));
+    assert!(is_start("   140001000:\tret\n", 0x1_4000_1000));
 }
 
 #[test]

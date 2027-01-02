@@ -7,9 +7,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 const ASK_EVERY_S: u32 = 10;
 pub const PATIENCE_S: u32 = 120;
 
-/// Asks the way the window's X does, so the game saves and does not offer safe mode at its next
-/// start. A dialog is never closed, since that answers it with Cancel, and a game that stays open is
-/// ended, but never while it shows one.
+/// Asks the game to close, as its window's X does, and ends it after `patience_s` seconds in a row
+/// without a dialog. Never closes a dialog.
 pub fn close_game(patience_s: u32) {
     let mut second = 0;
     while second < patience_s {
@@ -34,7 +33,7 @@ pub fn close_game(patience_s: u32) {
     end_now();
 }
 
-/// Runs no exit handler and no DLL detach, so nothing can block it.
+/// Ends the process at once. Must run no exit handler and no DLL detach.
 pub fn end_now() -> ! {
     loop {
         // SAFETY: our own process pseudo-handle.

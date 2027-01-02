@@ -36,11 +36,10 @@ impl SessionAnswers {
     }
 
     pub fn set_not_asked(&mut self, key: &[u8]) {
-        if self.get(key).is_none() {
-            self.put(key, Answer::Deny, false, true);
-        }
+        self.put(key, Answer::Deny, false, true);
     }
 
+    /// When full, the oldest entry that was not asked goes first. Only an answer replaces an answer.
     fn put(&mut self, key: &[u8], answer: Answer, asked: bool, only_if_absent: bool) {
         if let Some(e) = self.entries.iter_mut().find(|e| e.key.as_slice() == key) {
             if !(only_if_absent && e.asked) {
@@ -50,7 +49,11 @@ impl SessionAnswers {
             return;
         }
         if self.entries.len() >= SESSION_CAP {
-            self.entries.remove(0);
+            let not_asked = self.entries.iter().position(|e| !e.asked);
+            if not_asked.is_none() && !asked {
+                return;
+            }
+            self.entries.remove(not_asked.unwrap_or(0));
         }
         self.entries.push(SessionEntry {
             key: key.to_vec(),

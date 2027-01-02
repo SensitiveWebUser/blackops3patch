@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-#![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod arxan;
 #[cfg(test)]
@@ -8,7 +7,7 @@ mod attacks;
 #[cfg(windows)]
 pub mod close_game;
 pub mod config_watch;
-#[cfg(feature = "devdump")]
+#[cfg(any(test, feature = "devdump"))]
 pub mod devdump;
 pub mod exceptions;
 pub mod exports;
@@ -29,8 +28,17 @@ pub mod paths;
 pub mod protections;
 pub mod report;
 pub mod settings;
+mod slots;
 pub mod state;
 pub mod steam;
+#[cfg(test)]
+#[cfg(windows)]
+mod test_child;
+#[cfg(test)]
+#[cfg(windows)]
+mod test_window;
+#[cfg(test)]
+use contracts::test_dir;
 
 #[cfg(windows)]
 pub fn log_target() -> &'static logging::Logger<logging::FileSink, logging::SystemClock> {

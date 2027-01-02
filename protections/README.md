@@ -20,8 +20,11 @@ activity = "summary"                 # startup | summary | each | none
 ```
 
 - `rust` and `tests` are `path#item`, relative to the repository root.
-- `attack` is the listed test that sends the hostile input and shows it stopped, and a normal one let
-  through. Protections that take no input give `no_attack = "why"` instead.
+- `attack` is the test that sends the hostile input and shows it stopped, and a normal one let through.
+  Do not repeat it in `tests`. When no test can send that input, give `no_attack = "why"` instead: the
+  protection takes no input, or only the running game executes it.
+- `like = "EXC-001"` adds that entry's `rust` and `tests`, and its `attack` or `no_attack` when this entry
+  gives neither. The entry it names has no `like` itself.
 - `stage`, `default_mode` and `lock` go together, and only on a protection with a row in `registry.rs`,
   which must match. `off` is only for a beta.
 - Describe the kind of input, never how to build it. Addresses do not belong here.
@@ -31,8 +34,8 @@ activity = "summary"                 # startup | summary | each | none
 | Value | For |
 | --- | --- |
 | `startup` | Something done once at install |
-| `summary` | Frequent checks, counted and logged every few seconds |
-| `each` | Rare checks, one line per call |
+| `summary` | Frequent checks, counted. Logged within seconds when the kind of result changes, otherwise once a minute. A stable check that only passes waits for the return to the menus or 10 minutes |
+| `each` | Rare checks, one line per call, at most one a second per protection |
 | `none` | Nothing to log; `activity_reason` says why |
 
 `summary` and `each` need a record in `crates/blackops3patch/src/protections/activity.rs`.
@@ -44,5 +47,5 @@ cargo xtask protections         # check the manifests and print the list
 cargo xtask protections --run   # also run every listed test
 ```
 
-The check fails when a listed function or test does not exist, a test is ignored, an entry and its
-registry, activity or checklist row disagree, or a field is missing or unknown.
+The check fails when a listed function or test does not exist, a test is ignored or only compiles on
+Windows, an entry and its registry, activity or checklist row disagree, or a field is missing or unknown.

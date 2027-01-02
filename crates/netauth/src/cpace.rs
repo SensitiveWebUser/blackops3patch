@@ -11,6 +11,8 @@ use curve25519_dalek::traits::IsIdentity;
 use sha2::{Digest, Sha512};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::keys::redacted_debug;
+
 pub const DSI: &[u8] = b"CPaceRistretto255";
 pub const CI: &[u8] = b"bo3p net v2";
 
@@ -128,16 +130,6 @@ impl fmt::Debug for Public {
     }
 }
 
-macro_rules! redacted_debug {
-    ($($t:ty),*) => {$(
-        impl fmt::Debug for $t {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("<redacted>")
-            }
-        }
-    )*};
-}
-
 redacted_debug!(Generator, Scalar32, SharedK, Isk);
 
 pub fn public(y: &Scalar32, g: &Generator) -> Public {
@@ -153,7 +145,7 @@ pub enum CpaceError {
 
 pub struct SharedK(Zeroizing<[u8; 32]>);
 
-/// The draft's `scalar_mult_vfy`: refuses an undecodable value and an identity result.
+/// Refuses an undecodable value and an identity result.
 pub fn shared(y: &Scalar32, peer: &Public) -> Result<SharedK, CpaceError> {
     let p = CompressedRistretto(peer.0)
         .decompress()
@@ -176,7 +168,6 @@ impl Isk {
     }
 }
 
-/// `ISK = SHA-512(lv_cat(DSI || "_ISK", sid, K) || transcript_ir(Y_a, AD_a, Y_b, AD_b))`.
 pub fn isk(sid: &[u8], k: &SharedK, ya: &Public, ada: &[u8], yb: &Public, adb: &[u8]) -> Isk {
     let mut h = Sha512::new();
     put_lv(&mut h, &[DSI, b"_ISK"]);
@@ -188,7 +179,7 @@ pub fn isk(sid: &[u8], k: &SharedK, ya: &Public, ada: &[u8], yb: &Public, adb: &
     out
 }
 
-/// The session id from each side's own view of who talks to whom, so a wrong peer diverges.
+/// The session id. Each side passes its own view of who is the initiator and who the responder.
 pub fn sid(xuid_i: u64, xuid_r: u64, idx_i: u32) -> [u8; 24] {
     let mut out = [0u8; 24];
     for (dst, src) in out.iter_mut().zip(
@@ -218,34 +209,13 @@ impl SharedK {
 }
 
 #[cfg(test)]
-impl Isk {
-    pub fn expose(&self) -> [u8; 64] {
-        *self.0
-    }
-}
-
-#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
-    struct ExtendSink<'a, E: Extend<u8>>(&'a mut E);
-
-    impl<E: Extend<u8>> Sink for ExtendSink<'_, E> {
+    impl Sink for Vec<u8> {
         fn put(&mut self, b: &[u8]) {
-            self.0.extend(b.iter().copied());
+            self.extend_from_slice(b);
         }
-    }
-
-    fn prepend_len(data: &[u8], out: &mut impl Extend<u8>) {
-        put_lv(&mut ExtendSink(out), &[data]);
-    }
-
-    fn lv_cat(parts: &[&[u8]], out: &mut impl Extend<u8>) {
-        put_lv_cat(&mut ExtendSink(out), parts);
-    }
-
-    fn generator_string(prs: &[u8], ci: &[u8], sid: &[u8], out: &mut impl Extend<u8>) {
-        put_generator_string(&mut ExtendSink(out), prs, ci, sid);
     }
 
     pub(crate) fn hex(s: &str) -> Vec<u8> {
@@ -306,17 +276,17 @@ pub(crate) mod tests {
         let cases: [(Vec<u8>, &str); 2] = [(vec![], "00"), (b"1234".to_vec(), "0431323334")];
         for (input, want) in cases {
             let mut out = Vec::new();
-            prepend_len(&input, &mut out);
+            put_lv(&mut out, &[&input]);
             assert_eq!(out, hex(want));
         }
         let r127: Vec<u8> = (0..127u8).collect();
         let mut out = Vec::new();
-        prepend_len(&r127, &mut out);
+        put_lv(&mut out, &[&r127]);
         assert_eq!(out[0], 0x7f);
         assert_eq!(&out[1..], &r127[..]);
         let r128: Vec<u8> = (0..128u8).collect();
         let mut out = Vec::new();
-        prepend_len(&r128, &mut out);
+        put_lv(&mut out, &[&r128]);
         assert_eq!(&out[..2], &[0x80, 0x01]);
         assert_eq!(&out[2..], &r128[..]);
         assert_eq!(leb128(usize::MAX).1, 10);
@@ -325,45 +295,27 @@ pub(crate) mod tests {
     #[test]
     fn lv_cat_vector() {
         let mut out = Vec::new();
-        lv_cat(&[b"1234", b"5", b"", b"678"], &mut out);
+        put_lv_cat(&mut out, &[b"1234", b"5", b"", b"678"]);
         assert_eq!(out, hex("043132333401350003363738"));
     }
 
     #[test]
     fn transcript_ir_vectors() {
         let mut out = Vec::new();
-        put_transcript_ir(
-            &mut ExtendSink(&mut out),
-            b"123",
-            b"PartyA",
-            b"234",
-            b"PartyB",
-        );
+        put_transcript_ir(&mut out, b"123", b"PartyA", b"234", b"PartyB");
         assert_eq!(out, hex("03313233065061727479410332333406506172747942"));
         let mut out = Vec::new();
-        put_transcript_ir(
-            &mut ExtendSink(&mut out),
-            b"3456",
-            b"PartyA",
-            b"2345",
-            b"PartyB",
-        );
+        put_transcript_ir(&mut out, b"3456", b"PartyA", b"2345", b"PartyB");
         assert_eq!(out, hex("043334353606506172747941043233343506506172747942"));
         let mut out = Vec::new();
-        put_transcript_ir(
-            &mut ExtendSink(&mut out),
-            &hex(B3_YA),
-            b"ADa",
-            &hex(B3_YB),
-            b"ADb",
-        );
+        put_transcript_ir(&mut out, &hex(B3_YA), b"ADa", &hex(B3_YB), b"ADb");
         assert_eq!(out, hex(B3_TRANSCRIPT));
     }
 
     #[test]
     fn draft_b3_generator_string_and_hash() {
         let mut out = Vec::new();
-        generator_string(B3_PRS, &hex(B3_CI), &hex(B3_SID), &mut out);
+        put_generator_string(&mut out, B3_PRS, &hex(B3_CI), &hex(B3_SID));
         assert_eq!(out.len(), 172);
         assert_eq!(out, hex(B3_GEN_STRING));
         let digest: [u8; 64] = Sha512::digest(&out).into();
@@ -406,7 +358,7 @@ pub(crate) mod tests {
             &Public(hex32(B3_YB)),
             b"ADb",
         );
-        assert_eq!(i.expose().to_vec(), hex(B3_ISK));
+        assert_eq!(i.bytes().to_vec(), hex(B3_ISK));
     }
 
     #[test]
@@ -497,14 +449,14 @@ pub(crate) mod tests {
         let k2 = shared(&ya, &Public(hex32(B3_YA))).unwrap();
         let (pa, pb) = (Public(hex32(B3_YA)), Public(hex32(B3_YB)));
         let sid = hex(B3_SID);
-        let base = isk(&sid, &k, &pa, b"ADa", &pb, b"ADb").expose();
+        let base = *isk(&sid, &k, &pa, b"ADa", &pb, b"ADb").bytes();
         let variants = [
-            isk(&sid[1..], &k, &pa, b"ADa", &pb, b"ADb").expose(),
-            isk(&sid, &k2, &pa, b"ADa", &pb, b"ADb").expose(),
-            isk(&sid, &k, &pb, b"ADa", &pa, b"ADb").expose(),
-            isk(&sid, &k, &pa, b"ADb", &pb, b"ADa").expose(),
-            isk(&sid, &k, &pa, b"AD", &pb, b"aADb").expose(),
-            isk(&sid, &k, &pa, b"ADa", &pb, b"").expose(),
+            *isk(&sid[1..], &k, &pa, b"ADa", &pb, b"ADb").bytes(),
+            *isk(&sid, &k2, &pa, b"ADa", &pb, b"ADb").bytes(),
+            *isk(&sid, &k, &pb, b"ADa", &pa, b"ADb").bytes(),
+            *isk(&sid, &k, &pa, b"ADb", &pb, b"ADa").bytes(),
+            *isk(&sid, &k, &pa, b"AD", &pb, b"aADb").bytes(),
+            *isk(&sid, &k, &pa, b"ADa", &pb, b"").bytes(),
         ];
         for v in variants {
             assert_ne!(v, base);

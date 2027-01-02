@@ -24,8 +24,8 @@ pub struct Entry {
 }
 
 macro_rules! address_table {
-    ($( $(#[$doc:meta])* $name:ident = $rva:literal, $kind:ident, $area:literal; )*) => {
-        $( $(#[$doc])* pub const $name: Rva = Rva($rva); )*
+    ($( $name:ident = $rva:literal, $kind:ident, $area:literal; )*) => {
+        $( pub const $name: Rva = Rva($rva); )*
         pub const ALL: &[Entry] = &[
             $( Entry { name: stringify!($name), rva: $name, kind: Kind::$kind, area: $area } ),*
         ];
@@ -70,7 +70,7 @@ address_table! {
     LOBBY_MSG_RW_PREP_READ_DATA = 0x1EE9E30, Function, "net";
     LOBBY_MSG_RW_PACKAGE_ARRAY_START = 0x1EE9BA0, Function, "net";
     LOBBY_MSG_RW_PACKAGE_BOOL = 0x1EE9C20, Function, "net";
-    LOBBY_MSG_RW_PACKAGE_ELEMENT = 0x1EE9C60, Function, "net";
+    LOBBY_MSG_RW_PACKAGE_ELEMENT = 0x1EE9C60, Hook, "net";
     LOBBY_MSG_RW_PACKAGE_FLOAT = 0x1EE9CD0, Function, "net";
     LOBBY_MSG_RW_PACKAGE_GLOB = 0x1EE9CF0, Function, "net";
     LOBBY_MSG_RW_PACKAGE_SHORT = 0x1EE9D40, Function, "net";
@@ -467,13 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn names_are_unique_and_each_rva_has_one_name() {
-        let mut names: Vec<&str> = ALL.iter().map(|e| e.name).collect();
-        names.sort_unstable();
-        let before = names.len();
-        names.dedup();
-        assert_eq!(names.len(), before, "a name is declared twice");
-
+    fn each_rva_has_one_name() {
         let mut rvas: Vec<u32> = ALL.iter().map(|e| e.rva.0).collect();
         rvas.sort_unstable();
         for w in rvas.windows(2) {

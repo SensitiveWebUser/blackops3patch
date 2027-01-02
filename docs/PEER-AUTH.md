@@ -104,7 +104,9 @@ I (initiator)                                R (responder)
 - **Rekey:** at counter 0x7000_0000 a new handshake starts. The old session still receives for 2 seconds.
 - **Lost session:** if a peer that has been silent for 10 seconds leaves a send unanswered for 500 ms,
   a new handshake starts. Recent instant messages are kept and sent again under the new session.
-  Received packets alone never start a handshake.
+  A received packet makes this side start a handshake in one case only: a game packet with an unknown
+  session index, from the address of a known player with no verified packet in the last 10 seconds. At most
+  once every 5 seconds per player, within the normal limits.
 
 ## 4. Sessions
 
@@ -114,8 +116,9 @@ peer's proven addresses and the password generation used.
 
 - **Member** sessions belong to the host, players in the lobby and the host being joined. Everyone else
   is a **Query** session, such as a lobby being browsed.
-- At most 64 sessions, 24 of them Query, so strangers cannot push out members. An idle session closes
-  after 10 minutes.
+- At most 64 sessions, 24 of them Query, so strangers cannot push out members. A Member the lobby stops
+  listing becomes Query after 30 seconds. For 30 more, sessions that others start cannot push it out.
+  An idle session closes after 10 minutes.
 - **Password change:** the previous password is kept so that current members can rekey. Query sessions
   close, and handshakes in progress with strangers stop.
 
@@ -157,6 +160,9 @@ control  : 'C' | ctl u8 | idx u32 | counter u32 | len u16 (= 8) | token
 
 A rejected packet is dropped and the next one is read, with a bound per call so a flood cannot stall a
 frame. Cheap checks come first, so most forgeries cost no tag computation.
+
+A command to the server must come as its own packet. Inside another message it is refused, and the next
+message is read.
 
 ## 6. Address proof
 
@@ -206,9 +212,13 @@ each. When 128 identities are failing at once, only known peers may start a hand
 
 ## 9. When it cannot start
 
-Every hook in `hooks::AUTH_SET` and `hooks::ONLINE_EXTRA`, the Steam replacements and the worker are
-needed. If any is missing, authentication is unavailable for the session: remote input is dropped, the
-player is told once, and campaign, offline and split-screen still work.
+Every hook in `hooks::AUTH_SET` and `hooks::ONLINE_EXTRA`, every byte patch in `hooks::ONLINE_PATCHES`,
+the Steam replacements and the worker are needed. If any is missing, authentication is unavailable for the
+session: remote input is dropped, the player is told once, and campaign, offline and split-screen still
+work.
+
+While the settings file is there but was not read yet, authentication has not started: remote input is dropped
+in the same way, and it starts once the settings, with the password, are in force.
 
 A failed join shows one message, at most once a minute:
 
@@ -220,6 +230,8 @@ A failed join shows one message, at most once a minute:
 | Too many attempts | Could not join: too many attempts. Wait a moment and try again. |
 | Anything else | Could not join: authentication with the host failed. |
 
+When the host started the handshake, a password that does not match also shows the last text.
+
 With `debuglog=1`, `auth:` lines give refusal kinds and counts every 5 seconds, never a key, tag, Steam
 ID, address or password.
 
@@ -228,15 +240,18 @@ ID, address or password.
 A stock dedicated server cannot answer a handshake. With `allowdedicatedservers=1` (the default), the
 server address the player typed in a `connect` or `reconnect` command is exempt:
 
-- Only that one address and port, and only as a literal `a.b.c.d` or `a.b.c.d:port`. Nothing a remote
-  party sends can create, widen or extend the exemption.
+- Only that one IPv4 address, on the game's Demonware transport and on any port. It must be typed as a
+  literal `a.b.c.d` or `a.b.c.d:port`. Nothing a remote party sends can create, widen or extend the
+  exemption.
 - An address or Steam ID known to belong to a player is never exempt.
 - Instant messages are exempt only for the one game-server Steam ID the join asks. Until the client
   reaches the server, only its info response is accepted.
+- It speaks only as itself: a fragment from it that names a player as the sender is refused.
 - That server's lobby messages pass friends-only and privacy mode. No other game-server ID's do.
 - Its out-of-band commands are limited to the ones a server needs. Every other protection still applies.
 - It ends when the client disconnects, connects elsewhere or joins another lobby, when the setting is
-  turned off, or 30 seconds after a `connect` that leads nowhere.
+  turned off, or when the `connect` leads nowhere: after 30 seconds, or 10 minutes once the client has
+  asked to join the server's lobby.
 
 ## 11. Vouching
 
@@ -246,10 +261,11 @@ connection. A player it should let through is therefore announced to the host fi
 - **A friend of someone in the game.** When a friend asks a player for the details of a lobby someone else
   hosts, that player's patch sends the host one instant message of a private type, sealed like any other.
   Its body is the friend's Steam ID, 8 bytes. It goes to each host at most once per 5 seconds for each
-  friend.
-- **A friend's party.** The host reads the members from the friend's own join request.
+  friend. A player whose patch is too old to send it cannot bring friends.
+- **A friend's party.** The host reads the members from the friend's own join request. Nobody else's request
+  brings a party.
 
-The host takes the first only from a player in a lobby it hosts, at most 4 at a time from each. A record
-covers one player ID, lasts 30 seconds, and there are at most 18. It allows the connection and nothing
-else: the handshake, the password and every other protection still apply. Vouched players cannot vouch for
-others until they are in the lobby.
+The host takes the first only from a player in a lobby it hosts, at most 4 in 30 seconds from each: a fifth is
+refused. A record covers one player ID and who vouched for it, and there are at most 90. It lasts 30 seconds and
+allows the connection, nothing else: the handshake, the password and every other protection still apply.
+Vouched players cannot vouch for others until they are in the lobby.

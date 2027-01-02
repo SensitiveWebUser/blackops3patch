@@ -13,8 +13,7 @@ static TOO_LONG: [u8; CONFIGSTRING_BUFFER_LEN + 1] = {
     text
 };
 
-/// A refused store ends the connection: the reader never checks its run, so skipping the store
-/// would leave the game thread counting through up to 2^32 of them.
+/// A Block never skips the store: it stores a text too long to fit, which ends the connection.
 pub fn store_config_string_filter(
     index: i32,
     text: *const c_char,
@@ -40,7 +39,7 @@ pub use sys::hk_cl_store_config_string;
 mod sys {
     use super::*;
     use crate::protections::net::configstring_index::ConfigStringIndex;
-    use crate::protections::{LiveTelemetry, check, registry};
+    use crate::protections::{LiveTelemetry, gate};
 
     // NET-046: A host writing past the config-string arrays.
     pub unsafe extern "system" fn hk_cl_store_config_string(
@@ -53,10 +52,45 @@ mod sys {
         store_config_string_filter(
             index,
             text,
-            |i| check::<ConfigStringIndex>(&registry::NET_046, i, &LiveTelemetry),
-            // SAFETY: trampoline call with an index and a NUL-terminated text the sink accepts.
+            |i| gate::<ConfigStringIndex>(i, &LiveTelemetry),
+            // SAFETY: trampoline call; the index is inside the arrays and the text NUL-terminated.
             |i, t| unsafe { original(i, t) },
         )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::protections::recording::serial;
+        use core::ffi::CStr;
+        use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering::Relaxed};
+        use game_data::caps::CONFIGSTRINGS;
+
+        static INDEX: AtomicI32 = AtomicI32::new(0);
+        static LENGTH: AtomicUsize = AtomicUsize::new(0);
+
+        unsafe extern "system" fn store(index: i32, text: *const c_char) -> *const c_char {
+            INDEX.store(index, Relaxed);
+            // SAFETY: the hook hands on a literal or its own static text.
+            LENGTH.store(unsafe { CStr::from_ptr(text) }.count_bytes(), Relaxed);
+            text
+        }
+
+        #[test]
+        fn the_hook_stores_an_index_in_range_and_else_the_text_that_ends_the_connection() {
+            let _serial = serial();
+            let _original = CL_STORE_CONFIG_STRING.stand_in(store);
+            let text = c"text";
+            for (index, want) in [
+                (CONFIGSTRINGS - 1, (CONFIGSTRINGS - 1, 4)),
+                (CONFIGSTRINGS, (0, CONFIGSTRING_BUFFER_LEN)),
+            ] {
+                // SAFETY: a literal.
+                let got = unsafe { hk_cl_store_config_string(index, text.as_ptr()) };
+                assert_eq!((INDEX.load(Relaxed), LENGTH.load(Relaxed)), want, "{index}");
+                assert_eq!(got == text.as_ptr(), index < CONFIGSTRINGS, "{index}");
+            }
+        }
     }
 }
 
@@ -64,7 +98,8 @@ mod sys {
 mod tests {
     use super::*;
     use crate::protections::net::configstring_index::{ConfigStringIndex, MAX_CONFIGSTRINGS};
-    use crate::protections::{CountOnly, Lock, Mode, Stage, Switch, check};
+    use crate::protections::recording::switch;
+    use crate::protections::{CountOnly, Mode, check};
     use core::ffi::CStr;
 
     struct Sink {
@@ -93,8 +128,7 @@ mod tests {
         }
 
         fn call(&mut self, index: i32, mode: Mode) -> Result<(), Disconnected> {
-            let sw = Switch::new("NET-046", Stage::Beta, Mode::Enforce, Lock::Free);
-            let _ = sw.set(mode);
+            let sw = switch("NET-046", mode);
             let mut result = Ok(());
             store_config_string_filter(
                 index,

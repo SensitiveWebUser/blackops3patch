@@ -56,7 +56,7 @@ mod sys {
         let input = paragon_icon_input(
             mode,
             id,
-            // SAFETY: called only for an id in 0..64, for which the lookup reads inside the table.
+            // SAFETY: the id is in 0..64, and the lookup itself returns null for a bad mode.
             |m, i| lookup.map_or(0, |f| unsafe { f(m, i) } as usize),
             table,
         );
@@ -146,6 +146,40 @@ mod tests {
         assert_eq!(past.record, Some(64));
         let null = paragon_icon_input(1, 0, |_, _| 0, Some(TABLE));
         assert_eq!(null.record, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_icon_is_null_and_never_reaches_the_game() {
+        use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        static RAN: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "system" fn image(_: i32, _: i32, _: *mut *mut c_void) {
+            RAN.fetch_add(1, SeqCst);
+        }
+        unsafe extern "system" fn name(_: i32, _: i32) -> *const c_char {
+            RAN.fetch_add(1, SeqCst);
+            c"icon".as_ptr()
+        }
+        let refuses = |what: &str| {
+            for id in [-1, 64, 255] {
+                let mut out = core::ptr::dangling_mut::<c_void>();
+                // SAFETY: `out` is null or writable, and the fakes read no argument.
+                let name = unsafe {
+                    hk_paragon_icon_get_image(1, id, &mut out);
+                    hk_paragon_icon_get_image(1, id, core::ptr::null_mut());
+                    hk_paragon_icon_get_name(1, id)
+                };
+                assert!(out.is_null() && name.is_null(), "{id}, {what}");
+            }
+        };
+        let originals = (
+            PARAGON_ICON_IMAGE.stand_in(image),
+            PARAGON_ICON_NAME.stand_in(name),
+        );
+        refuses("hooked");
+        drop(originals);
+        refuses("no original");
+        assert_eq!(RAN.load(SeqCst), 0);
     }
 
     #[test]

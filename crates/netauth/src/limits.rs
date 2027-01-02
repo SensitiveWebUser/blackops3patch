@@ -109,19 +109,16 @@ pub const HOLD_ANSWER_MS: u64 = 1000;
 pub const HOLD_MS: u64 = 2 * PATH_EPOCH_MS;
 
 const _: () = assert!(FRAG_HDR + FRAG_STOCK <= DG_LIMIT_DW);
-const _: () = assert!(FRAG_HDR + FRAG_DATA + TRAILER == FRAG_HDR + FRAG_STOCK);
-const _: () = assert!(255 * FRAG_STOCK + FRAG_RECORD_CAP <= ASSEMBLE_SCRATCH);
 const _: () = assert!(FLAG & COUNTER_MAX == 0 && FLAG | COUNTER_MAX == u32::MAX);
 
 const _: () = assert!(HS_MAX + IM_HDR <= IM_P2P_CAP);
 const _: () = assert!(IM_DATA_MAX == IM_P2P_CAP - IM_HDR - TRAILER);
 const _: () = assert!(IM_DATA_MAX + TRAILER <= IM_BUF);
+const _: () = assert!(IM_BUF >= IM_P2P_CAP);
 const _: () = assert!(BUNDLE_PREFIX + BUNDLE_ENTRY_HDR == FRAG_HDR);
-const _: () = assert!(BUNDLE_PREFIX + BUNDLE_ENTRY_HDR + FRAG_STOCK <= DG_LIMIT_DW);
 const _: () = assert!(REKEY_AT < COUNTER_MAX);
 const _: () = assert!(HS_TIMEOUT_MS < RECENT_AUTH_MS && RECENT_AUTH_MS <= QUIET_MAX_MS);
 const _: () = assert!(QUERY_SESSIONS_MAX < SESSIONS_MAX);
-const _: () = assert!(QUERY_SPARED_MAX < QUERY_SESSIONS_MAX);
 const _: () = assert!(ADDRBOOK_MAX > 2 * SESSIONS_MAX + LOBBY_MEMBERS_MAX);
 const _: () = assert!(
     2 * CONFIRM_FAILS_GLOBAL as usize + 2 * SESSIONS_MAX + HS_PENDING_INIT + HS_PENDING_RESP

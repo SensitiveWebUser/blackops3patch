@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
+use game_data::layout::netadr;
 use netauth_engine::engine::Engine;
 use netauth_engine::event::{DropWhy, Nick, PacketCount};
-use netauth_engine::testkit::fixture::{Glue, TestEnv};
+use netauth_engine::testkit::fixture::{Glue, TestEnv, raw};
 
 use super::dedicated::{self, Record};
 
@@ -19,6 +20,18 @@ pub(super) fn test_env(local: u64) -> TestEnv {
     let mut env = TestEnv::new(local);
     env.glue = DLL_GLUE;
     env
+}
+
+pub(super) fn dw_raw(ip: [u8; 4]) -> [u8; netadr::SIZE] {
+    raw(u32::from_be_bytes(ip), 0, netadr::TYPE_DEMONWARE)
+}
+
+pub(super) fn loopback() -> [u8; netadr::SIZE] {
+    raw(0x0A00_0000, 3074, netadr::TYPE_LOOPBACK)
+}
+
+pub(crate) const fn steam_id(account_type: u64, n: u32) -> u64 {
+    (1 << 56) | (account_type << 52) | (1 << 32) | n as u64
 }
 
 pub(super) fn label(e: &Engine, peer: u64, n: u32) -> Nick {
@@ -39,7 +52,7 @@ pub(super) fn dropped(env: &TestEnv) -> Vec<(Nick, DropWhy)> {
 
 pub(super) fn global_engine() -> MutexGuard<'static, ()> {
     static SERIAL: Mutex<()> = Mutex::new(());
-    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::state::locked(&SERIAL)
 }
 
 pub(super) struct GlobalDedicated {
@@ -49,7 +62,7 @@ pub(super) struct GlobalDedicated {
 pub(super) fn global_dedicated() -> GlobalDedicated {
     static SERIAL: Mutex<()> = Mutex::new(());
     GlobalDedicated {
-        _serial: SERIAL.lock().unwrap_or_else(PoisonError::into_inner),
+        _serial: crate::state::locked(&SERIAL),
     }
 }
 

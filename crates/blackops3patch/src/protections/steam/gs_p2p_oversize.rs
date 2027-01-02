@@ -33,17 +33,13 @@ impl Protection for GsP2pOversize {
 
     // STEAM-032: Oversized P2P packets that freeze a host.
     fn inspect(i: &GsP2pInput) -> Option<Evidence<GsP2pClass>> {
-        (!fits_gs_p2p_buffer(i.size)).then_some(Evidence {
-            class: GsP2pClass::Oversize,
-            value: None,
-        })
+        (!fits_gs_p2p_buffer(i.size)).then_some(Evidence::of(GsP2pClass::Oversize))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
     use proptest::prelude::*;
 
     #[test]
@@ -68,19 +64,9 @@ mod tests {
         assert_eq!(GS_P2P_BUF, 0x1000);
     }
 
-    #[test]
-    fn class_name_is_fixed() {
-        assert_eq!(GsP2pClass::Oversize.name(), "gs-p2p-oversize");
-    }
-
-    #[test]
-    fn steam_032_switch_matches_id() {
-        assert_eq!(GsP2pOversize::switch().id(), GsP2pOversize::ID);
-    }
-
     proptest! {
         #[test]
-        fn steam_032_flags_exactly_what_the_pump_cannot_read(size in any::<u32>()) {
+        fn steam_032_flags_exactly_what_the_pump_cannot_read(size in prop_oneof![0..0x2000u32, any::<u32>()]) {
             let flagged = GsP2pOversize::inspect(&GsP2pInput { size }).is_some();
             prop_assert_eq!(flagged, size >= 0x1000);
         }

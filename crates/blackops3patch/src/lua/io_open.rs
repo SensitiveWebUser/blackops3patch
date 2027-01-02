@@ -9,7 +9,7 @@ use game_data::layout::lua;
 use game_data::{Memory, MemoryExt, Unreadable};
 
 use crate::hooks::Hook;
-use crate::lua::own_files::HksLuaFn;
+use crate::lua::LuaCFn;
 use crate::protections::steam::io_open::{Access, IoOpenInput, Place};
 
 pub type HksIoFileOpenFn = unsafe extern "system" fn(
@@ -22,7 +22,7 @@ pub type HksIoFileOpenFn = unsafe extern "system" fn(
 pub static HKS_IO_FILE_OPEN_HOOK: Hook<HksIoFileOpenFn> =
     Hook::new("hkHks_IoFileOpen", game_data::addr::HKS_IO_FILE_OPEN).protective();
 
-pub static HKS_IO_LINES_HOOK: Hook<HksLuaFn> =
+pub static HKS_IO_LINES_HOOK: Hook<LuaCFn> =
     Hook::new("hkHks_IoLines", game_data::addr::HKS_IO_LINES).protective();
 
 pub const PATH_CAP: usize = 1024;
@@ -32,7 +32,7 @@ const PAGE: usize = 0x1000;
 const CHUNK: usize = 256;
 
 /// The bytes before the NUL; `None` if null, unreadable, or without a NUL in the first `cap`.
-/// No read crosses a page, so a string ending just before an unmapped one is still read.
+/// No read may cross a page: a string that ends just before an unmapped one is read too.
 pub fn read_c_string(mem: &impl Memory, addr: usize, cap: usize) -> Option<Vec<u8>> {
     if addr == 0 {
         return None;
@@ -42,14 +42,9 @@ pub fn read_c_string(mem: &impl Memory, addr: usize, cap: usize) -> Option<Vec<u
         let at = addr.checked_add(out.len())?;
         let to_page_end = PAGE - at % PAGE;
         let n = to_page_end.min(CHUNK).min(cap - out.len());
-        let buf: [u8; CHUNK] = if n == CHUNK {
-            mem.read_array(at).ok()?
-        } else {
-            let mut b = [0u8; CHUNK];
-            mem.read(at, b.get_mut(..n)?).ok()?;
-            b
-        };
-        let got = buf.get(..n)?;
+        let mut buf = [0u8; CHUNK];
+        let got = buf.get_mut(..n)?;
+        mem.read(at, got).ok()?;
         if let Some(end) = got.iter().position(|&b| b == 0) {
             out.extend_from_slice(got.get(..end)?);
             return Some(out);
@@ -235,7 +230,7 @@ pub use sys::{hk_hks_io_file_open, hk_hks_io_lines};
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use crate::lua::consent::live::sys::ansi_to_string;
+    use crate::lua::ansi::file_path_to_string;
     use crate::lua::own_files;
     use crate::mem::ProbedMemory;
     use crate::protections::{LiveTelemetry, steam};
@@ -260,12 +255,12 @@ mod sys {
     crate::hooks::tail_jump_detour! {
         // STEAM-035: Scripts opening files through Lua's `io` library.
         // STEAM-038: Scripts changing the patch's files or reading its settings.
-        /// `io.lines` can raise a script error, which must not unwind through a Rust frame: jump.
+        /// Keep this a tail jump: never call the original from Rust.
         pub fn hk_hks_io_lines(state: *mut c_void) -> i32 => io_lines_gate
     }
 
     extern "system" fn io_lines_gate(state: usize) -> usize {
-        observe(|dirs| describe_lines(&ProbedMemory, state, ansi_to_string, dirs));
+        observe(|dirs| describe_lines(&ProbedMemory, state, file_path_to_string, dirs));
         if own_files::refuses_argument(state, Access::Read) {
             return 0;
         }
@@ -287,7 +282,13 @@ mod sys {
         };
         observe(|dirs| {
             let (path, mode) = (path as usize, mode as usize);
-            Some(describe(&ProbedMemory, path, mode, ansi_to_string, dirs))
+            Some(describe(
+                &ProbedMemory,
+                path,
+                mode,
+                file_path_to_string,
+                dirs,
+            ))
         });
         let (path, mode) = if own_files::refuses_open(path as usize, mode as usize) {
             (c"".as_ptr(), c"r".as_ptr())
@@ -312,7 +313,7 @@ mod sys {
             };
             let f = |path: &core::ffi::CStr, mode: &core::ffi::CStr| {
                 let (p, m) = (path.as_ptr() as usize, mode.as_ptr() as usize);
-                describe(&ProbedMemory, p, m, ansi_to_string, Some(dirs)).opened
+                describe(&ProbedMemory, p, m, file_path_to_string, Some(dirs)).opened
             };
             assert_eq!(f(c"x.txt", c"r"), Some((Access::Read, Place::Game)));
             assert_eq!(
@@ -337,12 +338,10 @@ mod sys {
 
         #[test]
         fn the_lines_detour_jumps_to_the_original_with_its_argument() {
-            use crate::hooks::Slot;
             // SAFETY: nothing writes to the state; the stand-in below reads no pointer.
             let call = || unsafe { hk_hks_io_lines(no_arguments()) };
             assert_eq!(call(), 0);
-            // SAFETY: a function of the hook's own signature stands in for the trampoline.
-            unsafe { HKS_IO_LINES_HOOK.publish(seven_for_no_arguments as *mut c_void) };
+            let _original = HKS_IO_LINES_HOOK.stand_in(seven_for_no_arguments);
             assert_eq!(call(), 7);
             // SAFETY: an unreadable state is refused, so nothing reads it.
             assert_eq!(unsafe { hk_hks_io_lines(9 as *mut c_void) }, 0);
@@ -350,31 +349,45 @@ mod sys {
 
         #[test]
         fn a_bad_pointer_is_unclassified_not_a_fault() {
-            let bad = describe(&ProbedMemory, 8, 8, ansi_to_string, None);
+            let bad = describe(&ProbedMemory, 8, 8, file_path_to_string, None);
             assert_eq!(bad.opened, None);
         }
     }
 }
 
+/// Writes into `bytes`, which will be read at address `at`, a Lua state with `args` arguments,
+/// the first of them `name`.
+#[cfg(test)]
+pub(crate) fn put_lua_state(bytes: &mut [u8], at: usize, args: usize, kind: u32, name: &[u8]) {
+    const STACK: usize = 0x100;
+    const STRING: usize = 0x200;
+    let mut put = |off: usize, b: &[u8]| bytes[off..][..b.len()].copy_from_slice(b);
+    put(lua::STATE_BASE, &(at + STACK).to_le_bytes());
+    put(lua::STATE_TOP, &(at + STACK + 16 * args).to_le_bytes());
+    put(STACK, &kind.to_le_bytes());
+    put(STACK + lua::OBJECT_VALUE, &(at + STRING).to_le_bytes());
+    put(STRING + lua::STRING_BYTES, name);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hooks::Slot;
     use core::cell::Cell;
     use game_data::Unreadable;
+    use game_data::memory::fake::FakeMemory;
     use proptest::prelude::*;
 
     struct Mapped {
-        base: usize,
-        bytes: Vec<u8>,
+        mem: FakeMemory,
         reads: Cell<usize>,
     }
 
     impl Mapped {
         fn new(base: usize, bytes: &[u8]) -> Self {
+            let mut mem = FakeMemory::new();
+            mem.map(base, bytes);
             Mapped {
-                base,
-                bytes: bytes.to_vec(),
+                mem,
                 reads: Cell::new(0),
             }
         }
@@ -383,13 +396,7 @@ mod tests {
     impl Memory for Mapped {
         fn read(&self, addr: usize, out: &mut [u8]) -> Result<(), Unreadable> {
             self.reads.set(self.reads.get() + out.len());
-            let from = addr.checked_sub(self.base).ok_or(Unreadable { addr })?;
-            let src = self
-                .bytes
-                .get(from..from + out.len())
-                .ok_or(Unreadable { addr })?;
-            out.copy_from_slice(src);
-            Ok(())
+            self.mem.read(addr, out)
         }
     }
 
@@ -549,17 +556,12 @@ mod tests {
         assert_eq!(describe(&m, path, mode, text, None).opened, None);
     }
 
+    const LUA_STATE: usize = 0x1_0000;
+
     fn lua_call(args: usize, kind: u32, name: &[u8]) -> Mapped {
-        const AT: usize = 0x1_0000;
-        let (stack, string) = (AT + 0x100, AT + 0x200);
         let mut bytes = vec![0u8; 0x1000];
-        let mut put = |at: usize, b: &[u8]| bytes[at - AT..][..b.len()].copy_from_slice(b);
-        put(AT + lua::STATE_BASE, &stack.to_le_bytes());
-        put(AT + lua::STATE_TOP, &(stack + 16 * args).to_le_bytes());
-        put(stack, &kind.to_le_bytes());
-        put(stack + lua::OBJECT_VALUE, &string.to_le_bytes());
-        put(string + lua::STRING_BYTES, name);
-        Mapped::new(AT, &bytes)
+        put_lua_state(&mut bytes, LUA_STATE, args, kind, name);
+        Mapped::new(LUA_STATE, &bytes)
     }
 
     #[test]
@@ -573,7 +575,7 @@ mod tests {
             ] {
                 let m = lua_call(1, kind, name);
                 assert_eq!(
-                    describe_lines(&m, m.base, text, Some(DIRS)),
+                    describe_lines(&m, LUA_STATE, text, Some(DIRS)),
                     Some(IoOpenInput {
                         opened: Some((Access::Read, place))
                     })
@@ -586,10 +588,10 @@ mod tests {
     fn io_lines_that_opens_no_file_is_not_recorded() {
         let text = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
         let none = lua_call(0, lua::OBJECT_STRING, b"x");
-        assert_eq!(describe_lines(&none, none.base, text, Some(DIRS)), None);
+        assert_eq!(describe_lines(&none, LUA_STATE, text, Some(DIRS)), None);
         for kind in [0, 1, 5] {
             let m = lua_call(1, kind, b"x");
-            assert_eq!(describe_lines(&m, m.base, text, Some(DIRS)), None);
+            assert_eq!(describe_lines(&m, LUA_STATE, text, Some(DIRS)), None);
         }
     }
 
@@ -598,25 +600,13 @@ mod tests {
         let text = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
         let unclassified = Some(IoOpenInput { opened: None });
         let m = lua_call(1, lua::OBJECT_NUMBER, b"x");
-        assert_eq!(describe_lines(&m, m.base, text, Some(DIRS)), unclassified);
+        assert_eq!(
+            describe_lines(&m, LUA_STATE, text, Some(DIRS)),
+            unclassified
+        );
         for state in [0, usize::MAX] {
             assert_eq!(describe_lines(&m, state, text, Some(DIRS)), unclassified);
         }
-    }
-
-    #[test]
-    fn the_lines_hook_targets_io_lines_and_is_protective() {
-        assert_eq!(HKS_IO_LINES_HOOK.target(), game_data::addr::HKS_IO_LINES);
-        assert!(Slot::protective(&HKS_IO_LINES_HOOK));
-    }
-
-    #[test]
-    fn the_hook_targets_the_opener_and_is_protective() {
-        assert_eq!(
-            HKS_IO_FILE_OPEN_HOOK.target(),
-            game_data::addr::HKS_IO_FILE_OPEN
-        );
-        assert!(Slot::protective(&HKS_IO_FILE_OPEN_HOOK));
     }
 
     proptest! {

@@ -38,6 +38,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
@@ -48,6 +49,7 @@ windows-sys = { workspace = true, features = [
 devdump = []
 
 [dev-dependencies]
+contracts = { workspace = true, features = ["test-support"] }
 game-data = { workspace = true, features = ["test-support"] }
 netauth = { workspace = true, features = ["test-support"] }
 netauth-engine = { workspace = true, features = ["test-support"] }

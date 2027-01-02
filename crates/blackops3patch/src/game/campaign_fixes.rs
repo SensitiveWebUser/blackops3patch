@@ -8,13 +8,14 @@
 )]
 
 use std::cell::Cell;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use game_data::Memory;
 use game_data::campaign::{
     DAMAGE_OVERRIDE_FUNCTION, GscPatch, INFECTION_ZOMBIES_NAMESPACE, patch_for_version,
 };
 use game_data::layout::{gsc, xasset};
+use game_data::memory::bytes_at;
 
 use crate::hooks::Hook;
 
@@ -36,11 +37,7 @@ pub enum Plan {
 }
 
 fn decode_export(e: &[u8]) -> Option<gsc::ScriptExport> {
-    let field = |i: usize| -> Option<u32> {
-        let start = i.checked_mul(4)?;
-        let bytes: [u8; 4] = e.get(start..start.checked_add(4)?)?.try_into().ok()?;
-        Some(u32::from_le_bytes(bytes))
-    };
+    let field = |i: usize| bytes_at(e, i.checked_mul(4)?).map(u32::from_le_bytes);
     Some(gsc::ScriptExport {
         checksum: field(0)?,
         bytecode_offset: field(1)?,
@@ -56,10 +53,8 @@ fn is_target(e: &gsc::ScriptExport, patch: &GscPatch) -> bool {
         && e.checksum == patch.checksum
 }
 
-/// Decides where to rewrite the condition. Offsets are bounded by the smallest of the header's
-/// fixup-table offset, `region` and `asset_len`; the last two are costly, so asked lazily. Only the
-/// first matching export counts. The second value is `Some(true)` if a header field pointed outside
-/// the buffer, `Some(false)` if every bound held, `None` if the parse stopped earlier.
+/// Returns where to patch, and whether a header field pointed outside the buffer (`None`: the
+/// parse stopped first). `region` and `asset_len` run only for a script that matches so far.
 pub fn plan_checked<M: Memory>(
     mem: &M,
     base: usize,
@@ -71,17 +66,11 @@ pub fn plan_checked<M: Memory>(
     (p, bounds.get())
 }
 
-const GSC_CLASSES: [&str; 1] = ["gsc-header-outside-buffer"];
-
-pub fn gsc_class(code: u8) -> Option<&'static str> {
-    crate::protections::activity::named(&GSC_CLASSES, code)
+crate::protections::class_names! {
+    pub fn gsc_class => ["gsc-header-outside-buffer"];
 }
 
 const HEADER_LEN: usize = gsc::EXPORT_COUNT + 2;
-
-fn header_field<const N: usize>(h: &[u8], off: usize) -> Option<[u8; N]> {
-    h.get(off..off.checked_add(N)?)?.try_into().ok()
-}
 
 fn table_fits(table: u32, count: u16, size: u32) -> Option<bool> {
     let entry = u64::try_from(gsc::EXPORT_ENTRY_SIZE).ok()?;
@@ -111,7 +100,7 @@ fn plan<M: Memory>(
         return None;
     }
     let patch = patch_for_version(*header.get(gsc::VERSION)?)?;
-    let claimed = u32::from_le_bytes(header_field(&header, gsc::FIXUP_TABLE_OFFSET)?);
+    let claimed = u32::from_le_bytes(bytes_at(&header, gsc::FIXUP_TABLE_OFFSET)?);
     if !(gsc::MIN_SIZE..=gsc::MAX_SIZE).contains(&claimed) {
         return out_of_bounds();
     }
@@ -119,8 +108,8 @@ fn plan<M: Memory>(
     if size < gsc::MIN_SIZE {
         return out_of_bounds();
     }
-    let table = u32::from_le_bytes(header_field(&header, gsc::EXPORT_TABLE_OFFSET)?);
-    let count = u16::from_le_bytes(header_field(&header, gsc::EXPORT_COUNT)?);
+    let table = u32::from_le_bytes(bytes_at(&header, gsc::EXPORT_TABLE_OFFSET)?);
+    let count = u16::from_le_bytes(bytes_at(&header, gsc::EXPORT_COUNT)?);
     if table_fits(table, count, size) != Some(true) {
         return out_of_bounds();
     }
@@ -168,27 +157,6 @@ pub trait GscCode: Memory {
     fn write_code(&mut self, at: usize, bytes: &[u8]) -> bool;
 }
 
-std::thread_local! {
-    static IN_PATCH_LOCK: Cell<bool> = const { Cell::new(false) };
-}
-
-struct ReentryGuard;
-
-impl ReentryGuard {
-    fn enter() -> Option<Self> {
-        let entered = IN_PATCH_LOCK
-            .try_with(|f| !f.replace(true))
-            .unwrap_or(false);
-        entered.then_some(Self)
-    }
-}
-
-impl Drop for ReentryGuard {
-    fn drop(&mut self) {
-        let _ = IN_PATCH_LOCK.try_with(|f| f.set(false));
-    }
-}
-
 fn apply<C: GscCode>(
     code: &mut C,
     lock: &Mutex<()>,
@@ -198,10 +166,7 @@ fn apply<C: GscCode>(
     if base == 0 {
         return PatchOutcome::NotApplicable;
     }
-    let Some(_reentry) = ReentryGuard::enter() else {
-        return PatchOutcome::NotApplicable;
-    };
-    let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let _held = crate::state::locked(lock);
     let shared: &C = code;
     let (plan, bounds) = plan_checked(
         shared,
@@ -213,6 +178,10 @@ fn apply<C: GscCode>(
         let v = crate::protections::activity::verdict(!refused, 0);
         crate::protections::activity::CFG_015.count(v, t);
     }
+    commit(code, plan)
+}
+
+fn commit(code: &mut impl GscCode, plan: Plan) -> PatchOutcome {
     match plan {
         Plan::NotApplicable => PatchOutcome::NotApplicable,
         Plan::AlreadyPatched => PatchOutcome::AlreadyPatched,
@@ -226,7 +195,7 @@ fn apply<C: GscCode>(
     }
 }
 
-/// Runs the original linker first (field identifiers resolve only after linking), then patches.
+/// Patches only after the original linker has run; returns its result and the outcome.
 pub fn on_link<C: GscCode>(
     code: &mut C,
     lock: &Mutex<()>,
@@ -236,17 +205,22 @@ pub fn on_link<C: GscCode>(
 ) -> (i64, PatchOutcome) {
     let result = original();
     let outcome = apply(code, lock, base, t);
-    if outcome == PatchOutcome::Patched {
-        #[cfg(windows)]
-        logging::os::output_debug_string(format_args!("{ODS_PATCHED}"));
-        logging::info!("{}", ODS_PATCHED.trim_end());
+    match outcome {
+        PatchOutcome::Patched => {
+            #[cfg(windows)]
+            logging::os::output_debug_string(format_args!("{ODS_PATCHED}"));
+            logging::info!("{}", ODS_PATCHED.trim_end());
+        }
+        PatchOutcome::ProtectFailed => {
+            logging::warn!("the Demon Within Realistic fix could not be applied");
+        }
+        PatchOutcome::NotApplicable | PatchOutcome::AlreadyPatched => {}
     }
     (result, outcome)
 }
 
-pub fn region_len_of(info: Option<game_data::arxan::RegionInfo>, base: usize) -> Option<usize> {
-    let r =
-        info.filter(|r| r.committed && !crate::exceptions::is_bad_read_protect(true, r.protect))?;
+pub fn region_len_of(info: Option<game_data::memory::RegionInfo>, base: usize) -> Option<usize> {
+    let r = info.filter(|r| r.committed && !crate::mem::is_bad_read_protect(true, r.protect))?;
     if base < r.base {
         return None;
     }
@@ -265,10 +239,9 @@ pub fn script_len<M: Memory>(mem: &M, pools: usize, base: usize) -> Option<u32> 
         pools.checked_add(xasset::SCRIPT_PARSE_TREE.checked_mul(xasset::POOL_STRIDE)?)?;
     let mut entry = [0u8; xasset::ENTRY_READ_LEN];
     mem.read(entry_at, &mut entry).ok()?;
-    let array =
-        usize::try_from(u64::from_le_bytes(header_field(&entry, xasset::POOL_PTR)?)).ok()?;
-    let item_size = u32::from_le_bytes(header_field(&entry, xasset::ITEM_SIZE)?);
-    let count = u32::from_le_bytes(header_field(&entry, xasset::ITEM_COUNT)?);
+    let array = usize::try_from(u64::from_le_bytes(bytes_at(&entry, xasset::POOL_PTR)?)).ok()?;
+    let item_size = u32::from_le_bytes(bytes_at(&entry, xasset::ITEM_SIZE)?);
+    let count = u32::from_le_bytes(bytes_at(&entry, xasset::ITEM_COUNT)?);
     if array == 0 || usize::try_from(item_size).ok()? != rec::SIZE || count > xasset::MAX_ITEMS {
         return None;
     }
@@ -278,85 +251,9 @@ pub fn script_len<M: Memory>(mem: &M, pools: usize, base: usize) -> Option<u32> 
     let (chunks, _) = records.as_chunks::<{ rec::SIZE }>();
     let record = chunks
         .iter()
-        .find(|r| header_field(*r, rec::BUFFER).map(u64::from_le_bytes) == Some(base))?;
-    let len = u32::from_le_bytes(header_field(record, rec::LEN)?);
+        .find(|r| bytes_at(*r, rec::BUFFER).map(u64::from_le_bytes) == Some(base))?;
+    let len = u32::from_le_bytes(bytes_at(record, rec::LEN)?);
     (len >= gsc::MIN_SIZE).then_some(len)
-}
-
-#[cfg(any(windows, test))]
-struct ImageBounded<'a, M> {
-    inner: &'a M,
-    start: usize,
-    len: usize,
-}
-
-#[cfg(any(windows, test))]
-impl<M: Memory> Memory for ImageBounded<'_, M> {
-    fn read(&self, addr: usize, out: &mut [u8]) -> Result<(), game_data::Unreadable> {
-        let inside = addr.checked_sub(self.start).is_some_and(|off| {
-            off.checked_add(out.len())
-                .is_some_and(|end| end <= self.len)
-        });
-        if inside {
-            self.inner.read(addr, out)
-        } else {
-            Err(game_data::Unreadable { addr })
-        }
-    }
-}
-
-#[cfg(test)]
-struct SliceCode<'a>(&'a mut [u8]);
-
-#[cfg(test)]
-impl Memory for SliceCode<'_> {
-    fn read(&self, addr: usize, out: &mut [u8]) -> Result<(), game_data::Unreadable> {
-        let src = addr
-            .checked_add(out.len())
-            .and_then(|end| self.0.get(addr..end))
-            .ok_or(game_data::Unreadable { addr })?;
-        out.copy_from_slice(src);
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-impl GscCode for SliceCode<'_> {
-    fn region_len(&self, base: usize) -> Option<usize> {
-        self.0.len().checked_sub(base)
-    }
-    fn asset_len(&self, base: usize) -> Option<u32> {
-        u32::try_from(self.0.len().checked_sub(base)?).ok()
-    }
-    fn write_code(&mut self, at: usize, bytes: &[u8]) -> bool {
-        match at
-            .checked_add(bytes.len())
-            .and_then(|end| self.0.get_mut(at..end))
-        {
-            Some(dst) => {
-                dst.copy_from_slice(bytes);
-                true
-            }
-            None => false,
-        }
-    }
-}
-
-#[cfg(test)]
-pub fn patch_demon_within(buffer: &mut [u8]) -> PatchOutcome {
-    let mut code = SliceCode(buffer);
-    let region = code.0.len();
-    match plan_checked(&code, 0, || Some(region), || code.asset_len(0)).0 {
-        Plan::NotApplicable => PatchOutcome::NotApplicable,
-        Plan::AlreadyPatched => PatchOutcome::AlreadyPatched,
-        Plan::Write { at, bytes } => {
-            if code.write_code(at, bytes) {
-                PatchOutcome::Patched
-            } else {
-                PatchOutcome::ProtectFailed
-            }
-        }
-    }
 }
 
 pub type ScrGscObjLinkFn = unsafe extern "system" fn(i32, *mut core::ffi::c_char) -> i64;
@@ -370,67 +267,33 @@ pub use sys::scr_gsc_obj_link_hook;
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use crate::mem::ProbedMemory;
+    use crate::mem::{Bounded, DirectMemory, ProbedMemory};
     use core::ffi::c_char;
-    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
-    use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use std::sync::OnceLock;
 
-    fn image_range() -> Option<(usize, usize)> {
-        static RANGE: std::sync::OnceLock<Option<(usize, usize)>> = std::sync::OnceLock::new();
-        *RANGE.get_or_init(|| {
-            let game = crate::state::GAME.get()?;
-            let ids = game_data::build_detect::report_ids(&ProbedMemory, game.base)?;
-            Some((game.base, usize::try_from(ids.size_of_image).ok()?))
-        })
-    }
-
-    struct LiveCode;
-
-    impl Memory for LiveCode {
-        fn read(&self, addr: usize, out: &mut [u8]) -> Result<(), game_data::Unreadable> {
-            ProbedMemory.read(addr, out)
-        }
-    }
-
-    impl GscCode for LiveCode {
+    impl GscCode for ProbedMemory {
         fn region_len(&self, base: usize) -> Option<usize> {
             region_len_of(crate::mem::query(base), base)
         }
         fn asset_len(&self, base: usize) -> Option<u32> {
-            let (start, len) = image_range()?;
-            // SAFETY: `ImageBounded` confines reads to the game's committed image.
-            let direct = unsafe { crate::mem::DirectMemory::trusting() };
-            let image = ImageBounded {
-                inner: &direct,
-                start,
-                len,
+            static RANGE: OnceLock<Option<(usize, usize)>> = OnceLock::new();
+            let image = Bounded {
+                // SAFETY: `Bounded` confines reads to the game's committed image.
+                inner: unsafe { DirectMemory::trusting() },
+                range: *RANGE.get_or_init(crate::mem::image_range),
             };
             let game = crate::state::GAME.get()?;
             script_len(&image, game.addr(game_data::addr::XASSET_POOLS), base)
         }
         fn write_code(&mut self, at: usize, bytes: &[u8]) -> bool {
-            let mut old = 0u32;
-            // SAFETY: the range is in the script just linked and probed; VirtualProtect checks it.
-            if unsafe {
-                VirtualProtect(
-                    at as *const _,
-                    bytes.len(),
-                    PAGE_EXECUTE_READWRITE,
-                    &mut old,
-                )
-            } == 0
-            {
-                return false;
+            // SAFETY: the range is in the script just linked, inside the region `region_len` measured.
+            let written = unsafe { crate::mem::write_code(at, bytes) };
+            if written == Some(false) {
+                logging::warn!(
+                    "the Demon Within Realistic fix was applied, but Windows reported an error"
+                );
             }
-            // SAFETY: the range is now writable and `bytes` is a 'static table entry.
-            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
-            // SAFETY: flushing a range of our own process has no preconditions.
-            unsafe { FlushInstructionCache(GetCurrentProcess(), at as *const _, bytes.len()) };
-            let mut ignored = 0u32;
-            // SAFETY: as for the first VirtualProtect; the result is ignored.
-            let _ = unsafe { VirtualProtect(at as *const _, bytes.len(), old, &mut ignored) };
-            true
+            written.is_some()
         }
     }
 
@@ -439,7 +302,7 @@ mod sys {
             return 0;
         };
         on_link(
-            &mut LiveCode,
+            &mut ProbedMemory,
             &crate::state::CAMPAIGN_LOCK,
             script as usize,
             // SAFETY: the replaced function's trampoline, called once with the game's arguments.
@@ -453,11 +316,53 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protections::CountOnly;
     use game_data::campaign::GSC_PATCHES;
     use game_data::memory::fake::FakeMemory;
 
     const P1B: &game_data::campaign::GscPatch = &GSC_PATCHES[0];
     const P1C: &game_data::campaign::GscPatch = &GSC_PATCHES[1];
+
+    struct SliceCode<'a>(&'a mut [u8]);
+
+    impl Memory for SliceCode<'_> {
+        fn read(&self, addr: usize, out: &mut [u8]) -> Result<(), game_data::Unreadable> {
+            let src = addr
+                .checked_add(out.len())
+                .and_then(|end| self.0.get(addr..end))
+                .ok_or(game_data::Unreadable)?;
+            out.copy_from_slice(src);
+            Ok(())
+        }
+    }
+
+    impl GscCode for SliceCode<'_> {
+        fn region_len(&self, base: usize) -> Option<usize> {
+            self.0.len().checked_sub(base)
+        }
+        fn asset_len(&self, base: usize) -> Option<u32> {
+            u32::try_from(self.0.len().checked_sub(base)?).ok()
+        }
+        fn write_code(&mut self, at: usize, bytes: &[u8]) -> bool {
+            match at
+                .checked_add(bytes.len())
+                .and_then(|end| self.0.get_mut(at..end))
+            {
+                Some(dst) => {
+                    dst.copy_from_slice(bytes);
+                    true
+                }
+                None => false,
+            }
+        }
+    }
+
+    fn patch_demon_within(buffer: &mut [u8]) -> PatchOutcome {
+        let mut code = SliceCode(buffer);
+        let region = code.0.len();
+        let plan = plan_checked(&code, 0, || Some(region), || code.asset_len(0)).0;
+        commit(&mut code, plan)
+    }
 
     fn put32(b: &mut [u8], at: usize, v: u32) {
         b[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -588,6 +493,35 @@ mod tests {
         unchanged(b);
     }
 
+    #[test]
+    fn a_script_with_too_many_exports_is_left_alone() {
+        const SIZE: usize = 0x15000;
+        const CODE: u32 = 0x14100;
+        let run = |count: u16| {
+            let mut b = vec![0u8; SIZE];
+            b[..7].copy_from_slice(&gsc::MAGIC);
+            b[7] = P1B.version;
+            put32(&mut b, 0x28, SIZE as u32);
+            put32(&mut b, 0x20, 0x40);
+            b[0x3A..0x3C].copy_from_slice(&count.to_le_bytes());
+            export(
+                &mut b,
+                0x40,
+                P1B.checksum,
+                CODE,
+                INFECTION_ZOMBIES_NAMESPACE,
+            );
+            let at = (CODE + P1B.offset) as usize;
+            b[at..at + P1B.original.len()].copy_from_slice(P1B.original);
+            plan_checked(&SliceCode(&mut b), 0, || Some(SIZE), || Some(SIZE as u32))
+        };
+        let (plan, outside) = run(gsc::MAX_EXPORTS);
+        assert!(matches!(plan, Plan::Write { .. }), "{plan:?}");
+        assert_eq!(outside, Some(false));
+        let refused = (Plan::NotApplicable, Some(true));
+        assert_eq!(run(gsc::MAX_EXPORTS + 1), refused);
+    }
+
     struct CountingCode<'a>(SliceCode<'a>, std::cell::Cell<usize>);
 
     impl Memory for CountingCode<'_> {
@@ -675,6 +609,10 @@ mod tests {
         }
     }
 
+    fn link(c: &mut FakeCode, t: &impl crate::protections::Telemetry) -> PatchOutcome {
+        on_link(c, &Mutex::new(()), BASE, || 0, t).1
+    }
+
     #[test]
     fn the_hook_runs_the_original_first_and_returns_its_result() {
         let lock = Mutex::new(());
@@ -692,7 +630,7 @@ mod tests {
                 shared.borrow_mut().write(BASE + 7, &[0x1B]);
                 -5
             },
-            &crate::protections::CountOnly,
+            &CountOnly,
         );
         assert_eq!((result, outcome, calls), (-5, PatchOutcome::Patched, 1));
         assert_eq!(c.writes, vec![(BASE + 0x2B4, P1B.replacement.to_vec())]);
@@ -703,34 +641,21 @@ mod tests {
         use crate::protections::activity::CFG_015;
         use crate::protections::recording::{Recording, counts};
         let t = Recording::new();
-        let lock = Mutex::new(());
         let _ = CFG_015.take();
         for _ in 0..2 {
             let mut c = code(&fixture(P1B));
-            assert_eq!(
-                on_link(&mut c, &lock, BASE, || 0, &t).1,
-                PatchOutcome::Patched
-            );
+            assert_eq!(link(&mut c, &t), PatchOutcome::Patched);
         }
         let mut c = code(&fixture(P1B));
         c.region = Some(0x80);
-        assert_eq!(
-            on_link(&mut c, &lock, BASE, || 0, &t).1,
-            PatchOutcome::NotApplicable
-        );
+        assert_eq!(link(&mut c, &t), PatchOutcome::NotApplicable);
         let mut c = code(&[0u8; 0x400]);
-        assert_eq!(
-            on_link(&mut c, &lock, BASE, || 0, &t).1,
-            PatchOutcome::NotApplicable
-        );
+        assert_eq!(link(&mut c, &t), PatchOutcome::NotApplicable);
         let mut b = fixture(P1B);
         put32(&mut b, 0x100, 0xDEAD_BEEF);
         put32(&mut b, 0x114, 0xDEAD_BEEF);
         let mut c = code(&b);
-        assert_eq!(
-            on_link(&mut c, &lock, BASE, || 0, &t).1,
-            PatchOutcome::NotApplicable
-        );
+        assert_eq!(link(&mut c, &t), PatchOutcome::NotApplicable);
         assert_eq!(counts(&CFG_015), (3, 2, 1, 0));
         assert_eq!(gsc_class(0), Some("gsc-header-outside-buffer"));
     }
@@ -741,7 +666,7 @@ mod tests {
         let buf = fixture(P1B);
         let mut c = code(&buf);
         c.protect_ok = false;
-        let (r, o) = on_link(&mut c, &lock, BASE, || 1, &crate::protections::CountOnly);
+        let (r, o) = on_link(&mut c, &lock, BASE, || 1, &CountOnly);
         assert_eq!((r, o), (1, PatchOutcome::ProtectFailed));
         let mut now = vec![0u8; 0x400];
         c.mem.borrow().read(BASE, &mut now).unwrap();
@@ -761,7 +686,7 @@ mod tests {
                 calls += 1;
                 9
             },
-            &crate::protections::CountOnly,
+            &CountOnly,
         );
         assert_eq!((r, o, calls), (9, PatchOutcome::NotApplicable, 1));
         assert!(c.writes.is_empty());
@@ -769,34 +694,30 @@ mod tests {
 
     #[test]
     fn the_bound_is_clamped_to_the_buffer_region() {
-        let lock = Mutex::new(());
         let buf = fixture(P1B);
         for region in [0x200, 0x200 + P1B.min_size as usize - 1] {
             let mut c = code(&buf);
             c.region = Some(region);
-            let (_, o) = on_link(&mut c, &lock, BASE, || 0, &crate::protections::CountOnly);
-            assert_eq!(o, PatchOutcome::NotApplicable, "{region:#x}");
+            assert_eq!(
+                link(&mut c, &CountOnly),
+                PatchOutcome::NotApplicable,
+                "{region:#x}"
+            );
             assert!(c.writes.is_empty());
         }
         for region in [0x110, 0x3F, 0] {
             let mut c = code(&buf);
             c.region = Some(region);
-            assert_eq!(
-                on_link(&mut c, &lock, BASE, || 0, &crate::protections::CountOnly).1,
-                PatchOutcome::NotApplicable
-            );
+            assert_eq!(link(&mut c, &CountOnly), PatchOutcome::NotApplicable);
         }
         let mut c = code(&buf);
         c.region = None;
-        assert_eq!(
-            on_link(&mut c, &lock, BASE, || 0, &crate::protections::CountOnly).1,
-            PatchOutcome::NotApplicable
-        );
+        assert_eq!(link(&mut c, &CountOnly), PatchOutcome::NotApplicable);
         for region in [0x200 + P1B.min_size as usize, 0x400, 0x10_0000] {
             let mut c = code(&buf);
             c.region = Some(region);
             assert_eq!(
-                on_link(&mut c, &lock, BASE, || 0, &crate::protections::CountOnly).1,
+                link(&mut c, &CountOnly),
                 PatchOutcome::Patched,
                 "{region:#x}"
             );
@@ -815,37 +736,44 @@ mod tests {
     }
 
     #[test]
-    fn the_region_is_queried_only_for_a_candidate_script() {
-        let asked = std::cell::Cell::new(0);
-        let region = || {
-            asked.set(asked.get() + 1);
-            Some(0x400)
+    fn the_costly_bounds_are_asked_only_when_needed() {
+        let good = fixture(P1B);
+        let with = |at: usize, bytes: &[u8]| {
+            let mut b = good.clone();
+            b[at..at + bytes.len()].copy_from_slice(bytes);
+            b
         };
-        let len = || Some(0x400);
-        let mut b = fixture(P1B);
-        b[7] = 0x1D;
-        assert_eq!(
-            plan_checked(&SliceCode(&mut b), 0, region, len).0,
-            Plan::NotApplicable
-        );
-        let mut b = fixture(P1B);
-        b[0] = 0x81;
-        assert_eq!(
-            plan_checked(&SliceCode(&mut b), 0, region, len).0,
-            Plan::NotApplicable
-        );
-        assert_eq!(asked.get(), 0);
-        let mut b = fixture(P1B);
-        assert!(matches!(
-            plan_checked(&SliceCode(&mut b), 0, region, len).0,
-            Plan::Write { .. }
-        ));
-        assert_eq!(asked.get(), 1);
+        let mut other = with(0x100, &0xDEAD_BEEFu32.to_le_bytes());
+        put32(&mut other, 0x114, 0xDEAD_BEEF);
+        for (mut script, writes, asked) in [
+            (with(7, &[0x1D]), false, (0, 0)),
+            (with(0, &[0x81]), false, (0, 0)),
+            (other, false, (1, 0)),
+            (good.clone(), true, (1, 1)),
+        ] {
+            let (mut region, mut asset) = (0, 0);
+            let plan = plan_checked(
+                &SliceCode(&mut script),
+                0,
+                || {
+                    region += 1;
+                    Some(0x400)
+                },
+                || {
+                    asset += 1;
+                    Some(0x400)
+                },
+            )
+            .0;
+            assert_eq!(matches!(plan, Plan::Write { .. }), writes, "{asked:?}");
+            assert!(writes || plan == Plan::NotApplicable, "{asked:?}");
+            assert_eq!((region, asset), asked);
+        }
     }
 
     #[test]
     fn only_a_readable_committed_region_gives_a_length() {
-        use game_data::arxan::RegionInfo;
+        use game_data::memory::RegionInfo;
         let r = |committed, protect| {
             Some(RegionInfo {
                 base: 0x1000,
@@ -876,31 +804,28 @@ mod tests {
 
     #[test]
     fn asset_len_below_target_skips_patch() {
-        let lock = Mutex::new(());
         let buf = fixture(P1B);
         for len in [needed() - 1, 0x200, 0x110, 0x3F, 0] {
             let mut c = code(&buf);
             c.asset = Some(len);
-            let (_, o) = on_link(&mut c, &lock, BASE, || 0, &crate::protections::CountOnly);
-            assert_eq!(o, PatchOutcome::NotApplicable, "{len:#x}");
+            assert_eq!(
+                link(&mut c, &CountOnly),
+                PatchOutcome::NotApplicable,
+                "{len:#x}"
+            );
             assert!(c.writes.is_empty());
         }
         let mut c = code(&buf);
         c.asset = Some(needed());
-        assert_eq!(
-            on_link(&mut c, &lock, BASE, || 0, &crate::protections::CountOnly).1,
-            PatchOutcome::Patched
-        );
+        assert_eq!(link(&mut c, &CountOnly), PatchOutcome::Patched);
     }
 
     #[test]
     fn missing_asset_record_skips_patch() {
-        let lock = Mutex::new(());
         let buf = fixture(P1B);
         let mut c = code(&buf);
         c.asset = None;
-        let (_, o) = on_link(&mut c, &lock, BASE, || 0, &crate::protections::CountOnly);
-        assert_eq!(o, PatchOutcome::NotApplicable);
+        assert_eq!(link(&mut c, &CountOnly), PatchOutcome::NotApplicable);
         assert!(c.writes.is_empty());
     }
 
@@ -939,35 +864,6 @@ mod tests {
                 "{claimed:#x} {region:#x} {len:#x}"
             );
         }
-    }
-
-    #[test]
-    fn the_asset_length_is_asked_only_for_a_target_script() {
-        let asked = std::cell::Cell::new(0);
-        let len = || {
-            asked.set(asked.get() + 1);
-            Some(0x400)
-        };
-        let mut b = fixture(P1B);
-        put32(&mut b, 0x100, 0xDEAD_BEEF);
-        put32(&mut b, 0x114, 0xDEAD_BEEF);
-        assert_eq!(
-            plan_checked(&SliceCode(&mut b), 0, || Some(0x400), len).0,
-            Plan::NotApplicable
-        );
-        let mut b = fixture(P1B);
-        b[7] = 0x1D;
-        assert_eq!(
-            plan_checked(&SliceCode(&mut b), 0, || Some(0x400), len).0,
-            Plan::NotApplicable
-        );
-        assert_eq!(asked.get(), 0);
-        let mut b = fixture(P1B);
-        assert!(matches!(
-            plan_checked(&SliceCode(&mut b), 0, || Some(0x400), len).0,
-            Plan::Write { .. }
-        ));
-        assert_eq!(asked.get(), 1);
     }
 
     const POOLS: usize = 0x5000_0000;
@@ -1033,12 +929,17 @@ mod tests {
 
     #[test]
     fn script_len_refuses_oversized_count() {
-        for count in [xasset::MAX_ITEMS + 1, 1 << 20, u32::MAX] {
-            let m = pool(0x18, count, LIVE);
-            assert_eq!(script_len(&m, POOLS, 0x7000_0000), None, "{count}");
+        let most = xasset::MAX_ITEMS as usize;
+        let mut records = vec![(1, 0x500, 0x7000_1000); most + 1];
+        records[most - 1].2 = 0x7000_0000;
+        for (count, want) in [
+            (xasset::MAX_ITEMS, Some(0x500)),
+            (xasset::MAX_ITEMS + 1, None),
+            (u32::MAX, None),
+        ] {
+            let m = pool(0x18, count, &records);
+            assert_eq!(script_len(&m, POOLS, 0x7000_0000), want, "{count}");
         }
-        let m = pool(0x18, xasset::MAX_ITEMS, LIVE);
-        assert_eq!(script_len(&m, POOLS, 0x7000_0000), None);
     }
 
     #[test]
@@ -1056,41 +957,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn image_bounded_refuses_reads_outside_its_range() {
-        let m = pool(0x18, 6, LIVE);
-        let inside = ImageBounded {
-            inner: &m,
-            start: POOLS,
-            len: 0x2000_0000 + 0x1000,
-        };
-        let mut b = [0u8; 8];
-        assert!(inside.read(POOLS, &mut b).is_ok());
-        assert!(inside.read(ARRAY, &mut b).is_ok());
-        let mut flat = FakeMemory::new();
-        flat.map(POOLS - 0x10, &[0u8; 0x2000]);
-        let narrow = ImageBounded {
-            inner: &flat,
-            start: POOLS,
-            len: 0x1000,
-        };
-        assert!(narrow.read(POOLS, &mut b).is_ok());
-        assert!(narrow.read(POOLS + 0x1000 - 8, &mut b).is_ok());
-        assert!(
-            narrow.read(POOLS + 0x1000 - 7, &mut b).is_err(),
-            "straddles the end"
-        );
-        assert!(narrow.read(POOLS - 1, &mut b).is_err());
-        assert!(narrow.read(ARRAY, &mut b).is_err());
-        assert!(narrow.read(usize::MAX - 3, &mut b).is_err(), "overflow");
-        let outside = ImageBounded {
-            inner: &m,
-            start: POOLS,
-            len: 0x1000,
-        };
-        assert_eq!(script_len(&outside, POOLS, 0x7000_0000), None);
-    }
-
     mod pool_props {
         use super::*;
         use proptest::prelude::*;
@@ -1098,22 +964,27 @@ mod tests {
         proptest! {
             #[test]
             fn script_len_never_panics(
-                entry in prop::collection::vec(any::<u8>(), 0..40),
-                array in prop::collection::vec(any::<u8>(), 0..0x100),
-                base in any::<usize>(),
-                pools in prop_oneof![Just(POOLS), any::<usize>()],
+                item_size in prop_oneof![9 => Just(0x18u32), 1 => any::<u32>()],
+                count in prop_oneof![9 => 0..12u32, 1 => any::<u32>()],
+                records in prop::collection::vec(
+                    (
+                        any::<u64>(),
+                        prop_oneof![9 => gsc::MIN_SIZE - 4..gsc::MIN_SIZE + 4, 1 => any::<u32>()],
+                        prop_oneof![9 => 0x7000_0000..0x7000_0004u64, 1 => any::<u64>()],
+                    ),
+                    6..14,
+                ),
+                base in prop_oneof![9 => 0x7000_0000..0x7000_0004usize, 1 => any::<usize>()],
+                pools in prop_oneof![9 => Just(POOLS), 1 => any::<usize>()],
             ) {
-                let mut mem = FakeMemory::new();
-                let mut table = vec![0u8; (xasset::SCRIPT_PARSE_TREE + 1) * xasset::POOL_STRIDE];
-                let e = xasset::SCRIPT_PARSE_TREE * xasset::POOL_STRIDE;
-                let n = entry.len().min(table.len() - e);
-                table[e..e + n].copy_from_slice(&entry[..n]);
-                table[e..e + 8].copy_from_slice(&(ARRAY as u64).to_le_bytes());
-                mem.map(POOLS, &table);
-                mem.map(ARRAY, &array);
-                if let Some(len) = script_len(&mem, pools, base) {
-                    prop_assert!(len >= gsc::MIN_SIZE);
-                }
+                let mem = pool(item_size, count, &records);
+                let listed = records
+                    .get(..count as usize)
+                    .filter(|_| item_size == 0x18 && pools == POOLS)
+                    .and_then(|all| all.iter().find(|r| r.2 == base as u64))
+                    .map(|r| r.1)
+                    .filter(|len| *len >= gsc::MIN_SIZE);
+                prop_assert_eq!(script_len(&mem, pools, base), listed);
             }
         }
     }

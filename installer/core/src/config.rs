@@ -84,8 +84,8 @@ impl PatchConfig {
         Self {
             playername: String::from_utf8_lossy(&c.playername).into_owned(),
             networkpassword: String::from_utf8_lossy(c.networkpassword.expose_bytes()).into_owned(),
-            isfriendsonly: c.isfriendsonly != 0,
-            autoinstallmods: c.autoinstallmods == 1,
+            isfriendsonly: c.isfriendsonly,
+            autoinstallmods: c.autoinstallmods,
             debuglog: c.debuglog,
             privacymode: c.privacymode,
             allowdedicatedservers: c.allowdedicatedservers,
@@ -117,8 +117,8 @@ impl PatchConfig {
                 &self.playername,
                 sanitize(&self.playername, PLAYERNAME_MAX),
             ),
-            isfriendsonly: i32::from(self.isfriendsonly),
-            autoinstallmods: i32::from(self.autoinstallmods),
+            isfriendsonly: self.isfriendsonly,
+            autoinstallmods: self.autoinstallmods,
             networkpassword: SecretBytes::new(preserve(
                 old.as_ref().map(|c| c.networkpassword.expose_bytes()),
                 &self.networkpassword,
@@ -301,7 +301,10 @@ mod tests {
         dll.load_into(b"playername=Tester\nnetworkpassword=secret\n");
         dll.load_into(text.as_bytes());
         assert_eq!(dll.playername, b"Tester", "the DLL keeps its current name");
-        assert!(dll.networkpassword.is_empty(), "the password is cleared");
+        assert!(
+            dll.networkpassword.expose_bytes().is_empty(),
+            "the password is cleared"
+        );
         assert_eq!(load_text(text.as_bytes()).playername, "Unknown Soldier");
     }
 
@@ -640,7 +643,7 @@ mod tests {
         dll.load_into(&out);
         assert_eq!(dll.networkpassword.expose_bytes(), b"a\rb", "{out:?}");
         assert_eq!(dll.playername, b"A\rB", "{out:?}");
-        assert_eq!(dll.isfriendsonly, 0);
+        assert!(!dll.isfriendsonly);
 
         c.networkpassword = "a\rbc".into();
         let mut dll = Conf::default();
@@ -699,7 +702,7 @@ mod tests {
         dll.load_into(&c.to_bytes(None));
         assert_eq!(dll.playername, b"Name");
         assert_eq!(dll.networkpassword.expose_bytes(), b"sec ret");
-        assert_eq!(dll.isfriendsonly, 1);
+        assert!(dll.isfriendsonly);
         assert!(dll.debuglog);
     }
 

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::cli::Profile;
 use crate::owned;
+use crate::verify::Artifact;
 
 pub const DLL_PACKAGES: [&str; 2] = ["blackops3patch", "blackops3patch-dsound"];
+const FUZZ_PACKAGE: &str = "blackops3patch-fuzz";
 pub const INSTALLER_PACKAGE: &str = "blackops3patch-installer";
 pub const INSTALLER_BIN: &str = "BlackOps3Patch";
 pub const ALLOWLISTED_PACKAGES: [&str; 3] = [
@@ -23,7 +26,7 @@ pub const SHIPPED: [(&str, &str); 4] = [
 pub const DIST_DIR: &str = "dist";
 pub const ASSETS_DIR: &str = "installer/core/assets";
 pub const UI_DIR: &str = "installer/ui";
-pub const WEBSITE_DIR: &str = "website";
+pub const BUN_DIRS: [&str; 2] = [UI_DIR, "website"];
 
 pub const MSVC_TRIPLE: &str = "x86_64-pc-windows-msvc";
 pub const GNU_LINT_TRIPLE: &str = "x86_64-pc-windows-gnu";
@@ -37,14 +40,8 @@ impl Profile {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ReleaseKind {
-    Stable,
-    Beta(u32),
-}
-
-/// Only `X.Y.Z` or `X.Y.Z-beta.N`: another pre-release word would ship without the beta flag.
-pub fn release_kind(version: &str) -> Result<ReleaseKind, String> {
+/// Takes only `X.Y.Z` or `X.Y.Z-beta.N`.
+pub fn check_release_version(version: &str) -> Result<(), String> {
     fn number(s: &str) -> Option<u32> {
         s.parse::<u32>().ok().filter(|n| n.to_string() == s)
     }
@@ -63,11 +60,11 @@ pub fn release_kind(version: &str) -> Result<ReleaseKind, String> {
         return Err(bad());
     }
     match pre {
-        None => Ok(ReleaseKind::Stable),
+        None => Ok(()),
         Some(pre) => pre
             .strip_prefix("beta.")
             .and_then(number)
-            .map(ReleaseKind::Beta)
+            .map(|_| ())
             .ok_or_else(bad),
     }
 }
@@ -76,21 +73,14 @@ pub fn dll_zip_name(version: &str) -> String {
     format!("BlackOps3Patch-{version}-dlls.zip")
 }
 
-pub fn dll_zip_members() -> [&'static str; 2] {
-    [contracts::files::PATCH_DLL, contracts::files::PROXY_DLL]
-}
-
 pub const LICENCE_FILES: [&str; 3] = ["LICENSE", "NOTICE", crate::notices::NOTICE_FILE];
 
 pub fn zip_entries(
     read: impl Fn(&str, bool) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
-    for (name, is_dll) in dll_zip_members()
-        .into_iter()
-        .map(|n| (n, true))
-        .chain(LICENCE_FILES.into_iter().map(|n| (n, false)))
-    {
+    let dlls = Artifact::ALL.map(|a| (a.file_name(), true));
+    for (name, is_dll) in dlls.into_iter().chain(LICENCE_FILES.map(|n| (n, false))) {
         let bytes = read(name, is_dll)?;
         if bytes.is_empty() {
             return Err(format!("{name} is empty"));
@@ -110,8 +100,7 @@ fn cargo(sub: &str, locked: bool) -> Vec<String> {
 
 pub const DEVDUMP_FEATURE: &str = "blackops3patch/devdump";
 
-/// One `cargo rustc` call per DLL. `--crate-type cdylib` is load-bearing: cargo skips the
-/// profile's LTO for a crate that also emits the rlib the manifest keeps for `cargo test`.
+/// One `cargo rustc` call per DLL. Each must build the `cdylib` alone.
 pub fn dll_build_args(profile: Profile, devdump: bool, locked: bool) -> Vec<Vec<String>> {
     DLL_PACKAGES
         .iter()
@@ -140,9 +129,8 @@ pub fn dll_build_args(profile: Profile, devdump: bool, locked: bool) -> Vec<Vec<
         .collect()
 }
 
-/// `--config` pairs for the shipped builds: each `(build path, stand-in)` is remapped in panic
-/// locations and debug info (a later pair wins where both match), and an MSVC binary names its
-/// PDB without the directory. `target.'cfg(..)'` flags join cargo-xwin's and `.cargo/config.toml`'s.
+/// `--config` pairs that replace each build path with its stand-in (a later pair wins where both
+/// match) and leave the folder out of an MSVC binary's PDB path.
 pub fn path_free_config(remaps: &[(&str, &str)]) -> Vec<String> {
     let flags: Vec<String> = remaps
         .iter()
@@ -197,18 +185,51 @@ pub fn devdump_clippy_args(windows_gnu: bool, locked: bool) -> Vec<String> {
     let mut v = cargo("clippy", locked);
     v.extend(owned(&[
         "-p",
-        "blackops3patch",
+        DLL_PACKAGES[0],
         "--all-targets",
         "--features",
-        "devdump",
+        DEVDUMP_FEATURE,
     ]));
     lint_tail(&mut v, windows_gnu.then_some(GNU_LINT_TRIPLE));
     v
 }
 
-pub fn devdump_test_args(locked: bool) -> Vec<String> {
+pub fn fuzz_clippy_args(locked: bool) -> Vec<String> {
+    let mut v = cargo("clippy", locked);
+    v.extend(owned(&[
+        "-p",
+        FUZZ_PACKAGE,
+        "--all-targets",
+        "--features",
+        "coverage",
+    ]));
+    lint_tail(&mut v, None);
+    v
+}
+
+pub fn package_test_args(packages: &BTreeSet<String>, locked: bool) -> Vec<String> {
     let mut v = cargo("test", locked);
-    v.extend(owned(&["-p", "blackops3patch", "--features", "devdump"]));
+    v.push("--no-fail-fast".to_owned());
+    for p in packages {
+        v.extend(owned(&["-p", p]));
+    }
+    v
+}
+
+pub fn devdump_test_args(locked: bool) -> Vec<String> {
+    let mut v = package_test_args(&BTreeSet::from([DLL_PACKAGES[0].to_owned()]), locked);
+    v.extend(owned(&["--features", DEVDUMP_FEATURE]));
+    v
+}
+
+/// The tests of every package but `tested` and the installer shell, which `bindings_export_args`
+/// covers.
+pub fn other_test_args(tested: &BTreeSet<String>, locked: bool) -> Vec<String> {
+    let mut v = cargo("test", locked);
+    v.extend(owned(&["--no-fail-fast", "--workspace"]));
+    for p in tested.iter().map(String::as_str).chain([INSTALLER_PACKAGE]) {
+        v.extend(owned(&["--exclude", p]));
+    }
     v
 }
 
@@ -231,7 +252,7 @@ pub fn fuzz_args(locked: bool, target_dir: &str, args: &[String]) -> Vec<String>
     let mut v = cargo("run", locked);
     v.extend(owned(&[
         "-p",
-        "blackops3patch-fuzz",
+        FUZZ_PACKAGE,
         "--profile",
         "fuzz",
         "--features",
@@ -246,32 +267,17 @@ pub fn fuzz_args(locked: bool, target_dir: &str, args: &[String]) -> Vec<String>
 
 pub fn shell_clippy_args(locked: bool) -> Vec<String> {
     let mut v = cargo("clippy", locked);
-    v.extend(owned(&["-p", INSTALLER_PACKAGE, "--all-targets"]));
+    v.extend(owned(&[
+        "-p",
+        INSTALLER_PACKAGE,
+        "--no-default-features",
+        "--all-targets",
+    ]));
     lint_tail(&mut v, Some(GNU_LINT_TRIPLE));
     v
 }
 
-pub fn shell_lint_missing(
-    file_ok: impl Fn(&str) -> bool,
-    tool_ok: impl Fn(&str) -> bool,
-) -> Vec<String> {
-    let files = [
-        format!("{ASSETS_DIR}/{}", contracts::files::PATCH_DLL),
-        format!("{ASSETS_DIR}/{}", contracts::files::PROXY_DLL),
-        format!("{UI_DIR}/dist/index.html"),
-    ];
-    let tools = ["x86_64-w64-mingw32-gcc", "x86_64-w64-mingw32-windres"];
-    files
-        .into_iter()
-        .filter(|f| !file_ok(f))
-        .chain(
-            tools
-                .into_iter()
-                .filter(|t| !tool_ok(t))
-                .map(|t| format!("{t} on PATH")),
-        )
-        .collect()
-}
+pub const SHELL_LINT_TOOLS: [&str; 2] = ["x86_64-w64-mingw32-gcc", "x86_64-w64-mingw32-windres"];
 
 pub const BINDINGS_FILE: &str = "installer/ui/src/gen/bindings.ts";
 pub const SHELL_WEBKIT_PKG: &str = "webkit2gtk-4.1";
@@ -284,9 +290,6 @@ pub fn bindings_export_args(locked: bool) -> Vec<String> {
         "--no-default-features",
         "--bin",
         INSTALLER_BIN,
-        "--",
-        "--exact",
-        "tests::export_bindings",
     ]));
     v
 }
@@ -319,8 +322,6 @@ pub fn tree_args(package: &str, locked: bool) -> Vec<String> {
     tree(package, "normal,build", MSVC_TRIPLE, locked)
 }
 
-/// The installer is a window with a few buttons: size matters, speed does not. Set here and not in
-/// the profile, which the DLLs share.
 const FOR_SIZE: [&str; 2] = ["--config", "profile.release.opt-level=\"z\""];
 
 pub fn installer_build_args(target: Option<&str>, locked: bool) -> Vec<String> {
@@ -349,63 +350,22 @@ pub fn installer_path(target_dir: &Path, target: Option<&str>, windows_host: boo
     .join(name)
 }
 
-pub fn protection_test_args(packages: &[String], names: &[String], locked: bool) -> Vec<String> {
-    let mut v = cargo("test", locked);
-    for p in packages {
-        v.extend(["-p".to_owned(), p.clone()]);
-    }
-    v.extend(owned(&["--no-fail-fast", "--"]));
-    v.extend(names.iter().cloned());
-    v
-}
-
-pub fn devdump_protection_test_args(
-    packages: &[String],
-    names: &[String],
-    locked: bool,
-) -> Option<Vec<String>> {
-    let dll = DLL_PACKAGES[0];
-    packages.iter().any(|p| p == dll).then(|| {
-        let mut v = cargo("test", locked);
-        v.extend(owned(&["-p", dll, "--features", DEVDUMP_FEATURE]));
-        v.extend(owned(&["--no-fail-fast", "--"]));
-        v.extend(names.iter().cloned());
-        v
-    })
-}
-
 pub fn package_name(cargo_toml: &str) -> Option<String> {
-    cargo_toml
-        .lines()
-        .map(str::trim)
-        .skip_while(|l| *l != "[package]")
-        .skip(1)
-        .take_while(|l| !l.starts_with('['))
-        .find_map(|l| toml_string_value(l, "name"))
-}
-
-pub fn toml_string_value(line: &str, key: &str) -> Option<String> {
-    let rest = line.strip_prefix(key)?.trim_start();
-    let rest = rest.strip_prefix('=')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let end = rest.find('"')?;
-    rest.get(..end).map(str::to_owned)
+    let doc: toml::Table = cargo_toml.parse().ok()?;
+    let name = doc.get("package")?.get("name")?.as_str()?;
+    Some(name.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn s(v: &[&str]) -> Vec<String> {
-        v.iter().map(|x| (*x).to_owned()).collect()
-    }
-
     #[test]
     fn plan_accepts_prerelease_version() {
-        assert_eq!(release_kind("0.0.1"), Ok(ReleaseKind::Stable));
-        assert_eq!(release_kind("1.12.0"), Ok(ReleaseKind::Stable));
-        assert_eq!(release_kind("0.0.2-beta.1"), Ok(ReleaseKind::Beta(1)));
-        assert_eq!(release_kind("3.10.7-beta.12"), Ok(ReleaseKind::Beta(12)));
+        assert_eq!(check_release_version("0.0.1"), Ok(()));
+        assert_eq!(check_release_version("1.12.0"), Ok(()));
+        assert_eq!(check_release_version("0.0.2-beta.1"), Ok(()));
+        assert_eq!(check_release_version("3.10.7-beta.12"), Ok(()));
         for bad in [
             "",
             "1",
@@ -425,7 +385,7 @@ mod tests {
             "1.+2.3",
             "1.2.3-beta.+1",
         ] {
-            assert!(release_kind(bad).is_err(), "{bad}");
+            assert!(check_release_version(bad).is_err(), "{bad}");
         }
         assert_eq!(
             dll_zip_name("0.0.2-beta.1"),
@@ -480,14 +440,14 @@ mod tests {
         assert_eq!(dev_patch[..plain_patch.len()], plain_patch[..]);
         assert_eq!(
             dev_patch[plain_patch.len()..],
-            s(&["--features", "blackops3patch/devdump"])[..]
+            owned(&["--features", "blackops3patch/devdump"])[..]
         );
         assert_eq!(dev.get(1..), plain.get(1..));
     }
 
     #[test]
     fn lint_passes_end_in_deny_warnings_and_target_only_when_asked() {
-        let tail = s(&["--", "-D", "warnings"]);
+        let tail = owned(&["--", "-D", "warnings"]);
         for locked in [false, true] {
             for windows in [false, true] {
                 for a in [
@@ -506,15 +466,21 @@ mod tests {
                     assert_eq!(a.contains(&"--target".to_owned()), windows, "{a:?}");
                 }
             }
+            let fuzz = fuzz_clippy_args(locked);
+            assert!(locked_ok(&fuzz, locked));
+            assert!(has(&fuzz, ["-p", "blackops3patch-fuzz"]));
+            assert!(has(&fuzz, ["--features", "coverage"]));
+            assert!(fuzz.ends_with(&tail));
             let shell = shell_clippy_args(locked);
             assert!(locked_ok(&shell, locked));
             assert!(has(&shell, ["-p", "blackops3patch-installer"]));
+            assert!(shell.contains(&"--no-default-features".to_owned()));
             assert!(has(&shell, ["--target", "x86_64-pc-windows-gnu"]));
             assert!(shell.ends_with(&tail));
         }
         assert!(has(
             &devdump_clippy_args(false, false),
-            ["--features", "devdump"]
+            ["--features", "blackops3patch/devdump"]
         ));
         assert!(!clippy_args(false, false).contains(&"--features".to_owned()));
     }
@@ -524,7 +490,14 @@ mod tests {
         let t = devdump_test_args(false);
         assert_eq!(
             t,
-            s(&["test", "-p", "blackops3patch", "--features", "devdump"])
+            owned(&[
+                "test",
+                "--no-fail-fast",
+                "-p",
+                "blackops3patch",
+                "--features",
+                "blackops3patch/devdump",
+            ])
         );
         for a in [devdump_clippy_args(false, false), t] {
             assert!(
@@ -537,24 +510,24 @@ mod tests {
     #[test]
     fn netauth_bench_runs_every_bench_in_release() {
         let a = netauth_bench_args(true);
-        assert_eq!(&a[..2], s(&["test", "--locked"]).as_slice());
+        assert_eq!(&a[..2], owned(&["test", "--locked"]).as_slice());
         assert!(has(&a, ["-p", "blackops3patch-netauth"]));
         let sep = a.iter().position(|x| x == "--").unwrap();
         assert!(a[..sep].contains(&"--release".to_owned()));
         assert_eq!(
             &a[sep + 1..],
-            s(&["--include-ignored", "--test-threads=1", "bench::"]).as_slice()
+            owned(&["--include-ignored", "--test-threads=1", "bench::"]).as_slice()
         );
     }
 
     #[test]
     fn fuzz_runs_the_harness_with_coverage_in_its_own_target_dir() {
-        let a = fuzz_args(true, "/w/target/fuzz", &s(&["pe", "--seconds", "5"]));
-        assert_eq!(&a[..2], s(&["run", "--locked"]).as_slice());
+        let a = fuzz_args(true, "/w/target/fuzz", &owned(&["pe", "--seconds", "5"]));
+        assert_eq!(&a[..2], owned(&["run", "--locked"]).as_slice());
         assert!(has(&a, ["--profile", "fuzz"]) && has(&a, ["--features", "coverage"]));
         assert!(has(&a, ["--target-dir", "/w/target/fuzz"]));
         let sep = a.iter().position(|x| x == "--").unwrap();
-        assert_eq!(&a[sep + 1..], s(&["pe", "--seconds", "5"]).as_slice());
+        assert_eq!(&a[sep + 1..], owned(&["pe", "--seconds", "5"]).as_slice());
     }
 
     #[test]
@@ -566,31 +539,13 @@ mod tests {
     }
 
     #[test]
-    fn shell_lint_lists_every_missing_input() {
-        assert!(shell_lint_missing(|_| true, |_| true).is_empty());
-        let all = shell_lint_missing(|_| false, |_| false);
-        assert_eq!(
-            all,
-            s(&[
-                "installer/core/assets/blackops3patch.dll",
-                "installer/core/assets/dsound.dll",
-                "installer/ui/dist/index.html",
-                "x86_64-w64-mingw32-gcc on PATH",
-                "x86_64-w64-mingw32-windres on PATH",
-            ])
-        );
-        let only_tools = shell_lint_missing(|_| true, |t| t.ends_with("windres"));
-        assert_eq!(only_tools, s(&["x86_64-w64-mingw32-gcc on PATH"]));
-    }
-
-    #[test]
     fn tree_args_measure_the_windows_dll_tree() {
         let a = tree_args("blackops3patch", false);
         assert_eq!(a.first().map(String::as_str), Some("tree"));
         assert!(has(&a, ["-e", "normal,build"]));
         assert!(has(&a, ["--target", "x86_64-pc-windows-msvc"]));
         assert!(has(&a, ["-p", "blackops3patch"]));
-        assert!(a.ends_with(&s(&["--prefix", "none", "--format", "{p}"])));
+        assert!(a.ends_with(&owned(&["--prefix", "none", "--format", "{p}"])));
         let shipped = shipped_tree_args("x", "t", true);
         assert!(locked_ok(&shipped, true));
         assert!(has(&shipped, ["-e", "normal,no-proc-macro"]));
@@ -598,13 +553,13 @@ mod tests {
     }
 
     #[test]
-    fn bindings_export_runs_only_the_shell_export_test_without_a_ui() {
+    fn bindings_export_runs_every_shell_test_without_a_ui() {
         let a = bindings_export_args(true);
         assert!(locked_ok(&a, true));
         assert_eq!(a.first().map(String::as_str), Some("test"));
         assert!(has(&a, ["-p", "blackops3patch-installer"]));
         assert!(a.contains(&"--no-default-features".to_owned()));
-        assert!(a.ends_with(&s(&["--", "--exact", "tests::export_bindings"])));
+        assert!(a.ends_with(&owned(&["--bin", "BlackOps3Patch"])), "{a:?}");
     }
 
     #[test]
@@ -619,7 +574,7 @@ mod tests {
         let a = path_free_config(&[("/home/me", "~"), ("/work", "."), ("C:\\b \"q\"", "cargo")]);
         assert_eq!(
             a,
-            s(&[
+            owned(&[
                 "--config",
                 "target.'cfg(all())'.rustflags=[\"--remap-path-prefix=/home/me=~\", \
                  \"--remap-path-prefix=/work=.\", \
@@ -634,7 +589,7 @@ mod tests {
     fn installer_builds_for_the_host_or_cross_builds_msvc() {
         assert_eq!(
             installer_build_args(None, false),
-            s(&[
+            owned(&[
                 "build",
                 "--release",
                 "-p",
@@ -654,6 +609,9 @@ mod tests {
                 "a DLL built for size"
             );
         }
+        let manifest: toml::Table = include_str!("../../Cargo.toml").parse().unwrap();
+        let release = manifest["profile"]["release"].as_table().unwrap();
+        assert!(!release.contains_key("opt-level"), "the DLLs share it");
         let t = Path::new("t");
         assert_eq!(
             installer_path(t, None, true),
@@ -672,23 +630,27 @@ mod tests {
     }
 
     #[test]
-    fn protection_test_args_name_packages_then_filters() {
-        let a = protection_test_args(&s(&["a", "b"]), &s(&["t1", "t2"]), true);
-        assert!(locked_ok(&a, true));
-        assert!(has(&a, ["-p", "a"]) && has(&a, ["-p", "b"]));
-        assert!(a.ends_with(&s(&["--no-fail-fast", "--", "t1", "t2"])));
-    }
-
-    #[test]
-    fn devdump_protection_test_args_only_for_the_dll() {
+    fn each_package_is_tested_by_one_of_the_two_runs() {
+        let listed = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
         assert_eq!(
-            devdump_protection_test_args(&s(&["pe"]), &s(&["t"]), false),
-            None
+            package_test_args(&listed, true),
+            owned(&["test", "--locked", "--no-fail-fast", "-p", "a", "-p", "b"])
         );
-        let a =
-            devdump_protection_test_args(&s(&["pe", "blackops3patch"]), &s(&["t"]), false).unwrap();
-        assert!(has(&a, ["--features", DEVDUMP_FEATURE]) && has(&a, ["-p", "blackops3patch"]));
-        assert!(a.ends_with(&s(&["--no-fail-fast", "--", "t"])));
+        assert_eq!(
+            other_test_args(&listed, true),
+            owned(&[
+                "test",
+                "--locked",
+                "--no-fail-fast",
+                "--workspace",
+                "--exclude",
+                "a",
+                "--exclude",
+                "b",
+                "--exclude",
+                "blackops3patch-installer",
+            ])
+        );
     }
 
     #[test]
@@ -701,5 +663,7 @@ mod tests {
         let lib_first = "[lib]\nname = \"x\"\n[package]\nname=\"y\"\n";
         assert_eq!(package_name(lib_first).as_deref(), Some("y"));
         assert_eq!(package_name("[lib]\nname = \"x\"\n"), None);
+        let other_style = "[package] # shared\nname = 'z' # the name\n";
+        assert_eq!(package_name(other_style).as_deref(), Some("z"));
     }
 }

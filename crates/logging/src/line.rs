@@ -57,25 +57,17 @@ impl<const N: usize> LineBuf<N> {
     }
 
     pub fn push_reserved(&mut self, s: &str) -> bool {
-        let Some(end) = self.len.checked_add(s.len()) else {
-            return false;
-        };
-        match self.buf.get_mut(self.len..end) {
-            Some(dst) => {
-                dst.copy_from_slice(s.as_bytes());
-                self.len = end;
-                true
-            }
-            None => false,
-        }
+        self.copy_in(s.as_bytes())
     }
 
-    fn copy_in(&mut self, bytes: &[u8]) {
+    pub(crate) fn copy_in(&mut self, bytes: &[u8]) -> bool {
         let end = self.len.saturating_add(bytes.len());
-        if let Some(dst) = self.buf.get_mut(self.len..end) {
-            dst.copy_from_slice(bytes);
-            self.len = end;
-        }
+        let Some(dst) = self.buf.get_mut(self.len..end) else {
+            return false;
+        };
+        dst.copy_from_slice(bytes);
+        self.len = end;
+        true
     }
 
     fn cut_to(&mut self, at: usize) {
@@ -89,14 +81,6 @@ impl<const N: usize> LineBuf<N> {
 
 fn is_continuation(b: u8) -> bool {
     b & 0xC0 == 0x80
-}
-
-fn floor_boundary(s: &str, max: usize) -> &str {
-    let mut at = max.min(s.len());
-    while !s.is_char_boundary(at) {
-        at = at.saturating_sub(1);
-    }
-    s.get(..at).unwrap_or("")
 }
 
 impl<const N: usize> fmt::Write for LineBuf<N> {
@@ -115,8 +99,8 @@ impl<const N: usize> fmt::Write for LineBuf<N> {
         if self.len > keep_until {
             self.cut_to(keep_until);
         } else {
-            let head = floor_boundary(s, keep_until.saturating_sub(self.len));
-            self.copy_in(head.as_bytes());
+            let head = s.floor_char_boundary(keep_until.saturating_sub(self.len));
+            self.copy_in(s.as_bytes().get(..head).unwrap_or(&[]));
         }
         let dots = self.limit.saturating_sub(self.len).min(MARK.len());
         self.copy_in(MARK.as_bytes().get(..dots).unwrap_or(&[]));

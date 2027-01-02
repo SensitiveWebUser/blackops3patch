@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use game_data::addr::{self, Rva};
 use game_data::patches::{BytePatch, MEMORY_PATCHES, code_hash};
 
-use super::{Image, function_entry, loaded, skip};
+use super::{Image, function_entry};
 
 fn plausible_original(img: &Image, p: &BytePatch, held: &[u8]) -> bool {
     const PRIORITY_CLASSES: [u32; 5] = [0x20, 0x40, 0x80, 0x100, 0x4000];
@@ -27,7 +27,7 @@ fn plausible_original(img: &Image, p: &BytePatch, held: &[u8]) -> bool {
 /// Whether the image holds the patch, or an error if it holds neither it nor a likely original.
 fn is_patched(img: &Image, p: &BytePatch) -> Result<bool, String> {
     let at = p.write_at.0;
-    let bytes = |rva, len| img.bytes_at(rva, len).ok_or("not in the image");
+    let bytes = |rva, len| img.raw(rva, len).ok_or("not in the image");
     let before = bytes(at - p.around.before as u32, p.around.before)?;
     let after = bytes(at + p.bytes.len() as u32, p.around.after)?;
     if code_hash(before.iter().chain(after)) != p.around.hash {
@@ -54,7 +54,7 @@ fn all_patched(img: &Image) -> Result<bool, String> {
         return Err(String::from("only some patches are in the image"));
     }
     let callee = |call: Rva| {
-        let to = img.bytes_at(call.0 + 1, 4)?.try_into().ok()?;
+        let to = img.raw(call.0 + 1, 4)?.try_into().ok()?;
         Some((call.0 + 5).wrapping_add_signed(i32::from_le_bytes(to)))
     };
     if !patched && callee(addr::SL_FIX_COM_ERROR_1) != callee(addr::SL_FIX_COM_ERROR_2) {
@@ -66,12 +66,11 @@ fn all_patched(img: &Image) -> Result<bool, String> {
 #[test]
 fn every_byte_patch_holds_its_bytes_over_the_expected_opcode() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let patched = all_patched(&img).unwrap_or_else(|why| panic!("{why}"));
 
     let start = l.bytes.as_ptr().addr();
     let offset = |p: &BytePatch| {
-        let held = img.bytes_at(p.write_at.0, p.bytes.len()).expect("mapped");
+        let held = img.raw(p.write_at.0, p.bytes.len()).expect("mapped");
         held.as_ptr().addr() - start
     };
     let error = addr::SYS_ERROR.0;

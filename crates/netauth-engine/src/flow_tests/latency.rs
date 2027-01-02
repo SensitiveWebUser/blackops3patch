@@ -12,7 +12,7 @@ use crate::engine::Sent;
 use crate::event::Event;
 use crate::test_engine;
 use crate::testkit::fixture::*;
-use crate::testkit::{A, B, T0, drain_jobs, splitmix_fill};
+use crate::testkit::{A, B, T0, drain_jobs, splitmix_shared};
 
 const STEP: u64 = 10;
 
@@ -36,9 +36,7 @@ impl Net {
     }
 
     fn rand(&self, below: u64) -> u64 {
-        let mut b = [0u8; 8];
-        splitmix_fill(&self.rng, &mut b);
-        u64::from_le_bytes(b) % below.max(1)
+        splitmix_shared(&self.rng) % below.max(1)
     }
 
     fn stalled(&self, who: u64, now: u64) -> bool {
@@ -81,38 +79,15 @@ impl Net {
     }
 }
 
-macro_rules! pair {
-    ($f:expr) => {
-        $f(
-            &Side::new(test_engine!(with_prs), A),
-            &Side::new(test_engine!(with_prs), B),
-        )
-    };
-}
-
 fn say(s: &Side, to: u64, body: &[u8], now: u64) -> Sent {
     s.flush(now);
     s.send_im(to, body, now)
 }
 
-fn ims(s: &Side) -> Vec<Vec<u8>> {
-    s.env
-        .got_im
-        .lock()
-        .unwrap()
-        .drain(..)
-        .map(|x| x.2)
-        .collect()
-}
-
-fn agreed(a: &Side, b: &Side) -> bool {
-    match (a.live(b.local()), b.live(a.local())) {
-        (Some(x), Some(y)) => (x.0, x.1) == (y.1, y.0),
-        _ => false,
-    }
-}
-
 fn once_each(got: &[Vec<u8>], sent: &[Vec<u8>], what: &str) {
+    if got == sent {
+        return;
+    }
     let n = |v: &[Vec<u8>], m: &Vec<u8>| v.iter().filter(|x| **x == *m).count();
     let twice = sent.iter().filter(|m| n(got, m) > 1).count();
     let lost = sent.iter().filter(|m| n(got, m) == 0).count();
@@ -122,7 +97,7 @@ fn once_each(got: &[Vec<u8>], sent: &[Vec<u8>], what: &str) {
         "(twice, lost) of {}: {what}",
         sent.len()
     );
-    assert!(got == sent, "out of order: {what}");
+    panic!("out of order: {what}");
 }
 
 fn one_way(h: &Side, j: &Side, lat: u64, gap: u64) {
@@ -144,7 +119,8 @@ macro_rules! one_way {
     ($($name:ident: $lat:expr, $gap:expr;)*) => {$(
         #[test]
         fn $name() {
-            pair!(|h: &Side, j: &Side| one_way(h, j, $lat, $gap));
+            let [h, j] = sides!(A, B);
+            one_way(&h, &j, $lat, $gap);
         }
     )*};
 }
@@ -175,10 +151,7 @@ fn stall(h: &Side, j: &Side, lat: u64, len: u64, gap: u64) {
             n += 1;
             let _ = say(j, A, &n.to_le_bytes(), now);
             if !(from..to).contains(&now) {
-                assert!(matches!(
-                    say(h, B, &n.to_le_bytes(), now),
-                    Sent::Sent(true) | Sent::Queued
-                ));
+                assert!(say(h, B, &n.to_le_bytes(), now).accepted());
                 from_h.push(n.to_le_bytes().to_vec());
             }
         }
@@ -199,39 +172,40 @@ fn stall(h: &Side, j: &Side, lat: u64, len: u64, gap: u64) {
 
 #[test]
 fn a_15s_stall_doubles_and_loses_nothing() {
-    pair!(|h: &Side, j: &Side| stall(h, j, 50, 15_000, 1_000));
+    let [h, j] = sides!(A, B);
+    stall(&h, &j, 50, 15_000, 1_000);
 }
 
 #[test]
 fn a_15s_stall_under_a_fast_sender_doubles_and_loses_nothing() {
-    pair!(|h: &Side, j: &Side| stall(h, j, 300, 15_000, 100));
+    let [h, j] = sides!(A, B);
+    stall(&h, &j, 300, 15_000, 100);
 }
 
 #[test]
 fn a_5min_stall_is_harmless() {
-    pair!(|h: &Side, j: &Side| stall(h, j, 50, 300_000, 1_000));
+    let [h, j] = sides!(A, B);
+    stall(&h, &j, 50, 300_000, 1_000);
 }
 
 #[test]
 fn an_identical_message_is_not_a_resend() {
-    pair!(|h: &Side, j: &Side| {
-        established(h, j, T0);
-        let base = T0 + 30_000;
-        let mut asked = 0;
-        Net::new(300).run(&[h, j], base, base + 9_000, |now| {
-            if [0, 1_200, 1_900, 3_000, 6_000].contains(&(now - base)) {
-                assert_eq!(say(j, A, b"same", now), Sent::Sent(true));
-                asked += 1;
-            }
-        });
-        assert_eq!(ims(h).len(), asked);
+    let [h, j] = sides!(A, B);
+    established(&h, &j, T0);
+    let base = T0 + 30_000;
+    let mut asked = 0;
+    Net::new(300).run(&[&h, &j], base, base + 9_000, |now| {
+        if [0, 1_200, 1_900, 3_000, 6_000].contains(&(now - base)) {
+            assert_eq!(say(&j, A, b"same", now), Sent::Sent(true));
+            asked += 1;
+        }
     });
+    assert_eq!(ims(&h).len(), asked);
 }
 
 #[test]
 fn the_newest_copies_are_kept() {
-    let h = Side::new(test_engine!(with_prs), A);
-    let j = Side::new(test_engine!(with_prs), B);
+    let [h, j] = sides!(A, B);
     established(&h, &j, T0);
     let h = Side::new(test_engine!(with_prs), A);
     let base = T0 + 30_000;
@@ -281,18 +255,22 @@ fn both_at_once(h: &Side, j: &Side, lat: u64, skew: u64) {
 
 #[test]
 fn both_replace_at_once_over_100ms() {
-    pair!(|h: &Side, j: &Side| both_at_once(h, j, 100, 0));
+    let [h, j] = sides!(A, B);
+    both_at_once(&h, &j, 100, 0);
 }
 
 #[test]
 fn both_replace_at_once_over_300ms() {
-    pair!(|h: &Side, j: &Side| both_at_once(h, j, 300, 0));
-    pair!(|h: &Side, j: &Side| both_at_once(h, j, 300, 250));
+    let [h, j] = sides!(A, B);
+    both_at_once(&h, &j, 300, 0);
+    let [h, j] = sides!(A, B);
+    both_at_once(&h, &j, 300, 250);
 }
 
 #[test]
 fn both_replace_at_once_over_600ms() {
-    pair!(|h: &Side, j: &Side| both_at_once(h, j, 600, 100));
+    let [h, j] = sides!(A, B);
+    both_at_once(&h, &j, 600, 100);
 }
 
 fn told_after(h: &Side, j: &Side, before: bool) -> u64 {
@@ -302,7 +280,7 @@ fn told_after(h: &Side, j: &Side, before: bool) -> u64 {
     }
     h.password(b"new");
     h.flush(T0 + 100);
-    assert!(j.e.mark_join_target(A));
+    j.e.mark_join_target(A);
     let mut first = None;
     Net::new(30).run(&[h, j], T0 + 200, T0 + 30_000, |now| {
         if (now - T0 - 200).is_multiple_of(100) {
@@ -322,29 +300,30 @@ fn told_after(h: &Side, j: &Side, before: bool) -> u64 {
 
 #[test]
 fn a_joiner_with_an_old_session_hears_of_the_password_as_fast() {
-    pair!(|h: &Side, j: &Side| assert!(told_after(h, j, false) < 1_000));
-    pair!(|h: &Side, j: &Side| assert!(told_after(h, j, true) < 1_000));
+    let [h, j] = sides!(A, B);
+    assert!(told_after(&h, &j, false) < 1_000);
+    let [h, j] = sides!(A, B);
+    assert!(told_after(&h, &j, true) < 1_000);
 }
 
 #[test]
 fn a_joiner_answering_the_host_hears_of_the_password() {
-    pair!(|h: &Side, j: &Side| {
-        established(h, j, T0);
-        assert!(j.e.mark_join_target(A));
-        h.password(b"new");
-        Net::new(30).run(&[h, j], T0 + 1_000, T0 + 2_000, |now| {
-            if now == T0 + 1_100 {
-                assert_eq!(say(h, B, b"hello", now), Sent::Queued);
-            }
-        });
-        let f = j.env.failed.lock().unwrap();
-        assert_eq!(*f, [(FailKind::BadAccept, true)]);
+    let [h, j] = sides!(A, B);
+    established(&h, &j, T0);
+    j.e.mark_join_target(A);
+    h.password(b"new");
+    Net::new(30).run(&[&h, &j], T0 + 1_000, T0 + 2_000, |now| {
+        if now == T0 + 1_100 {
+            assert_eq!(say(&h, B, b"hello", now), Sent::Queued);
+        }
     });
+    let f = j.env.failed.lock().unwrap();
+    assert_eq!(*f, [(FailKind::BadAccept, true)]);
 }
 
 fn former_host(me: &Side, x: &Side, wait: u64) {
     established(me, x, T0);
-    assert!(me.e.mark_join_target(B));
+    me.e.mark_join_target(B);
     me.env.members.lock().unwrap().push(B);
     me.flush(T0 + 1_000);
     me.env.members.lock().unwrap().clear();
@@ -356,6 +335,7 @@ fn former_host(me: &Side, x: &Side, wait: u64) {
         }
     };
     net.run(&[me, x], T0 + 1_010, change, ask);
+    assert!(!ims(me).is_empty(), "open before the change");
     me.password_at(b"secret", change);
     let end = change + 2 * MEMBER_GRACE_MS + 5_000;
     net.run(&[me, x], change, end, ask);
@@ -367,9 +347,12 @@ fn former_host(me: &Side, x: &Side, wait: u64) {
 
 #[test]
 fn a_former_host_needs_the_new_password() {
-    pair!(|h: &Side, j: &Side| former_host(h, j, 5_000));
-    pair!(|h: &Side, j: &Side| former_host(h, j, 40_000));
-    pair!(|h: &Side, j: &Side| former_host(h, j, 300_000));
+    let [h, j] = sides!(A, B);
+    former_host(&h, &j, 5_000);
+    let [h, j] = sides!(A, B);
+    former_host(&h, &j, 40_000);
+    let [h, j] = sides!(A, B);
+    former_host(&h, &j, 300_000);
 }
 
 #[test]
@@ -401,10 +384,7 @@ fn eighteen_players_with_delay_and_loss() {
                 for k in (0..N).filter(|k| here(i.max(*k)) && *k != i && (i == 0 || *k == 0)) {
                     let n = sent.entry((i, k)).or_default();
                     let r = say(from, id(k), &(*n as u32).to_le_bytes(), now);
-                    assert!(
-                        matches!(r, Sent::Sent(true) | Sent::Queued),
-                        "{i} to {k}: {r:?}"
-                    );
+                    assert!(r.accepted(), "{i} to {k}: {r:?}");
                     *n += 1;
                 }
             }
@@ -439,6 +419,5 @@ fn eighteen_players_with_delay_and_loss() {
         }
     }
     let inits: usize = sides.iter().map(|s| s.env.started(true)).sum();
-    println!("18 players: {inits} handshakes started for 153 pairs in 90 s");
     assert!(inits <= 153 * 5, "{inits}");
 }

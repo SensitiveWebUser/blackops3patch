@@ -6,23 +6,20 @@ use std::fs::File;
 use contracts::conf::{ChangeDetector, Stat};
 use contracts::mods_answers::{Answer, Answers, Entry, HASH_CAP, hash_capped};
 
-use crate::lua::origin::file_name;
-use crate::protections::steam::native_load::{Action, decide};
+use crate::paths::file_name;
 use crate::protections::{Decision, Mode};
 
 mod candidates;
 mod prompt;
 mod session;
 
-pub use candidates::{
-    REQUIRE_NAME_BUF, RequireCandidates, require_candidates, require_candidates_at, rewrite_cpath,
-};
-pub use prompt::{OnePrompt, PROMPT_TIMEOUT_MS, prompt_text};
-pub use session::{SESSION_CAP, SessionAnswers};
+pub use candidates::{require_candidates, require_candidates_at, rewrite_cpath};
+pub use prompt::{OnePrompt, PROMPT_TIMEOUT_MS, confirm_text, confirmed, prompt_text};
+pub use session::SessionAnswers;
 
 const DEFAULT_EXT: &str = ".dll";
 
-pub fn is_rooted(p: &str) -> bool {
+fn is_rooted(p: &str) -> bool {
     let b = p.as_bytes();
     matches!(b.first(), Some(b'\\' | b'/'))
         || (b.first().is_some_and(u8::is_ascii_alphabetic) && b.get(1) == Some(&b':'))
@@ -37,8 +34,8 @@ fn join(dir: &str, p: &str) -> String {
     s
 }
 
-/// The files `LoadLibraryA(path)` would load from Workshop content, in search order. System dirs
-/// and `PATH` are skipped: an allowed load is rewritten to the file found.
+/// The files `LoadLibraryA(path)` would load from Workshop content, in search order, without the
+/// system folders and `PATH`.
 pub fn library_paths(path: &str, exe_dir: Option<&str>, cwd: Option<&str>) -> Vec<String> {
     if path.is_empty() {
         return Vec::new();
@@ -122,19 +119,26 @@ pub trait ConsentEnv {
     fn unnameable(&self);
 }
 
+/// Whether this load is screened. Observe only reports it.
+fn screens(env: &impl ConsentEnv) -> bool {
+    match env.mode() {
+        Mode::Off => false,
+        Mode::Observe => {
+            let _ = env.gate(None);
+            false
+        }
+        Mode::Enforce => true,
+    }
+}
+
 pub fn screen(
     path: &[u8],
     missing: Missing,
     env: &impl ConsentEnv,
     held: &mut Vec<File>,
 ) -> Verdict {
-    match env.mode() {
-        Mode::Off => return Verdict::Pass,
-        Mode::Observe => {
-            let _ = env.gate(None);
-            return Verdict::Pass;
-        }
-        Mode::Enforce => {}
+    if !screens(env) {
+        return Verdict::Pass;
     }
     let (sha256, at) = match env.locate(path) {
         Located::NotFound if missing == Missing::Skip => return Verdict::Pass,
@@ -155,33 +159,34 @@ pub fn screen(
         }
         Located::NotFound | Located::Unreadable => (None, None),
     };
+    let key = sha256.as_ref().map_or(path, |h| h.as_slice());
     let mut answer = match sha256 {
-        Some(h) => env
-            .lookup(&h)
-            .or_else(|| env.session_get(path).filter(|&a| a == Answer::Deny)),
+        Some(h) => env.lookup(&h).or_else(|| {
+            let refused = |k| env.session_get(k) == Some(Answer::Deny);
+            (refused(key) || refused(path)).then_some(Answer::Deny)
+        }),
         None => env.session_get(path),
     };
-    if decide(answer, Mode::Enforce) == Action::Ask {
-        answer = match env.ask(file_name(path), sha256, path) {
+    if answer.is_none() {
+        answer = match env.ask(file_name(path), sha256, key) {
             Prompted::Answered(a) => Some(a),
             Prompted::NoAnswer => {
-                env.session_set(path, Answer::Deny, true);
+                env.session_set(key, Answer::Deny, true);
                 None
             }
             Prompted::NotAsked => None,
         };
     }
-    if env.gate(answer) == Decision::Block {
+    let nameless = at == Some(None);
+    if nameless && answer == Some(Answer::Allow) {
+        env.unnameable();
+        let _ = env.unidentified();
         return Verdict::Refuse;
     }
-    match at {
-        Some(None) => {
-            env.unnameable();
-            Verdict::Refuse
-        }
-        Some(Some(at)) => Verdict::Load { at: Some(at) },
-        None => Verdict::Load { at: None },
+    if env.gate(answer) == Decision::Block || nameless {
+        return Verdict::Refuse;
     }
+    Verdict::Load { at: at.flatten() }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,13 +204,8 @@ pub fn screen_require(
     env: &impl ConsentEnv,
     held: &mut Vec<File>,
 ) -> RequirePlan {
-    match env.mode() {
-        Mode::Off => return RequirePlan::Original,
-        Mode::Observe => {
-            let _ = env.gate(None);
-            return RequirePlan::Original;
-        }
-        Mode::Enforce => {}
+    if !screens(env) {
+        return RequirePlan::Original;
     }
     let mut files = Vec::new();
     for candidate in require_candidates(cpath, root) {
@@ -216,35 +216,6 @@ pub fn screen_require(
         }
     }
     rewrite_cpath(&files).map_or(RequirePlan::Refuse, RequirePlan::Rewrite)
-}
-
-pub fn narrow_flags(acp: u32) -> NarrowFlags {
-    if acp == CP_UTF8 {
-        NarrowFlags {
-            flags: WC_ERR_INVALID_CHARS,
-            check_default: false,
-        }
-    } else {
-        NarrowFlags {
-            flags: WC_NO_BEST_FIT_CHARS,
-            check_default: true,
-        }
-    }
-}
-
-pub const CP_UTF8: u32 = 65001;
-pub const WC_ERR_INVALID_CHARS: u32 = 0x80;
-pub const WC_NO_BEST_FIT_CHARS: u32 = 0x400;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NarrowFlags {
-    pub flags: u32,
-    pub check_default: bool,
-}
-
-/// Keeps narrowed bytes only if they read back as the same text, so the hashed file is loaded.
-pub fn round_trips(original: &str, back: Option<&str>) -> bool {
-    back == Some(original)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -293,15 +264,18 @@ impl HeldAnswers {
             .or_else(|| self.file.lookup(sha256))
     }
 
+    /// Whether an answer still has to be saved. Never into a file that is too large.
+    pub fn owes_save(&self) -> bool {
+        !self.too_large && !self.unsaved.entries().is_empty()
+    }
+
     pub fn file_too_large(&mut self) {
         self.file = Answers::new();
         self.too_large = true;
     }
 
-    /// An answer gone from the file means the player cleared answers, so the unsaved go too: the
-    /// installer cannot list them, and a Yes that outlived the clearing could not be taken back.
-    /// A deny new in the file replaces an unsaved Yes. An allow may be the older answer: a No stays.
-    /// After a file too large to read, what is gone cannot be told, so it counts as cleared.
+    /// An answer gone from the file means the player cleared answers: the unsaved go too. A new deny
+    /// beats an unsaved Yes; an unsaved No beats an allow. A file that was too large counts as cleared.
     pub fn reloaded(&mut self, file: Answers) {
         let gone = |e: &Entry| file.lookup(&e.sha256).is_none();
         let cleared = self.too_large
@@ -321,8 +295,51 @@ impl HeldAnswers {
     }
 }
 
-/// The answers to hold after `add`, and whether they were saved, with any left unsaved before. A
-/// file that cannot be read is not written: that would erase the answers in it.
+const RETRY_MIN_MS: u64 = 1_000;
+const RETRY_MAX_MS: u64 = 60_000;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SaveRetry {
+    file: Option<Stat>,
+    wait_ms: u64,
+    at_ms: u64,
+}
+
+impl SaveRetry {
+    pub const fn new() -> Self {
+        Self {
+            file: None,
+            wait_ms: 0,
+            at_ms: 0,
+        }
+    }
+
+    /// Whether to try now: when the wait is over, or at once when the file has changed.
+    pub fn due(&mut self, file: Stat, now_ms: u64) -> bool {
+        if self.file.replace(file) != Some(file) {
+            self.restart();
+        }
+        now_ms >= self.at_ms
+    }
+
+    /// Forgets the earlier failures: for a new answer, or after a save.
+    pub fn restart(&mut self) {
+        self.wait_ms = 0;
+        self.at_ms = 0;
+    }
+
+    /// Doubles the wait before the next try, up to a minute.
+    pub fn failed(&mut self, now_ms: u64) {
+        self.wait_ms = self
+            .wait_ms
+            .saturating_mul(2)
+            .clamp(RETRY_MIN_MS, RETRY_MAX_MS);
+        self.at_ms = now_ms.saturating_add(self.wait_ms);
+    }
+}
+
+/// The answers to hold after `add`, and whether they were saved, with any left unsaved before.
+/// Writes nothing when none are left to save, and never over a file that could not be read.
 pub fn save_answer(
     mut held: HeldAnswers,
     read: impl FnOnce() -> std::io::Result<Answers>,
@@ -332,6 +349,9 @@ pub fn save_answer(
     let read = read().map(|file| held.reloaded(file));
     add(&mut held.unsaved);
     let saved = read.and_then(|()| {
+        if held.unsaved.entries().is_empty() {
+            return Ok(());
+        }
         let mut next = held.file.clone();
         for e in held.unsaved.entries() {
             next.set(e.sha256, e.answer, &e.name);

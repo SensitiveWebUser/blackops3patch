@@ -33,17 +33,13 @@ impl Protection for RequirePath {
 
     // STEAM-031: Over-long script module names and paths.
     fn inspect(i: &RequirePathInput) -> Option<Evidence<RequirePathClass>> {
-        (!fits_require_buffer(i.len)).then_some(Evidence {
-            class: RequirePathClass::Overlong,
-            value: None,
-        })
+        (!fits_require_buffer(i.len)).then_some(Evidence::of(RequirePathClass::Overlong))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
     use proptest::prelude::*;
 
     #[test]
@@ -67,19 +63,9 @@ mod tests {
         assert_eq!(REQUIRE_PATH_BUF, 0x100);
     }
 
-    #[test]
-    fn class_name_is_fixed() {
-        assert_eq!(RequirePathClass::Overlong.name(), "require-path-overlong");
-    }
-
-    #[test]
-    fn steam_031_switch_matches_id() {
-        assert_eq!(RequirePath::switch().id(), RequirePath::ID);
-    }
-
     proptest! {
         #[test]
-        fn steam_031_flags_exactly_what_does_not_fit(len in any::<usize>()) {
+        fn steam_031_flags_exactly_what_does_not_fit(len in prop_oneof![0..0x200usize, any::<usize>()]) {
             let flagged = RequirePath::inspect(&RequirePathInput { len }).is_some();
             prop_assert_eq!(flagged, len >= 0x100);
         }

@@ -20,8 +20,6 @@ pub struct Ring<T, const N: usize> {
 
 // SAFETY: each cell has one owner between claiming and publishing it, so `T: Send` suffices.
 unsafe impl<T: Send, const N: usize> Sync for Ring<T, N> {}
-// SAFETY: as above; the ring owns its values.
-unsafe impl<T: Send, const N: usize> Send for Ring<T, N> {}
 
 impl<T, const N: usize> Ring<T, N> {
     const MASK: usize = {

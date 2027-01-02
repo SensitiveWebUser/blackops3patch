@@ -19,23 +19,6 @@ pub(super) fn prose_problems(e: &Entry) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn toml_comment_prose_problems(file: &str, text: &str) -> Vec<String> {
-    text.lines()
-        .enumerate()
-        .filter(|(_, l)| l.trim_start().starts_with('#'))
-        .filter_map(|(i, l)| {
-            let found = crate::source_checks::manifest_prose_problems(l);
-            (!found.is_empty()).then(|| {
-                format!(
-                    "protections/{file}:{}: comment contains {}",
-                    i + 1,
-                    found.join(", ")
-                )
-            })
-        })
-        .collect()
-}
-
 pub(super) fn display_id(id: &str) -> &str {
     if id.trim().is_empty() { "<no id>" } else { id }
 }
@@ -91,25 +74,23 @@ pub(super) fn entry_schema(e: &Entry) -> Vec<String> {
             p.push(format!("{name} `{v}` is not one of {}", allowed.join(", ")));
         }
     }
-    if e.default_mode.as_deref() == Some("off") && e.stage.as_deref().unwrap_or("stable") != "beta"
-    {
+    if e.default_mode.as_deref() == Some("off") && e.stage.as_deref() != Some("beta") {
         p.push("default_mode off is only for a beta".to_owned());
     }
     p.extend(activity_schema(e));
     p
 }
 
-/// One listed test sends the hostile input itself, or one line says why none can.
+/// The problem with `attack` and `no_attack`, if any: exactly one of them must be given.
 fn attack_schema(e: &Entry) -> Option<String> {
     match (e.attack.as_deref(), e.no_attack.as_deref()) {
         (None, None) => Some(
-            "needs attack (the listed test that sends the hostile input) or no_attack (why none \
-             can)"
+            "needs attack (the test that sends the hostile input) or no_attack (why none can)"
                 .to_owned(),
         ),
         (Some(_), Some(_)) => Some("give attack or no_attack, not both".to_owned()),
-        (Some(a), None) if !e.tests.iter().any(|t| t == a) => {
-            Some(format!("attack `{a}` is not in tests"))
+        (Some(a), None) if e.tests.iter().any(|t| t == a) => {
+            Some(format!("attack `{a}` is also in tests: list it once"))
         }
         (None, Some(r)) if r.trim().is_empty() || r.contains(['\n', '\r']) => {
             Some("no_attack is one non-empty line".to_owned())

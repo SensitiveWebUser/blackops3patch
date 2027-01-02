@@ -7,8 +7,6 @@ use crate::attach::{self, AttachOs};
 use crate::real::{RealOs, Resolver};
 use contracts::files::PATCH_DLL;
 use core::ffi::{CStr, c_void};
-use std::sync::Once;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, HINSTANCE, HMODULE, HWND, LPARAM, TRUE,
 };
@@ -26,21 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::BOOL;
 
-static SELF_MODULE: AtomicUsize = AtomicUsize::new(0);
 static RESOLVER: Resolver = Resolver::new();
-static PANIC_HOOK: Once = Once::new();
-
-fn self_module() -> HMODULE {
-    SELF_MODULE.load(Ordering::Acquire) as HMODULE
-}
-
-fn module_path() -> Vec<u16> {
-    let mut buf = [0u16; MAX_PATH];
-    // SAFETY: `buf` is a writable buffer of exactly the length passed.
-    let len = unsafe { GetModuleFileNameW(self_module(), buf.as_mut_ptr(), MAX_PATH as u32) };
-    buf.get(..len as usize)
-        .map_or_else(Vec::new, <[u16]>::to_vec)
-}
 
 /// For a debugger only: the loader writes no file.
 fn log(line: &str) {
@@ -63,8 +47,7 @@ fn load_library(path: &[u16]) -> Result<HMODULE, u32> {
     nonnull_or_last_error(module)
 }
 
-/// `LoadLibraryExW` from the application directory; the system directory is added only for the
-/// DLL's own imports (it is admin-writable only).
+/// Searches only the application directory, then the system directory, for the DLL and its imports.
 fn load_library_app_dir(name: &[u16]) -> Result<HMODULE, u32> {
     let name = with_nul(name);
     // SAFETY: `name` is NUL-terminated and outlives the call; the reserved file handle is null.
@@ -78,7 +61,7 @@ fn load_library_app_dir(name: &[u16]) -> Result<HMODULE, u32> {
     nonnull_or_last_error(module)
 }
 
-/// Called straight after the load, so nothing in between can overwrite the last error.
+/// Must be called straight after the load, before anything can overwrite the last error.
 #[inline(always)]
 fn nonnull_or_last_error(module: HMODULE) -> Result<HMODULE, u32> {
     if module.is_null() {
@@ -95,7 +78,9 @@ fn get_proc(module: HMODULE, name: &CStr) -> Option<usize> {
     proc.map(|f| f as usize)
 }
 
-struct Attach;
+struct Attach {
+    module: HMODULE,
+}
 
 impl AttachOs for Attach {
     fn log(&mut self, line: &str) {
@@ -114,7 +99,11 @@ impl AttachOs for Attach {
         }
     }
     fn module_path(&mut self) -> Vec<u16> {
-        module_path()
+        let mut buf = [0u16; MAX_PATH];
+        // SAFETY: `buf` is a writable buffer of exactly the length passed.
+        let len = unsafe { GetModuleFileNameW(self.module, buf.as_mut_ptr(), MAX_PATH as u32) };
+        buf.get(..len as usize)
+            .map_or_else(Vec::new, <[u16]>::to_vec)
     }
     fn load_library(&mut self, path: &[u16]) -> Result<(), u32> {
         load_library(path).map(|_| ())
@@ -178,9 +167,10 @@ impl ActivationOs for Activation {
         get_proc(self.patch, &name)
     }
     fn call_activate(&mut self, proc: usize) {
-        // SAFETY: `proc` is the non-null `blackops3patch_activate`, an `extern "C" fn()`.
-        let f = unsafe { core::mem::transmute::<usize, extern "C" fn()>(proc) };
-        f();
+        // SAFETY: `proc` is the non-null `blackops3patch_activate`, an `unsafe extern "C" fn()`.
+        let f = unsafe { core::mem::transmute::<usize, unsafe extern "C" fn()>(proc) };
+        // SAFETY: runs on the activation thread, never inside `DllMain`.
+        unsafe { f() };
     }
     fn show_not_protected(&mut self, code: Option<u32>) {
         crate::front::message_box(
@@ -247,13 +237,11 @@ pub(crate) fn real_proc(name: &'static CStr) -> Option<usize> {
 }
 
 fn install_panic_hook() {
-    PANIC_HOOK.call_once(|| {
-        std::panic::set_hook(Box::new(|info| {
-            let (file, line) = info.location().map_or(("?", 0), |l| (l.file(), l.line()));
-            let msg = info.payload_as_str().unwrap_or("<non-string payload>");
-            log(&crate::panic_line(file, line, msg));
-        }));
-    });
+    std::panic::set_hook(Box::new(|info| {
+        let (file, line) = info.location().map_or(("?", 0), |l| (l.file(), l.line()));
+        let msg = info.payload_as_str().unwrap_or("<non-string payload>");
+        log(&crate::panic_line(file, line, msg));
+    }));
 }
 
 core::arch::global_asm!(
@@ -265,13 +253,11 @@ core::arch::global_asm!(
     dll_main = sym dll_main,
 );
 
-/// Returns TRUE for every reason; no `DLL_PROCESS_DETACH` work (`ExitProcess` can kill a thread
-/// holding the lock) and no `DisableThreadLibraryCalls`.
+/// Always returns TRUE. Never do work on `DLL_PROCESS_DETACH` or call `DisableThreadLibraryCalls`.
 unsafe extern "system" fn dll_main(module: HINSTANCE, reason: u32, _reserved: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
-        SELF_MODULE.store(module as usize, Ordering::Release);
         install_panic_hook();
-        attach::attach(&mut Attach);
+        attach::attach(&mut Attach { module });
     }
     TRUE
 }

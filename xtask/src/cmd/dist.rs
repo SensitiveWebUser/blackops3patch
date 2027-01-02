@@ -18,18 +18,12 @@ impl Workspace {
             .with_context(|| format!("creating {}", assets.display()))?;
         let roots = self.build_roots()?;
         let mut problems = Vec::new();
-        for a in [Artifact::Patch, Artifact::Proxy] {
+        for a in Artifact::ALL {
             let from = plan::artifact_path(&self.target_dir, Profile::Release, a.file_name());
             let to = assets.join(a.file_name());
             let bytes =
                 std::fs::read(&from).with_context(|| format!("reading {}", from.display()))?;
             write_if_changed(&to, &bytes)?;
-            let len = std::fs::metadata(&to)
-                .with_context(|| format!("reading {}", to.display()))?
-                .len();
-            if len == 0 {
-                problems.push(format!("{}: staged copy is empty", to.display()));
-            }
             problems.extend(verify_built_dll(a, &to, false, &roots)?);
         }
         report("staged payload verification", &problems)?;
@@ -46,26 +40,19 @@ impl Workspace {
         self.shipped_cargo(&plan::installer_build_args(None, self.locked))?;
         let exe = plan::installer_path(&self.target_dir, None, cfg!(windows));
         if cfg!(windows) {
-            verify_installer(&exe, &roots)?;
-        }
-        eprintln!("installer: {}", exe.display());
-        if !cfg!(windows) {
+            verify_installer(&exe, &roots, verify::verify_installer_exe)?;
+        } else {
             let shipped = strip_linux_installer(&exe)?;
-            let bytes = std::fs::read(&shipped)
-                .with_context(|| format!("reading {}", shipped.display()))?;
-            let mut problems = verify::verify_linux_installer(&bytes);
-            problems.extend(verify::check_no_build_paths(&bytes, &roots));
-            report("installer verification", &prefixed(&shipped, problems))?;
+            verify_installer(&shipped, &roots, verify::verify_linux_installer)?;
             let target = Some(plan::MSVC_TRIPLE);
             self.shipped_cargo(&plan::installer_build_args(target, self.locked))?;
             let win = plan::installer_path(&self.target_dir, target, false);
-            verify_installer(&win, &roots)?;
-            eprintln!("installer: {}", win.display());
+            verify_installer(&win, &roots, verify::verify_installer_exe)?;
         }
         Ok(())
     }
 
-    /// Vite empties its output folder, so it builds beside `dist` and only changed files move over.
+    /// Builds the UI in a folder of its own, then moves only the changed files into `dist`.
     fn build_ui(&self) -> Result<()> {
         let fresh = self.target_dir.join("ui-dist");
         let out = fresh.display().to_string();
@@ -78,7 +65,7 @@ impl Workspace {
 
     fn write_dll_zip(&self) -> Result<()> {
         let version = contracts::version::VERSION;
-        plan::release_kind(version).map_err(anyhow::Error::msg)?;
+        plan::check_release_version(version).map_err(anyhow::Error::msg)?;
         report("third-party notices", &self.notice_problems()?)?;
         let assets = self.root.join(plan::ASSETS_DIR);
         let blobs = plan::zip_entries(|name, is_dll| {
@@ -104,8 +91,7 @@ impl Workspace {
     }
 }
 
-/// An unchanged file keeps its time, so nothing that embeds it is built again.
-fn write_if_changed(to: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_if_changed(to: &Path, bytes: &[u8]) -> Result<()> {
     if std::fs::read(to).is_ok_and(|old| old == bytes) {
         return Ok(());
     }
@@ -146,7 +132,7 @@ fn sync_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Strips a copy: cargo would link again if its own file changed.
+/// Writes a stripped copy beside `exe` and returns its path.
 fn strip_linux_installer(exe: &Path) -> Result<PathBuf> {
     let out = exe.with_extension("stripped");
     let status = Command::new("strip")
@@ -160,16 +146,19 @@ fn strip_linux_installer(exe: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
-fn verify_installer(exe: &Path, roots: &[String]) -> Result<()> {
+fn verify_installer(exe: &Path, roots: &[String], rules: fn(&[u8]) -> Vec<String>) -> Result<()> {
     let bytes = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
-    let mut problems = verify::verify_installer_exe(&bytes);
+    let mut problems = rules(&bytes);
     problems.extend(verify::check_no_build_paths(&bytes, roots));
-    report("installer verification", &prefixed(exe, problems))
+    report("installer verification", &prefixed(exe, problems))?;
+    eprintln!("installer: {}", exe.display());
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TempDir;
     use std::time::{Duration, SystemTime};
 
     fn files(dir: &Path) -> Vec<(String, String)> {
@@ -189,8 +178,7 @@ mod tests {
 
     #[test]
     fn a_synced_folder_matches_and_unchanged_files_keep_their_time() {
-        let base = std::env::temp_dir().join(format!("xtask-sync-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+        let base = TempDir::new("sync");
         let (from, to) = (base.join("from"), base.join("to"));
         std::fs::create_dir_all(from.join("assets")).unwrap();
         std::fs::create_dir_all(to.join("assets")).unwrap();
@@ -218,14 +206,12 @@ mod tests {
         assert!(!to.join("gone").exists());
         let after = std::fs::metadata(&kept).unwrap().modified().unwrap();
         assert_eq!(before, after);
-        std::fs::remove_dir_all(&base).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn a_stripped_copy_passes_and_the_original_is_left_alone() {
-        let dir = std::env::temp_dir().join(format!("xtask-strip-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("strip");
         let exe = dir.join("BlackOps3Patch");
         std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         let before = std::fs::metadata(&exe).unwrap().len();
@@ -235,6 +221,5 @@ mod tests {
         assert!(verify::verify_linux_installer(&image).is_empty());
         assert_eq!(std::fs::metadata(&exe).unwrap().len(), before);
         assert!(strip_linux_installer(&dir.join("missing")).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

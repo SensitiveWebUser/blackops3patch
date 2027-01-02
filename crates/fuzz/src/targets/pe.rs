@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 use pe::test_image::{ImportSpec, Spec, TEXT_RVA, build};
-use pe::{Layout, MAX_ENTRIES, MAX_NAME, Pe, Source, header_ids};
+use pe::{ImportedFunction, Layout, MAX_ENTRIES, MAX_NAME, Pe, Source, header_ids};
 
 use crate::run::Target;
 
@@ -25,6 +25,7 @@ pub const PE: Target = Target {
             .as_flattened()
             .to_vec(),
             exception_directory: Some((TEXT_RVA, 24)),
+            load_config: Some((80, 0x800)),
             ..Spec::with_exports(&[("one", 0x1000), ("two", 0x1010)])
         };
         [(Layout::File, 0), (Layout::Mapped, 1)]
@@ -85,20 +86,22 @@ fn pe(b: &[u8]) {
     src.read.set(0);
     if let Ok(exports) = pe.exports() {
         assert!(exports.len() <= MAX_ENTRIES);
-        assert!(exports.iter().all(|e| e.name.len() < MAX_NAME + 64));
+        assert!(exports.iter().all(|e| e.name.len() < MAX_NAME));
     }
     src.read.set(0);
     if let Ok(imports) = pe.imports() {
         assert!(imports.len() <= MAX_ENTRIES);
+        let functions: usize = imports.iter().map(|i| i.functions.len()).sum();
+        assert!(functions <= MAX_ENTRIES);
         for i in &imports {
-            assert!(i.functions.len() <= MAX_ENTRIES);
-            assert!(!i.dll.contains(&0));
-        }
-        src.read.set(0);
-        for i in imports.iter().take(4) {
-            assert!(pe.import_ordinals(&i.dll).is_ok());
+            assert!(i.dll.len() < MAX_NAME && !i.dll.contains(&0));
+            for f in &i.functions {
+                assert!(!matches!(f, ImportedFunction::Name(n) if n.len() >= MAX_NAME));
+            }
         }
     }
+    src.read.set(0);
+    let _ = pe.dependent_load_flags();
     src.read.set(0);
     if let Ok(Some(slot)) = pe.iat_slot(b"ReadFile") {
         assert!(pe.rva_to_offset(slot).is_ok());

@@ -15,18 +15,9 @@ fn deflate(bytes: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let lsb = crc & 1;
-            crc >>= 1;
-            if lsb != 0 {
-                crc ^= 0xEDB8_8320;
-            }
-        }
-    }
-    !crc
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    crc.sum()
 }
 
 fn u16le(v: &mut Vec<u8>, n: u16) {
@@ -37,7 +28,7 @@ fn u32le(v: &mut Vec<u8>, n: u32) {
     v.extend_from_slice(&n.to_le_bytes());
 }
 
-/// The same files always give the same bytes: no times, and one pinned compressor.
+/// The same files always give the same bytes.
 pub fn deflated_zip(files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
     let too_big = |what: &str| format!("zip: {what} does not fit a non-zip64 archive");
     let mut out = Vec::new();
@@ -49,31 +40,24 @@ pub fn deflated_zip(files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
         let crc = crc32(data);
         let packed = deflate(data)?;
         let packed_len = u32::try_from(packed.len()).map_err(|_| too_big("file"))?;
+        let mut shared = Vec::new();
+        u16le(&mut shared, 20);
+        u16le(&mut shared, 0x0800);
+        u16le(&mut shared, DEFLATE);
+        u16le(&mut shared, DOS_TIME);
+        u16le(&mut shared, DOS_DATE);
+        u32le(&mut shared, crc);
+        u32le(&mut shared, packed_len);
+        u32le(&mut shared, len);
+        u16le(&mut shared, name_len);
+        u16le(&mut shared, 0);
         u32le(&mut out, 0x0403_4B50);
-        u16le(&mut out, 20);
-        u16le(&mut out, 0x0800);
-        u16le(&mut out, DEFLATE);
-        u16le(&mut out, DOS_TIME);
-        u16le(&mut out, DOS_DATE);
-        u32le(&mut out, crc);
-        u32le(&mut out, packed_len);
-        u32le(&mut out, len);
-        u16le(&mut out, name_len);
-        u16le(&mut out, 0);
+        out.extend_from_slice(&shared);
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(&packed);
         u32le(&mut central, 0x0201_4B50);
         u16le(&mut central, 20);
-        u16le(&mut central, 20);
-        u16le(&mut central, 0x0800);
-        u16le(&mut central, DEFLATE);
-        u16le(&mut central, DOS_TIME);
-        u16le(&mut central, DOS_DATE);
-        u32le(&mut central, crc);
-        u32le(&mut central, packed_len);
-        u32le(&mut central, len);
-        u16le(&mut central, name_len);
-        u16le(&mut central, 0);
+        central.extend_from_slice(&shared);
         u16le(&mut central, 0);
         u16le(&mut central, 0);
         u16le(&mut central, 0);
@@ -123,6 +107,7 @@ mod tests {
             let local = le32(zip, at + 42);
             let name = String::from_utf8(zip[at + 46..at + 46 + nlen].to_vec()).unwrap();
             assert_eq!(le32(zip, local), 0x0403_4B50);
+            assert_eq!(zip[local + 4..local + 30], zip[at + 6..at + 32], "{name}");
             let data_at = local + 30 + le16(zip, local + 26) + le16(zip, local + 28);
             let mut data = Vec::new();
             flate2::read::DeflateDecoder::new(&zip[data_at..data_at + packed])
@@ -155,8 +140,6 @@ mod tests {
 
     #[test]
     fn dist_zip_contents() {
-        let members = crate::plan::dll_zip_members();
-        assert_eq!(members, ["blackops3patch.dll", "dsound.dll"]);
         let entries = crate::plan::zip_entries(|name, is_dll| match (name, is_dll) {
             ("LICENSE", false) => Ok(include_bytes!("../../LICENSE").to_vec()),
             ("NOTICE", false) => Ok(include_bytes!("../../NOTICE").to_vec()),

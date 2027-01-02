@@ -14,7 +14,7 @@ impl Workspace {
         }
         let roots = self.build_roots()?;
         let mut problems = Vec::new();
-        for a in [Artifact::Patch, Artifact::Proxy] {
+        for a in Artifact::ALL {
             let path = plan::artifact_path(&self.target_dir, profile, a.file_name());
             problems.extend(verify_built_dll(a, &path, devdump, &roots)?);
         }

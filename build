@@ -30,7 +30,7 @@ Options combine; checks and tests run first.
   --dll         blackops3patch.dll and dsound.dll into out/, PDBs into out/symbols/
   --installer   the Linux and Windows installers, with the DLLs embedded, into out/
   --check       formatting, lints, source rules and dependency checks
-  --test        host tests and installer UI tests
+  --test        host tests, installer UI tests and website tests
   --debug       build the loose DLLs with full debug info; installers keep release DLLs
   --release     build release DLLs (the default; the last of --debug and --release wins)
   --zip         also pack the release DLLs and licence files into a zip in out/

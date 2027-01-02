@@ -53,11 +53,11 @@ mod sys {
                 (layout::STORED, cut.stored),
                 (layout::UNPACKED, cut.unpacked),
             ] {
-                // SAFETY: a field just read, in a slot marked busy, so nothing else uses it.
+                // SAFETY: a length field just read from the live slot, which only this call uses until it returns.
                 unsafe { (slot.wrapping_add(at) as *mut i32).write_unaligned(len) };
             }
             if cut.source != chunk.source {
-                // SAFETY: as above. The loading thread may read this field meanwhile, so one aligned store.
+                // SAFETY: the live slot's 8-byte-aligned source field; atomic as the loading thread may read it.
                 unsafe {
                     core::sync::atomic::AtomicUsize::from_ptr(
                         slot.wrapping_add(layout::SOURCE) as *mut usize
@@ -74,7 +74,6 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hooks::Slot;
     use game_data::memory::fake::FakeMemory;
 
     const JOB: usize = 0x1000;
@@ -107,15 +106,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_hook_targets_the_unpacker_and_is_protective() {
-        assert_eq!(
-            CHUNK_UNPACK.target(),
-            game_data::addr::FASTFILE_CHUNK_UNPACK
-        );
-        assert!(Slot::protective(&CHUNK_UNPACK));
-    }
-
     #[cfg(windows)]
     #[test]
     fn the_detour_cuts_the_slot_before_the_game_sees_it() {
@@ -127,8 +117,7 @@ mod tests {
             *SEEN.lock().unwrap() = Some(c);
         }
         const RING_AT: usize = 0x10_0000;
-        // SAFETY: `game` has the hooked function's signature, and no other test publishes here.
-        unsafe { Slot::publish(&CHUNK_UNPACK, game as *mut core::ffi::c_void) };
+        let _original = CHUNK_UNPACK.stand_in(game);
         let mut slot = vec![0u64; layout::SLOT_STRIDE / 8];
         let at = slot.as_mut_ptr() as usize;
         let mut run = |source: usize| {

@@ -1,40 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use super::lobby_inspect::{
-    self, InspectFail, MESSAGE_TYPE_LOBBY_STATE, MESSAGE_TYPE_LOBBY_STATE_GAME, first_element,
-    next_element,
-};
-use crate::net::info::{Packager, walk};
+use super::lobby_inspect::{self, InspectFail, counted_list, next_element};
+use crate::net::packager::{Packager, walk};
 use crate::protections::sites::LobbyMsgInput;
-use crate::protections::{Evidence, InputClass, Protection, Switch, registry};
-use game_data::layout::{LOBBY_CLIENT_SLOTS, lobby_state as ls};
-use game_data::netproto::{MAIN_MODE_CAMPAIGN, lobby_mode};
+use crate::protections::{Evidence, Protection, Switch, registry};
+use game_data::layout::{Field, LOBBY_CLIENT_SLOTS, lobby_state as ls};
+use game_data::netproto::{MAIN_MODE_CAMPAIGN, lobby_mode, msg_type};
 
 #[cfg(test)]
 pub(super) const HEADER_CALLS: usize = 19;
 
+/// An oversized count is named even when its own read refused it.
 fn lobby_state(p: &mut (impl Packager + ?Sized)) -> Result<(), InspectFail> {
     let header = walk(p, 0, ls::HEADER);
     let _ = p.array_start(c"clientlist");
-    if !header {
-        return Err(InspectFail::BadPacket);
-    }
     let count = p.i32_at(ls::CLIENT_COUNT);
     if count > ls::MAX_CLIENTS {
         return Err(InspectFail::OversizedMembers);
     }
-    let mut more = first_element(p, count > 0)?;
-    let mut i: i32 = 0;
-    while more {
-        let slot = usize::try_from(i).unwrap_or(0);
-        let base = ls::CLIENTS.wrapping_add(slot.wrapping_mul(ls::CLIENT_STRIDE));
-        if !walk(p, base, ls::CLIENT) {
-            return Err(InspectFail::BadMember);
-        }
-        i = i.wrapping_add(1);
-        more = next_element(p, i < count, true)?;
-    }
+    require(header)?;
+    let count = usize::try_from(count).unwrap_or(0);
+    counted_list(p, count, ls::CLIENTS, ls::CLIENT_STRIDE, ls::CLIENT)?;
     if !walk(p, 0, ls::MIGRATION) {
         return Err(InspectFail::BadPacket);
     }
@@ -53,27 +40,18 @@ fn lobby_state(p: &mut (impl Packager + ?Sized)) -> Result<(), InspectFail> {
     Ok(())
 }
 
-/// The reader compares the count unsigned and takes a vote for every tagged element.
-fn votes(p: &mut (impl Packager + ?Sized)) -> Result<(), InspectFail> {
+/// Reads `head`, which holds the count, and the votes. The count must be compared unsigned: a
+/// negative one is refused. An oversized count is named even when its own read refused it.
+fn votes(p: &mut (impl Packager + ?Sized), head: &[Field]) -> Result<(), InspectFail> {
+    let read = walk(p, 0, head);
+    let _ = p.array_start(c"votes");
     let count = p.i32_at(ls::VOTE_COUNT).cast_unsigned();
     if count > ls::MAX_VOTES {
         return Err(InspectFail::OversizedVotes);
     }
-    let mut more = first_element(p, count > 0)?;
-    let mut i: u32 = 0;
-    while more {
-        let slot = usize::try_from(i).unwrap_or(0);
-        if !walk(
-            p,
-            ls::VOTES.wrapping_add(slot.wrapping_mul(ls::VOTE_STRIDE)),
-            ls::VOTE,
-        ) {
-            return Err(InspectFail::BadMember);
-        }
-        i = i.wrapping_add(1);
-        more = next_element(p, i < count, true)?;
-    }
-    Ok(())
+    require(read)?;
+    let count = usize::try_from(count).unwrap_or(0);
+    counted_list(p, count, ls::VOTES, ls::VOTE_STRIDE, ls::VOTE)
 }
 
 #[derive(Clone, Copy)]
@@ -83,31 +61,29 @@ enum Clients18 {
     Arena,
 }
 
-/// The reader stops after 18 entries whatever the sender tags. A `clvotecount` above
-/// [`ls::MAX_CLIENT_VOTES`] is refused: the host's vote append trusts it to bound the vote list.
+/// Reads at most 18 clients. A `clvotecount` above [`ls::MAX_CLIENT_VOTES`] must be refused.
 fn clients18(p: &mut (impl Packager + ?Sized), kind: Clients18) -> Result<(), InspectFail> {
+    let (head, voted) = match kind {
+        Clients18::Lobby => (ls::CLIENT18_LOBBY, false),
+        Clients18::Custom => (ls::CLIENT18_CUSTOM_HEAD, true),
+        Clients18::Arena => (ls::CLIENT18_ARENA_HEAD, true),
+    };
     let _ = p.array_start(c"clientlist");
     let mut more = p.element(true);
     let mut i = 0usize;
     while more {
         let b = ls::CLIENTS18.wrapping_add(i.wrapping_mul(ls::CLIENT18_STRIDE));
-        let ok = match kind {
-            Clients18::Lobby => walk(p, b, ls::CLIENT18_LOBBY),
-            Clients18::Custom | Clients18::Arena => {
-                let rows = match kind {
-                    Clients18::Custom => ls::CLIENT18_CUSTOM_HEAD,
-                    _ => ls::CLIENT18_ARENA_HEAD,
-                };
-                let head = walk(p, b, rows);
-                let votes_at = b.wrapping_add(ls::CLIENT18_VOTE_COUNT);
-                if head && p.i32_at(votes_at).cast_unsigned() > ls::MAX_CLIENT_VOTES {
-                    return Err(InspectFail::ClientVoteCount);
-                }
-                head && walk(p, b, ls::CLIENT18_TAIL)
-            }
-        };
-        if !ok {
+        if !walk(p, b, head) {
             return Err(InspectFail::BadMember);
+        }
+        if voted {
+            let votes_at = b.wrapping_add(ls::CLIENT18_VOTE_COUNT);
+            if p.i32_at(votes_at).cast_unsigned() > ls::MAX_CLIENT_VOTES {
+                return Err(InspectFail::ClientVoteCount);
+            }
+            if !walk(p, b, ls::CLIENT18_TAIL) {
+                return Err(InspectFail::BadMember);
+            }
         }
         i = i.wrapping_add(1);
         more = next_element(p, i < LOBBY_CLIENT_SLOTS, false)?;
@@ -134,9 +110,7 @@ fn lobby_state_game(p: &mut (impl Packager + ?Sized)) -> Result<(), InspectFail>
             require(walk(p, 0, ls::PLIST) && walk(p, 0, ls::PLIST_NAV))
         }
         lobby_mode::CUSTOM => {
-            require(walk(p, 0, ls::VOTE_COUNT_FIELD))?;
-            let _ = p.array_start(c"votes");
-            votes(p)?;
+            votes(p, ls::VOTE_COUNT_FIELD)?;
             clients18(p, Clients18::Custom)?;
             require(walk(p, 0, ls::SETTINGS_SIZE_FIELD))?;
             let size = p.i32_at(ls::SETTINGS_SIZE);
@@ -147,9 +121,7 @@ fn lobby_state_game(p: &mut (impl Packager + ?Sized)) -> Result<(), InspectFail>
         }
         lobby_mode::THEATER => require(walk(p, 0, ls::THEATER)),
         lobby_mode::ARENA => {
-            require(walk(p, 0, ls::ARENA_HEAD))?;
-            let _ = p.array_start(c"votes");
-            votes(p)?;
+            votes(p, ls::ARENA_HEAD)?;
             clients18(p, Clients18::Arena)?;
             require(walk(p, 0, ls::PLIST))
         }
@@ -159,61 +131,29 @@ fn lobby_state_game(p: &mut (impl Packager + ?Sized)) -> Result<(), InspectFail>
 
 pub fn package_inspect(p: &mut (impl Packager + ?Sized), msg_type: i32) -> Option<InspectFail> {
     let r = lobby_state(p).and_then(|()| match msg_type {
-        MESSAGE_TYPE_LOBBY_STATE => {
+        msg_type::LOBBY_STATE_GAME => lobby_state_game(p),
+        _ => {
             if p.i32_at(ls::LOBBY_MODE) == lobby_mode::ARENA && !walk(p, 0, ls::TYPE2_TRAILER) {
                 Err(InspectFail::BadTrailer)
             } else {
                 Ok(())
             }
         }
-        MESSAGE_TYPE_LOBBY_STATE_GAME => lobby_state_game(p),
-        _ => Ok(()),
     });
     r.err()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-pub enum LobbyStateClass {
-    OversizedClients,
-    OversizedVotes,
-    ElementCountMismatch,
-    ShortList,
-    NomineeOverflow,
-    Malformed,
-    ClientVoteCount,
-    Unavailable = lobby_inspect::UNAVAILABLE_CODE,
-}
-
-impl InputClass for LobbyStateClass {
-    fn name(self) -> &'static str {
-        match self {
-            LobbyStateClass::OversizedClients => "lobby-state-oversized-clients",
-            LobbyStateClass::OversizedVotes => "lobby-state-oversized-votes",
-            LobbyStateClass::ElementCountMismatch => "lobby-state-element-count-mismatch",
-            LobbyStateClass::NomineeOverflow => "lobby-state-nominee-overflow",
-            LobbyStateClass::ShortList => "lobby-state-short-list",
-            LobbyStateClass::Malformed => "lobby-state-malformed",
-            LobbyStateClass::ClientVoteCount => "lobby-state-client-vote-count",
-            LobbyStateClass::Unavailable => lobby_inspect::InspectorUnavailable.name(),
-        }
+input_class! {
+    pub enum LobbyStateClass {
+        OversizedClients => "lobby-state-oversized-clients",
+        OversizedVotes => "lobby-state-oversized-votes",
+        ElementCountMismatch => "lobby-state-element-count-mismatch",
+        ShortList => "lobby-state-short-list",
+        NomineeOverflow => "lobby-state-nominee-overflow",
+        Malformed => "lobby-state-malformed",
+        ClientVoteCount => "lobby-state-client-vote-count",
+        Unavailable = lobby_inspect::UNAVAILABLE_CODE => lobby_inspect::UNAVAILABLE_NAME,
     }
-    fn code(self) -> u8 {
-        self as u8
-    }
-}
-
-impl crate::protections::activity::ClassTable for LobbyStateClass {
-    const VARIANTS: &'static [Self] = &[
-        LobbyStateClass::OversizedClients,
-        LobbyStateClass::OversizedVotes,
-        LobbyStateClass::ElementCountMismatch,
-        LobbyStateClass::ShortList,
-        LobbyStateClass::NomineeOverflow,
-        LobbyStateClass::Malformed,
-        LobbyStateClass::ClientVoteCount,
-        LobbyStateClass::Unavailable,
-    ];
 }
 
 impl From<InspectFail> for LobbyStateClass {
@@ -236,10 +176,7 @@ impl From<InspectFail> for LobbyStateClass {
 }
 
 fn evidence(input: &LobbyMsgInput<'_>, own: i32) -> Option<Evidence<LobbyStateClass>> {
-    lobby_inspect::inspect_input(input, own).map(|f| Evidence {
-        class: f.into(),
-        value: None,
-    })
+    lobby_inspect::inspect_input(input, own).map(|f| Evidence::of(f.into()))
 }
 
 pub struct LobbyState;
@@ -254,9 +191,8 @@ impl Protection for LobbyState {
     }
 
     // NET-037: Lobby-state messages with oversized or inconsistent lists.
-    // NET-038: Lobby-game-state messages with oversized or inconsistent lists.
     fn inspect(input: &LobbyMsgInput<'_>) -> Option<Evidence<LobbyStateClass>> {
-        evidence(input, MESSAGE_TYPE_LOBBY_STATE)
+        evidence(input, msg_type::LOBBY_STATE)
     }
 }
 
@@ -271,14 +207,15 @@ impl Protection for LobbyStateGame {
         &registry::NET_038
     }
 
+    // NET-038: Lobby-game-state messages with oversized or inconsistent lists.
     fn inspect(input: &LobbyMsgInput<'_>) -> Option<Evidence<LobbyStateClass>> {
-        evidence(input, MESSAGE_TYPE_LOBBY_STATE_GAME)
+        evidence(input, msg_type::LOBBY_STATE_GAME)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::lobby_inspect::scripted::ScriptedPackager;
+    use super::super::lobby_inspect::scripted::{ScriptedPackager, field_end};
     use super::*;
     use core::cell::RefCell;
     use game_data::layout::lobby_state::*;
@@ -344,7 +281,7 @@ mod tests {
         fn answers(&self, msg_type: i32) -> Vec<bool> {
             let mut r = Vec::new();
             self.lobby_state(&mut r);
-            if msg_type == MESSAGE_TYPE_LOBBY_STATE {
+            if msg_type == msg_type::LOBBY_STATE {
                 if self.lobbymode == 3 {
                     r.push(true);
                 }
@@ -406,47 +343,19 @@ mod tests {
     }
 
     fn run_with(p: ScriptedPackager, msg_type: i32) -> (Option<LobbyStateClass>, Vec<String>) {
-        let cell = RefCell::new(p);
-        let input = LobbyMsgInput {
-            msg_type,
-            packager: &cell,
-        };
-        let got = if msg_type == MESSAGE_TYPE_LOBBY_STATE {
-            LobbyState::inspect(&input)
+        let (got, log) = if msg_type == msg_type::LOBBY_STATE {
+            p.asked(msg_type, LobbyState::inspect)
         } else {
-            LobbyStateGame::inspect(&input)
-        }
-        .map(|e| {
+            p.asked(msg_type, LobbyStateGame::inspect)
+        };
+        let got = got.map(|e| {
             assert_eq!(e.value, None);
             e.class
         });
-        (got, cell.into_inner().log)
+        (got, log)
     }
 
-    const BOTH: [i32; 2] = [MESSAGE_TYPE_LOBBY_STATE, MESSAGE_TYPE_LOBBY_STATE_GAME];
-
-    #[test]
-    fn unknown_types_pass_after_the_shared_body_alone() {
-        let m = Msg {
-            lobbymode: 3,
-            ..Msg::full()
-        };
-        let mut body = Vec::new();
-        m.lobby_state(&mut body);
-        let walk = |ty: i32| {
-            let mut p = m.packager(&body);
-            let got = package_inspect(&mut p, ty);
-            let calls = p.log.iter().filter(|l| !l.starts_with("array")).count();
-            (got, calls, p.log.iter().any(|l| l.contains("plistid")))
-        };
-        assert_eq!(
-            walk(MESSAGE_TYPE_LOBBY_STATE),
-            (Some(InspectFail::BadTrailer), body.len() + 1, true)
-        );
-        for ty in [0, 1, 4, 7, 0x10, 0x107, -1, i32::MAX] {
-            assert_eq!(walk(ty), (None, body.len(), false), "{ty}");
-        }
-    }
+    const BOTH: [i32; 2] = [msg_type::LOBBY_STATE, msg_type::LOBBY_STATE_GAME];
 
     #[test]
     fn lobby_state_accepts_max_legal_18_members() {
@@ -455,7 +364,7 @@ mod tests {
                 lobbymode,
                 ..Msg::full()
             };
-            let (got, log, exact) = m.run(MESSAGE_TYPE_LOBBY_STATE);
+            let (got, log, exact) = m.run(msg_type::LOBBY_STATE);
             assert_eq!(got, None, "lobbymode {lobbymode}");
             assert!(exact, "lobbymode {lobbymode}: {log:?}");
             assert_eq!(log.iter().filter(|l| l.starts_with("mutable")).count(), 18);
@@ -466,7 +375,7 @@ mod tests {
                 clients,
                 ..Msg::new()
             };
-            assert_eq!(m.run(MESSAGE_TYPE_LOBBY_STATE).0, None, "{count}/{clients}");
+            assert_eq!(m.run(msg_type::LOBBY_STATE).0, None, "{count}/{clients}");
         }
     }
 
@@ -482,7 +391,7 @@ mod tests {
                     settingssize: 0xC000,
                     ..Msg::full()
                 };
-                let (got, log, exact) = m.run(MESSAGE_TYPE_LOBBY_STATE_GAME);
+                let (got, log, exact) = m.run(msg_type::LOBBY_STATE_GAME);
                 assert_eq!(got, None, "lobbymode {lobbymode} mainmode {mainmode}");
                 assert!(exact, "lobbymode {lobbymode} mainmode {mainmode}: {log:?}");
             }
@@ -493,7 +402,7 @@ mod tests {
                 clients18: 2,
                 ..Msg::new()
             };
-            let (got, _, exact) = m.run(MESSAGE_TYPE_LOBBY_STATE_GAME);
+            let (got, _, exact) = m.run(msg_type::LOBBY_STATE_GAME);
             assert_eq!(got, None, "lobbymode {lobbymode}");
             assert!(exact, "lobbymode {lobbymode}");
         }
@@ -507,7 +416,7 @@ mod tests {
                 settingssize: size,
                 ..Msg::new()
             };
-            let (got, log, exact) = m.run(MESSAGE_TYPE_LOBBY_STATE_GAME);
+            let (got, log, exact) = m.run(msg_type::LOBBY_STATE_GAME);
             assert_eq!(got, None, "{size}");
             assert!(exact, "{size}");
             let blob = log.iter().any(|l| l.contains(" settings 0x72dc"));
@@ -518,7 +427,7 @@ mod tests {
             settingssize: 0xC001,
             ..Msg::new()
         };
-        let (got, log, _) = m.run(MESSAGE_TYPE_LOBBY_STATE_GAME);
+        let (got, log, _) = m.run(msg_type::LOBBY_STATE_GAME);
         assert_eq!(got, Some(LobbyStateClass::Malformed));
         assert!(
             !log.iter().any(|l| l.contains(" settings 0x72dc")),
@@ -554,7 +463,7 @@ mod tests {
                     votecount,
                     ..Msg::new()
                 };
-                let (got, log, _) = m.run(MESSAGE_TYPE_LOBBY_STATE_GAME);
+                let (got, log, _) = m.run(msg_type::LOBBY_STATE_GAME);
                 assert_eq!(
                     got,
                     Some(LobbyStateClass::OversizedVotes),
@@ -562,6 +471,27 @@ mod tests {
                 );
                 assert_eq!(log.last().map(String::as_str), Some("array votes"));
             }
+        }
+    }
+
+    #[test]
+    fn an_oversized_count_its_own_read_refuses_is_named() {
+        use crate::net::scripted::behind_field_checks;
+        let run = |values: &[(usize, i32)], ty| {
+            let mut p = behind_field_checks(values, &crate::protections::CountOnly);
+            package_inspect(&mut p, ty)
+        };
+        for ty in BOTH {
+            let got = run(&[(CLIENT_COUNT, 19)], ty);
+            assert_eq!(got, Some(InspectFail::OversizedMembers), "{ty}");
+        }
+        for mode in [lobby_mode::CUSTOM, lobby_mode::ARENA] {
+            let votes = |n| {
+                let values = [(LOBBY_MODE, mode), (VOTE_COUNT, n)];
+                run(&values, msg_type::LOBBY_STATE_GAME)
+            };
+            assert_eq!(votes(216), None, "mode {mode}");
+            assert_eq!(votes(217), Some(InspectFail::OversizedVotes), "mode {mode}");
         }
     }
 
@@ -575,7 +505,7 @@ mod tests {
                 clvotecounts: (0..18).map(|k| (k, 12)).collect(),
                 ..Msg::full()
             };
-            let (got, log, exact) = m.run(MESSAGE_TYPE_LOBBY_STATE_GAME);
+            let (got, log, exact) = m.run(msg_type::LOBBY_STATE_GAME);
             assert_eq!(got, None, "mode {lobbymode}");
             assert!(exact, "mode {lobbymode}: {log:?}");
         }
@@ -590,7 +520,7 @@ mod tests {
                     clvotecounts: vec![(k, v)],
                     ..Msg::new()
                 };
-                let (got, log, _) = m.run(MESSAGE_TYPE_LOBBY_STATE_GAME);
+                let (got, log, _) = m.run(msg_type::LOBBY_STATE_GAME);
                 assert_eq!(
                     got,
                     Some(LobbyStateClass::ClientVoteCount),
@@ -605,8 +535,8 @@ mod tests {
             clvotecounts: vec![(0, 13)],
             ..Msg::new()
         };
-        assert_eq!(m.run(MESSAGE_TYPE_LOBBY_STATE_GAME).0, None);
-        assert_eq!(m.run(MESSAGE_TYPE_LOBBY_STATE).0, None);
+        assert_eq!(m.run(msg_type::LOBBY_STATE_GAME).0, None);
+        assert_eq!(m.run(msg_type::LOBBY_STATE).0, None);
     }
 
     #[test]
@@ -650,7 +580,7 @@ mod tests {
                 ..Msg::new()
             };
             assert_eq!(
-                m.run(MESSAGE_TYPE_LOBBY_STATE_GAME).0,
+                m.run(msg_type::LOBBY_STATE_GAME).0,
                 Some(LobbyStateClass::ElementCountMismatch),
                 "mode {lobbymode}"
             );
@@ -678,7 +608,7 @@ mod tests {
                 ..Msg::new()
             };
             assert_eq!(
-                m.run(MESSAGE_TYPE_LOBBY_STATE_GAME).0,
+                m.run(msg_type::LOBBY_STATE_GAME).0,
                 Some(LobbyStateClass::ElementCountMismatch),
                 "clients18, mode {lobbymode}"
             );
@@ -692,7 +622,7 @@ mod tests {
                     ..Msg::new()
                 };
                 assert_eq!(
-                    m.run(MESSAGE_TYPE_LOBBY_STATE_GAME).0,
+                    m.run(msg_type::LOBBY_STATE_GAME).0,
                     Some(LobbyStateClass::ElementCountMismatch),
                     "votes {count}/{votes}, mode {lobbymode}"
                 );
@@ -729,7 +659,7 @@ mod tests {
                     ..Msg::new()
                 };
                 assert_eq!(
-                    m.run(MESSAGE_TYPE_LOBBY_STATE_GAME).0,
+                    m.run(msg_type::LOBBY_STATE_GAME).0,
                     Some(LobbyStateClass::ShortList),
                     "votes {count}/{votes}, mode {lobbymode}"
                 );
@@ -756,7 +686,7 @@ mod tests {
     fn a_failed_field_is_malformed() {
         let cases = [
             (
-                MESSAGE_TYPE_LOBBY_STATE,
+                msg_type::LOBBY_STATE,
                 Msg {
                     lobbymode: 3,
                     clientcount: 2,
@@ -766,7 +696,7 @@ mod tests {
                 },
             ),
             (
-                MESSAGE_TYPE_LOBBY_STATE_GAME,
+                msg_type::LOBBY_STATE_GAME,
                 Msg {
                     lobbymode: 1,
                     mainmode: 0,
@@ -784,7 +714,7 @@ mod tests {
         let mut extra = Vec::new();
         for lobbymode in [0, 2, 3] {
             extra.push((
-                MESSAGE_TYPE_LOBBY_STATE_GAME,
+                msg_type::LOBBY_STATE_GAME,
                 Msg {
                     lobbymode,
                     votecount: 1,
@@ -968,7 +898,7 @@ mod tests {
             lobbymode: 3,
             ..Msg::new()
         };
-        let (got, log, _) = m.run(MESSAGE_TYPE_LOBBY_STATE);
+        let (got, log, _) = m.run(msg_type::LOBBY_STATE);
         assert_eq!(got, None);
         assert_eq!(log, EXE_LOBBY_STATE_ORDER);
 
@@ -1026,7 +956,7 @@ mod tests {
             (one(4, 1, 0), concat(&[EXE_GAME_HEADER])),
         ];
         for (m, want) in expected {
-            let (got, log, _) = m.run(MESSAGE_TYPE_LOBBY_STATE_GAME);
+            let (got, log, _) = m.run(msg_type::LOBBY_STATE_GAME);
             assert_eq!(got, None, "mode {}", m.lobbymode);
             assert_eq!(log, want, "mode {}", m.lobbymode);
         }
@@ -1041,99 +971,31 @@ mod tests {
             settingssize: 0xC000,
             ..Msg::full()
         };
-        let (_, log, _) = m.run(MESSAGE_TYPE_LOBBY_STATE_GAME);
-        let end = |line: &String| -> Option<usize> {
-            let mut it = line.split(' ');
-            let kind = it.next()?;
-            let off = usize::from_str_radix(it.nth(1)?.strip_prefix("0x")?, 16).ok()?;
-            let width = match kind {
-                "int" | "uint" | "float" => 4,
-                "uchar" | "bool" => 1,
-                "short" => 2,
-                "u64" | "xuid" => 8,
-                "mutable" => 0x410,
-                k => {
-                    let (_, n) = k.split_once("/0x")?;
-                    usize::from_str_radix(n, 16).ok()?
-                }
-            };
-            Some(off + width)
-        };
-        let max = log.iter().filter_map(end).max().unwrap();
+        let (_, log, _) = m.run(msg_type::LOBBY_STATE_GAME);
+        let max = log.iter().filter_map(|l| field_end(l)).max().unwrap();
         assert!(max <= game_data::layout::LOBBY_STATE_GAME_SIZE, "{max:#x}");
         assert_eq!(max, 0x72DC + 0xC000);
     }
 
-    #[test]
-    fn class_names_are_fixed() {
-        assert_eq!(
-            LobbyStateClass::OversizedClients.name(),
-            "lobby-state-oversized-clients"
-        );
-        assert_eq!(
-            LobbyStateClass::OversizedVotes.name(),
-            "lobby-state-oversized-votes"
-        );
-        assert_eq!(
-            LobbyStateClass::ElementCountMismatch.name(),
-            "lobby-state-element-count-mismatch"
-        );
-        assert_eq!(
-            LobbyStateClass::NomineeOverflow.name(),
-            "lobby-state-nominee-overflow"
-        );
-        assert_eq!(LobbyStateClass::Malformed.name(), "lobby-state-malformed");
-        assert_eq!(LobbyStateClass::ShortList.name(), "lobby-state-short-list");
-        assert_eq!(
-            LobbyStateClass::ClientVoteCount.name(),
-            "lobby-state-client-vote-count"
-        );
-    }
-
-    #[test]
-    fn switches_match_ids() {
-        assert_eq!(LobbyState::switch().id(), LobbyState::ID);
-        assert_eq!(LobbyStateGame::switch().id(), LobbyStateGame::ID);
-    }
-
-    #[test]
-    fn each_protection_inspects_only_its_own_type() {
-        let m = Msg {
-            clientcount: 19,
-            ..Msg::new()
-        };
-        for (ty, other) in [
-            (MESSAGE_TYPE_LOBBY_STATE, MESSAGE_TYPE_LOBBY_STATE_GAME),
-            (MESSAGE_TYPE_LOBBY_STATE_GAME, MESSAGE_TYPE_LOBBY_STATE),
-        ] {
-            let cell = RefCell::new(m.packager(&m.answers(ty)));
-            let input = LobbyMsgInput {
-                msg_type: ty,
-                packager: &cell,
-            };
-            let hit = if other == MESSAGE_TYPE_LOBBY_STATE {
-                LobbyState::inspect(&input)
-            } else {
-                LobbyStateGame::inspect(&input)
-            };
-            assert!(hit.is_none(), "type {ty} inspected by {other}'s protection");
-            assert!(cell.borrow().log.is_empty());
-        }
-    }
-
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1024))]
         #[test]
         fn lobby_state_inspect_never_panics(
-            results in prop::collection::vec(any::<bool>(), 0..1024),
-            clientcount in any::<i32>(),
-            lobbymode in prop_oneof![0..5i32, any::<i32>()],
+            results in prop::collection::vec(
+                prop_oneof![9999 => Just(true), 1 => Just(false)],
+                0..4000,
+            ),
+            clientcount in prop_oneof![9 => 0..20i32, 1 => any::<i32>()],
+            lobbymode in prop_oneof![9 => 0..4i32, 1 => any::<i32>()],
             mainmode in prop_oneof![Just(0), any::<i32>()],
-            votecount in prop_oneof![0..300i32, any::<i32>()],
-            settingssize in any::<i32>(),
+            votecount in prop_oneof![4 => 0..220i32, 4 => 214..220i32, 1 => any::<i32>()],
+            settingssize in prop_oneof![9 => 0..=SETTINGS_MAX, 1 => any::<i32>()],
+            (slot, clvotecount) in (0..18usize, prop_oneof![9 => 0..14i32, 1 => any::<i32>()]),
+            follow_elements in prop_oneof![0..40usize, Just(usize::MAX)],
             array_start in any::<bool>(),
             msg_type in prop_oneof![
-                Just(MESSAGE_TYPE_LOBBY_STATE),
-                Just(MESSAGE_TYPE_LOBBY_STATE_GAME),
+                Just(msg_type::LOBBY_STATE),
+                Just(msg_type::LOBBY_STATE_GAME),
                 any::<i32>(),
             ],
         ) {
@@ -1142,16 +1004,18 @@ mod tests {
                 .with_int(LOBBY_MODE, lobbymode)
                 .with_int(MAIN_MODE, mainmode)
                 .with_int(VOTE_COUNT, votecount)
-                .with_int(SETTINGS_SIZE, settingssize);
+                .with_int(SETTINGS_SIZE, settingssize)
+                .with_int(clvotecount_at(slot), clvotecount);
+            p.follow_elements = follow_elements;
             p.array_start_result = array_start;
             let cell = RefCell::new(p);
             let input = LobbyMsgInput { msg_type, packager: &cell };
             let a = LobbyState::inspect(&input);
             let b = LobbyStateGame::inspect(&input);
-            if msg_type != MESSAGE_TYPE_LOBBY_STATE {
+            if msg_type != msg_type::LOBBY_STATE {
                 prop_assert!(a.is_none());
             }
-            if msg_type != MESSAGE_TYPE_LOBBY_STATE_GAME {
+            if msg_type != msg_type::LOBBY_STATE_GAME {
                 prop_assert!(b.is_none());
             }
             let log = &cell.borrow().log;

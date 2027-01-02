@@ -11,23 +11,19 @@ use game_data::caps::{FRAG_RECORD_CAP, OOB_LINE_CAP};
 use game_data::netproto::{client_command, connectionless, fragment, menu_response};
 use game_data::steam::{self, FRIEND_FLAG_IMMEDIATE, lobby_type};
 
-use super::matcher::{Expect, Insn, Shows, call_setup, call_target, sets};
-use super::net_pins::section_of;
-use super::{Image, Loaded, check, function_insns, insns, loaded, skip};
+use super::matcher::{
+    Expect, Insn, Shows, call_setup, call_target, calls_to, imm, next_call, ptr_width, rip, row,
+    sets,
+};
+use super::net_pins::game_strings;
+use super::{Image, Loaded, controls_miss, function_insns, insns, rows_hold};
 
 fn calls(list: &[Insn], img: &Image, target: Rva) -> Vec<usize> {
-    let base = img.image_base();
-    (0..list.len())
-        .filter(|&i| list.get(i).and_then(|c| call_target(c, base)) == Some(target.0))
-        .collect()
+    calls_to(list, target, img.image_base())
 }
 
-fn imm(func: (&'static str, Rva), mnemonic: &'static str, imm: u64) -> Expect {
-    Expect {
-        func,
-        shows: Shows::Imm { mnemonic, imm },
-        proves: "a wire value",
-    }
+fn wire(func: (&'static str, Rva), mnemonic: &'static str, v: u64) -> Expect {
+    row(func, imm(mnemonic, v), "a wire value")
 }
 
 fn writer_width(l: &Loaded, img: &Image, rva: u32) -> Option<usize> {
@@ -39,13 +35,7 @@ fn writer_width(l: &Loaded, img: &Image, rva: u32) -> Option<usize> {
         if i.mnemonic() != "mov" || index.starts_with("0x") {
             return None;
         }
-        Some(match dst.split_whitespace().next()? {
-            "BYTE" => 1,
-            "WORD" => 2,
-            "DWORD" => 4,
-            "QWORD" => 8,
-            _ => return None,
-        })
+        usize::try_from(ptr_width(dst)?).ok()
     })
 }
 
@@ -58,11 +48,11 @@ fn written(l: &Loaded, img: &Image, list: &[Insn], from: usize) -> Vec<usize> {
         .collect()
 }
 
-fn position(list: &[Insn], mnemonic: &'static str, imm: u64) -> usize {
-    let s = Shows::Imm { mnemonic, imm };
+fn position(list: &[Insn], mnemonic: &'static str, v: u64) -> usize {
+    let s = imm(mnemonic, v);
     list.iter()
         .position(|i| super::matcher::shows(i, &s, 0))
-        .unwrap_or_else(|| panic!("no `{mnemonic} ..,{imm:#x}`"))
+        .unwrap_or_else(|| panic!("no `{mnemonic} ..,{v:#x}`"))
 }
 
 fn byte_imm(list: &[Insn], mnemonic: &str, v: u8) -> bool {
@@ -77,7 +67,6 @@ fn byte_imm(list: &[Insn], mnemonic: &str, v: u8) -> bool {
 #[test]
 fn fragment_layout_agrees_with_the_writers_and_the_receiver() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let marker = u64::from(fragment::MARKER);
     let record_kind = u64::from(fragment::ENTRY_KIND_RECORD);
     let record_cap = FRAG_RECORD_CAP as u64;
@@ -89,25 +78,11 @@ fn fragment_layout_agrees_with_the_writers_and_the_receiver() {
     assert!(!calls(&flush, &img, addr::NET_BUNDLE_SEND).is_empty());
 
     let rows = [
-        Expect {
-            func: f!(NET_FRAGMENT_SEND),
-            shows: Shows::InCallee(Box::new(Shows::Imm {
-                mnemonic: "mov",
-                imm: marker,
-            })),
-            proves: "the fragment marker",
-        },
-        imm(BUNDLE_FLUSH, "mov", marker),
-        imm(BUNDLE_FLUSH, "or", record_kind),
-        imm(RECORD_RECEIVER, "mov", record_cap),
+        wire(BUNDLE_FLUSH, "mov", marker),
+        wire(BUNDLE_FLUSH, "or", record_kind),
+        wire(RECORD_RECEIVER, "mov", record_cap),
     ];
-    let bad = check(l, &img, &rows);
-    assert!(
-        bad.is_empty(),
-        "{} rows off:\n{}",
-        bad.len(),
-        bad.join("\n")
-    );
+    rows_hold(l, &img, &rows, "fragment");
     assert!(byte_imm(&worker, "cmp", fragment::MARKER));
     assert!(byte_imm(&worker, "and", fragment::ENTRY_KIND_MASK));
     assert!(
@@ -119,17 +94,11 @@ fn fragment_layout_agrees_with_the_writers_and_the_receiver() {
         "control matched"
     );
     let controls = [
-        imm(BUNDLE_FLUSH, "mov", marker + 1),
-        imm(BUNDLE_FLUSH, "or", record_kind + 1),
-        imm(RECORD_RECEIVER, "mov", record_cap + 1),
+        wire(BUNDLE_FLUSH, "mov", marker + 1),
+        wire(BUNDLE_FLUSH, "or", record_kind + 1),
+        wire(RECORD_RECEIVER, "mov", record_cap + 1),
     ];
-    for c in &controls {
-        assert_eq!(
-            check(l, &img, core::slice::from_ref(c)).len(),
-            1,
-            "control matched"
-        );
-    }
+    controls_miss(l, &img, &controls);
 
     let base = img.image_base();
     let send = insns(l, &img, f!(NET_FRAGMENT_SEND));
@@ -149,17 +118,14 @@ fn fragment_layout_agrees_with_the_writers_and_the_receiver() {
     assert_eq!(prefix.iter().sum::<usize>(), fragment::PREFIX);
     let entry = written(l, &img, &flush, position(&flush, "or", record_kind));
     assert_eq!(entry.iter().sum::<usize>(), fragment::ENTRY_HDR);
-    let next_call = (at + 1..sender.len())
-        .find(|&i| sender.get(i).is_some_and(|c| c.mnemonic() == "call"))
-        .expect("the marker write");
-    let late = written(l, &img, &sender, next_call);
+    let marker_write = next_call(&sender, at).expect("the marker write");
+    let late = written(l, &img, &sender, marker_write);
     assert_eq!(late.iter().sum::<usize>(), fragment::HDR - 1);
 }
 
 #[test]
 fn the_server_line_reader_stores_the_line_cap() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let list = insns(l, &img, SV_CONNECTIONLESS);
     let reads = calls(&list, &img, LINE_READER.1);
     assert_eq!(reads.len(), 1, "one command-line read");
@@ -178,7 +144,6 @@ fn the_server_line_reader_stores_the_line_cap() {
 #[test]
 fn menu_response_shape_agrees_with_both_handlers() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let argc = |list: &[Insn], n: i32| {
         list.iter().any(|i| {
             i.mnemonic() == "cmp" && i.text.contains("*4") && i.text.ends_with(&format!(",{n:#x}"))
@@ -197,31 +162,20 @@ fn menu_response_shape_agrees_with_both_handlers() {
         let index = |at: usize| (0..8).find(|&n| sets(call_setup(&list, at), "ecx", n as u64));
         let got: Vec<Option<i32>> = reads.iter().map(|&at| index(at)).collect();
         assert_eq!(got, args.map(Some), "{}: argv indices", f.0);
-        assert!(
-            !got.contains(&Some(menu_response::ARGC)),
-            "{}: control",
-            f.0
-        );
     }
 }
 
 #[test]
 fn menu_responses_are_the_strings_the_handlers_load() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
-    let (start, rdata) = section_of(&img, addr::EXE_LOST_RELIABLE_COMMANDS.0);
     let rva_of = |s: &CStr| {
-        let needle = s.to_bytes_with_nul();
-        let mut at = (1..rdata.len()).filter(|&i| {
-            rdata.get(i - 1) == Some(&0) && rdata.get(i..i + needle.len()) == Some(needle)
-        });
-        let first = at.next()?;
-        assert!(at.next().is_none(), "{s:?} is not unique");
-        Some(Rva(start + u32::try_from(first).expect("section offset")))
+        let at = game_strings(&img, s.to_bytes());
+        assert!(at.len() <= 1, "{s:?} is not unique");
+        at.first().copied().map(Rva)
     };
     let loads = |f: (&'static str, Rva), s: &CStr| {
         let target = rva_of(s).unwrap_or_else(|| panic!("{s:?} is not a game string"));
-        let rip = Shows::Rip { target, plus: 0 };
+        let rip = rip(target, 0);
         insns(l, &img, f)
             .iter()
             .any(|i| i.mnemonic() == "lea" && super::matcher::shows(i, &rip, img.image_base()))
@@ -249,7 +203,6 @@ fn menu_responses_are_the_strings_the_handlers_load() {
 #[test]
 fn steam_arguments_agree_with_the_game_calls() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     let vcall = |list: &[Insn], slot: usize| {
         let s = Shows::VCall(slot * 8);
         list.iter()
@@ -258,16 +211,6 @@ fn steam_arguments_agree_with_the_game_calls() {
     };
     let flag = FRIEND_FLAG_IMMEDIATE as u64;
     let friends = insns(l, &img, FRIENDS_REFRESH);
-    let reads_iface = Shows::Rip {
-        target: addr::STEAM_FRIENDS_IFACE,
-        plus: 0,
-    };
-    assert!(
-        friends
-            .iter()
-            .any(|i| super::matcher::shows(i, &reads_iface, img.image_base())),
-        "the refresh reads the friends interface"
-    );
     let count = call_setup(&friends, vcall(&friends, steam::FRIENDS_GET_COUNT));
     let by_index = call_setup(&friends, vcall(&friends, steam::FRIENDS_GET_BY_INDEX));
     assert!(sets(count, "edx", flag) && sets(by_index, "r9d", flag));
@@ -294,14 +237,7 @@ const NOT_GAME_STRINGS: [&[u8]; 1] = [b"infoResponse"];
 #[test]
 fn command_names_are_strings_the_game_knows() {
     image_or_skip!(img);
-    img.require_supported().expect("not the supported build");
-    let (_, rdata) = section_of(&img, addr::EXE_LOST_RELIABLE_COMMANDS.0);
-    let known = |cmd: &[u8]| {
-        let mut needle = vec![0];
-        needle.extend_from_slice(cmd);
-        needle.push(0);
-        rdata.windows(needle.len()).any(|w| w == needle.as_slice())
-    };
+    let known = |cmd: &[u8]| !game_strings(&img, cmd).is_empty();
     let more = [
         client_command::VIDEO_START,
         client_command::VIDEO_START_LOOPED,

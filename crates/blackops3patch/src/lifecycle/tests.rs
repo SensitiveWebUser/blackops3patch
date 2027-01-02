@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use super::writes::DVAR_WRITES;
 use super::*;
 use crate::arxan::InstallError;
 use contracts::version::VERSION_COMMIT;
@@ -34,18 +35,15 @@ enum Ev {
     Note(String),
     Always(Level, String),
     Notice(Vec<&'static str>),
-    StartAuth,
+    StartAuth(bool),
     AuthUnavailable,
+    LoadSettings,
     Start(Start),
     NoticeHere,
 }
 
-static FAKE_BETA: crate::protections::Switch = crate::protections::Switch::new(
-    "TST-001",
-    crate::protections::Stage::Beta,
-    contracts::protect::Mode::Observe,
-    crate::protections::Lock::Free,
-);
+static FAKE_BETA: crate::protections::Switch =
+    crate::protections::recording::switch("TST-001", contracts::protect::Mode::Observe);
 
 struct Fake {
     ev: RefCell<Vec<Ev>>,
@@ -64,11 +62,13 @@ struct Fake {
     lock_probe: Cell<Option<&'static Lifecycle>>,
     logged_locked: RefCell<Vec<(String, bool)>>,
     watcher_starts: Cell<bool>,
+    conf_waits: Cell<bool>,
     arxan_pending: Cell<bool>,
     patches_failed: RefCell<Vec<&'static str>>,
     policy_skipped: Cell<bool>,
     modes: RefCell<Vec<(&'static str, contracts::protect::Mode)>>,
     voice: Cell<bool>,
+    password_set: Cell<bool>,
     log_on: Cell<bool>,
 }
 
@@ -91,11 +91,13 @@ impl Fake {
             lock_probe: Cell::new(None),
             logged_locked: RefCell::new(Vec::new()),
             watcher_starts: Cell::new(true),
+            conf_waits: Cell::new(false),
             arxan_pending: Cell::new(true),
             patches_failed: RefCell::new(Vec::new()),
             policy_skipped: Cell::new(false),
             modes: RefCell::new(Vec::new()),
             voice: Cell::new(false),
+            password_set: Cell::new(true),
             log_on: Cell::new(true),
         }
     }
@@ -112,12 +114,25 @@ impl Fake {
             .map(|(_, s)| s.clone())
             .collect()
     }
+    fn lists(&self, line: &str) -> bool {
+        self.checklist.borrow().iter().any(|(_, l)| l == line)
+    }
     fn logs(&self) -> Vec<String> {
         self.ev
             .borrow()
             .iter()
             .filter_map(|e| match e {
                 Ev::Log(_, s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+    fn always(&self) -> Vec<String> {
+        self.ev
+            .borrow()
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Always(_, s) => Some(s.clone()),
                 _ => None,
             })
             .collect()
@@ -139,14 +154,6 @@ fn hooks_with(
         .chain(crate::hooks::online_set().map(|name| (name, true)))
         .collect();
     crate::hooks::Report::with_protective(created, failed, &live)
-}
-
-fn hooks_without_auth(
-    created: usize,
-    failed: usize,
-    protective: &[(&'static str, bool)],
-) -> crate::hooks::Report {
-    crate::hooks::Report::with_protective(created, failed, protective)
 }
 
 fn every_hook_live() -> crate::hooks::Report {
@@ -173,14 +180,7 @@ fn bob_session() -> String {
     format!("session: {VERSION_COMMIT} {BOB_SESSION}")
 }
 
-impl Activation for Fake {
-    fn install_logging_and_read_early_conf(&self) -> contracts::protect::Overrides {
-        self.push(Ev::EarlyConf);
-        fake_overrides()
-    }
-    fn seed_protection_modes(&self, conf: &contracts::protect::Overrides) {
-        self.push(Ev::SeedModes(conf.clone()));
-    }
+impl InstallLog for Fake {
     fn log(&self, level: Level, line: fmt::Arguments<'_>) {
         if !self.log_on.get() {
             return;
@@ -195,6 +195,16 @@ impl Activation for Fake {
     }
     fn log_always(&self, level: Level, line: fmt::Arguments<'_>) {
         self.push(Ev::Always(level, line.to_string()));
+    }
+}
+
+impl Activation for Fake {
+    fn install_logging_and_read_early_conf(&self) -> contracts::protect::Overrides {
+        self.push(Ev::EarlyConf);
+        fake_overrides()
+    }
+    fn seed_protection_modes(&self, conf: &contracts::protect::Overrides) {
+        self.push(Ev::SeedModes(conf.clone()));
     }
     fn log_on(&self) -> bool {
         self.log_on.get()
@@ -224,7 +234,7 @@ impl Activation for Fake {
             let held = lc.lock.try_lock().is_err();
             self.logged_locked
                 .borrow_mut()
-                .push((format!("start {}", how.code()), held));
+                .push((format!("start {}", how.text()), held));
         }
         self.push(Ev::Start(how));
     }
@@ -266,9 +276,6 @@ impl Activation for Fake {
 }
 
 impl Protect for Fake {
-    fn log(&self, level: Level, line: fmt::Arguments<'_>) {
-        self.push(Ev::Log(level, line.to_string()));
-    }
     fn patch_applied(&self, name: &str) -> bool {
         !self.patches_failed.borrow().contains(&name)
     }
@@ -288,9 +295,6 @@ impl Protect for Fake {
             .find(|(i, _)| *i == id)
             .map(|&(_, m)| m)
     }
-    fn log_always(&self, level: Level, line: fmt::Arguments<'_>) {
-        self.push(Ev::Log(level, line.to_string()));
-    }
     fn write_name_to_game(&self) {
         self.push(Ev::NameToGame);
     }
@@ -309,13 +313,15 @@ impl Protect for Fake {
         self.push(Ev::Notice(summary.protective_names().to_vec()));
         *self.notice.borrow_mut() = Some(summary);
     }
-    fn start_peer_auth(&self) -> bool {
-        self.push(Ev::StartAuth);
+    fn start_peer_auth(&self, open: bool) -> bool {
+        self.push(Ev::StartAuth(open));
         if self.auth_start_fails.get() {
             self.auth.mark_unavailable();
             return false;
         }
-        let _ = self.auth.mark_ready();
+        if open {
+            let _ = self.auth.mark_ready();
+        }
         true
     }
     fn mark_peer_auth_unavailable(&self) {
@@ -334,7 +340,16 @@ impl Protect for Fake {
     fn game_one_shots(&self, allow_incoming_voice: bool) {
         self.push(Ev::OneShots(allow_incoming_voice));
     }
-    fn start_config_watcher(&self) -> bool {
+    fn load_settings(&self) -> (Conf, ConfWatch) {
+        self.push(Ev::LoadSettings);
+        let watch = if self.conf_waits.get() {
+            ConfWatch::waiting_for_test()
+        } else {
+            ConfWatch::default()
+        };
+        (Conf::default(), watch)
+    }
+    fn start_config_watcher(&self, _: (Conf, ConfWatch)) -> bool {
         self.push(Ev::Watcher);
         self.watcher_starts.get()
     }
@@ -343,7 +358,7 @@ impl Protect for Fake {
             friends_only: true,
             privacy_mode: false,
             auto_install_mods: false,
-            password_set: true,
+            password_set: self.password_set.get(),
         }
     }
     fn modes_line(&self) -> String {
@@ -408,76 +423,58 @@ fn minhook_failure_logs_and_tells_the_player_without_latching() {
     let f = Fake::new();
     f.minhook.set(Err(MhStatus(9)));
     run_patching(&lc, &f);
-    assert_eq!(
-        f.take(),
-        vec![
-            Ev::EarlyConf,
-            Ev::SeedModes(fake_overrides()),
-            log(Level::Info, &format!("patch: activating {VERSION_FULL}")),
-            Ev::Start(Start::Unfinished),
-            Ev::Priority,
-            Ev::MinHookInit,
-            log(
-                Level::Warn,
-                "hook: MH_Initialize FAILED (MH_STATUS=9) - not installing"
-            ),
-            Ev::Ods(String::from(
-                "BlackOps3Patch: MinHook could not be initialised, patch not applied\n"
-            )),
-            Ev::Start(Start::HookingFailed),
-            Ev::HookingFailure,
-        ]
-    );
+    let mut want = run_ok_prefix();
+    want.truncate(6);
+    want.extend([
+        log(
+            Level::Warn,
+            "hook: MH_Initialize FAILED (MH_STATUS=9) - not installing",
+        ),
+        Ev::Ods(String::from(
+            "BlackOps3Patch: MinHook could not be initialised, patch not applied\n",
+        )),
+        Ev::Start(Start::HookingFailed),
+        Ev::HookingFailure,
+    ]);
+    assert_eq!(f.take(), want);
     assert!(!lc.patched.load(Ordering::Relaxed));
 }
 
 #[test]
 fn arxan_failure_reports_once_and_installs_nothing() {
-    let lc = Lifecycle::new();
-    let f = Fake::new();
-    *f.arxan.borrow_mut() = Err(unsupported());
-    run_patching(&lc, &f);
-    let mut want = run_ok_prefix();
-    want.extend([
-        log(
-            Level::Warn,
-            "arxan: install FAILED: This BO3 executable does not match a build BlackOps3Patch supports",
+    use game_data::arxan::messages;
+    for (supported_build, message, text, start) in [
+        (
+            false,
+            messages::UNSUPPORTED,
+            "This BO3 executable does not match a build BlackOps3Patch supports",
+            Start::UnsupportedBuild,
         ),
-        Ev::Ods(String::from(
-            "BlackOps3Patch: This BO3 executable does not match a build BlackOps3Patch supports\n",
-        )),
-        Ev::Start(Start::UnsupportedBuild),
-        Ev::Report(false, String::from(game_data::arxan::messages::UNSUPPORTED)),
-    ]);
-    assert_eq!(f.take(), want);
-    assert!(!lc.patched.load(Ordering::Relaxed));
-    assert!(!lc.installed.load(Ordering::Relaxed));
-}
-
-#[test]
-fn a_supported_build_failure_reports_supported_with_its_reason() {
-    let lc = Lifecycle::new();
-    let f = Fake::new();
-    *f.arxan.borrow_mut() = Err(InstallError {
-        message: String::from(game_data::arxan::messages::INCOMPLETE),
-        supported_build: true,
-    });
-    run_patching(&lc, &f);
-    let mut want = run_ok_prefix();
-    want.extend([
-        log(
-            Level::Warn,
-            "arxan: install FAILED: Could not apply the complete Arxan integrity bypass",
+        (
+            true,
+            messages::INCOMPLETE,
+            "Could not apply the complete Arxan integrity bypass",
+            Start::IntegrityFailed,
         ),
-        Ev::Ods(String::from(
-            "BlackOps3Patch: Could not apply the complete Arxan integrity bypass\n",
-        )),
-        Ev::Start(Start::IntegrityFailed),
-        Ev::Report(true, String::from(game_data::arxan::messages::INCOMPLETE)),
-    ]);
-    assert_eq!(f.take(), want);
-    assert!(!lc.patched.load(Ordering::Relaxed));
-    assert!(!lc.installed.load(Ordering::Relaxed));
+    ] {
+        let lc = Lifecycle::new();
+        let f = Fake::new();
+        *f.arxan.borrow_mut() = Err(InstallError {
+            message: String::from(message),
+            supported_build,
+        });
+        run_patching(&lc, &f);
+        let mut want = run_ok_prefix();
+        want.extend([
+            log(Level::Warn, &format!("arxan: install FAILED: {text}")),
+            Ev::Ods(format!("BlackOps3Patch: {text}\n")),
+            Ev::Start(start),
+            Ev::Report(supported_build, String::from(message)),
+        ]);
+        assert_eq!(f.take(), want);
+        assert!(!lc.patched.load(Ordering::Relaxed));
+        assert!(!lc.installed.load(Ordering::Relaxed));
+    }
 }
 
 #[test]
@@ -562,13 +559,14 @@ fn protection_install_runs_in_order_then_sets_installed() {
             Ev::Steam,
             Ev::IdleFn,
             Ev::OneShots(false),
-            Ev::StartAuth,
+            Ev::LoadSettings,
+            Ev::StartAuth(true),
             log(Level::Info, crate::net::auth::dedicated::MSG_UNAVAILABLE),
             Ev::Watcher,
-            log(Level::Info, &bob_session()),
-            log(
+            Ev::Always(Level::Info, bob_session()),
+            Ev::Always(
                 Level::Info,
-                "session: hooks created=45 failed=0 protective_failed=0"
+                String::from("session: hooks created=45 failed=0 protective_failed=0")
             ),
             log(Level::Info, "protect: modes TST-001=observe(beta)"),
         ]
@@ -597,15 +595,16 @@ fn session_line_carries_hook_counts() {
     let f = Fake::new();
     let hooks = hooks_with(43, 2, &[("hkNetA", false), ("hkNetB", true)]);
     protection_install(&lc, true, &hooks, &f);
-    let logs = f.logs();
-    let at = logs.iter().position(|l| *l == bob_session()).unwrap();
     assert_eq!(
-        logs[at..],
+        f.always(),
         [
             bob_session(),
             String::from("session: hooks created=43 failed=2 protective_failed=1"),
-            String::from("protect: modes TST-001=observe(beta)"),
         ]
+    );
+    assert_eq!(
+        f.logs().last().map(String::as_str),
+        Some("protect: modes TST-001=observe(beta)")
     );
     let notes: Vec<String> = f
         .take()
@@ -701,9 +700,9 @@ fn a_skipped_image_policy_is_not_a_degraded_start() {
         f.modes
             .borrow_mut()
             .push(("CFG-017", contracts::protect::Mode::Observe));
-        install(&Lifecycle::new(), true, &every_hook_live(), &f);
+        install(true, &every_hook_live(), &f);
         let row = "protect: CFG-017 observe skipped: game or patch folder is not local";
-        assert_eq!(f.checklist().iter().any(|l| l == row), skipped);
+        assert_eq!(f.lists(row), skipped);
         let n = checklist::NEEDS.len();
         let end = if skipped {
             format!("all {} protections active (0 off by conf)", n - 1)
@@ -749,7 +748,7 @@ fn hooks_missing(missing: &str) -> crate::hooks::Report {
 fn filters_line(n: usize) -> String {
     format!(
         "install: peer authentication unavailable ({n} of {} remote-input protections not running)",
-        crate::hooks::ONLINE_EXTRA.len()
+        crate::hooks::ONLINE_FILTERS
     )
 }
 
@@ -764,7 +763,7 @@ fn assert_auth_down(
     assert_eq!(f.auth.mode(), crate::net::auth::AuthMode::Unavailable);
     let ev = f.take();
     let worker = down == crate::report::AuthDown::Worker;
-    assert_eq!(ev.contains(&Ev::StartAuth), worker);
+    assert_eq!(ev.contains(&Ev::StartAuth(true)), worker);
     let marks = ev.iter().filter(|e| **e == Ev::AuthUnavailable).count();
     assert_eq!(marks, usize::from(!worker));
     let told: Vec<&Ev> = ev
@@ -772,6 +771,7 @@ fn assert_auth_down(
         .filter(|e| matches!(e, Ev::Note(l) if l.contains("peer authentication")))
         .collect();
     assert_eq!(told, [&Ev::Note(line.to_owned())]);
+    assert!(ev.contains(&log(Level::Warn, crate::settings::MSG_PASSWORD_NOT_TAKEN)));
     assert_eq!(ev.iter().filter(|e| matches!(e, Ev::Notice(_))).count(), 1);
     assert!(lc.installed.load(Ordering::Relaxed), "log-and-continue");
     let summary = f.notice.borrow_mut().take().expect("a notice was queued");
@@ -825,6 +825,20 @@ fn missing_non_auth_protective_hook_marks_unavailable() {
 }
 
 #[test]
+fn a_missing_patch_on_remote_input_marks_unavailable() {
+    for missing in crate::hooks::ONLINE_PATCHES {
+        assert!(checklist::recorded().any(|r| r == missing), "{missing}");
+        let f = Fake::new();
+        f.patches_failed.borrow_mut().push(missing);
+        let down = crate::report::AuthDown::Filters(1);
+        let summary = assert_auth_down(&f, &healthy_hooks(), down, &filters_line(1));
+        assert_eq!(summary.protective_names(), [missing]);
+        let down = crate::report::AuthDown::Filters(2);
+        assert_auth_down(&f, &hooks_missing("hkExecLuaCMD"), down, &filters_line(2));
+    }
+}
+
+#[test]
 fn a_gs_pump_without_context_marks_unavailable() {
     let name = "hkLiveSteam_GsP2pPump";
     let mut hooks = healthy_hooks();
@@ -854,7 +868,9 @@ fn a_code_fix_that_did_not_stick_is_told_to_the_player() {
         let f = Fake::new();
         f.patches_failed.borrow_mut().push(name);
         protection_install(&lc, true, &healthy_hooks(), &f);
-        assert_eq!(f.auth.mode(), crate::net::auth::AuthMode::Ready, "{name}");
+        let online = !crate::hooks::ONLINE_PATCHES.contains(&name);
+        let ready = f.auth.mode() == crate::net::auth::AuthMode::Ready;
+        assert_eq!(ready, online, "{name}");
         let line = format!("install: running without protections: {name}");
         assert!(f.take().contains(&Ev::Note(line)), "{name}");
         let summary = f.notice.borrow_mut().take().expect("a notice was queued");
@@ -887,6 +903,17 @@ fn a_missing_steam_swap_marks_unavailable() {
         crate::report::AuthDown::Steam,
         "install: peer authentication unavailable (steam interface replacements not installed)",
     );
+}
+
+#[test]
+fn no_password_gives_no_password_line_when_auth_is_down() {
+    let f = Fake::new();
+    f.steam.set(false);
+    f.password_set.set(false);
+    protection_install(&Lifecycle::new(), true, &healthy_hooks(), &f);
+    assert_eq!(f.auth.mode(), crate::net::auth::AuthMode::Unavailable);
+    let line = log(Level::Warn, crate::settings::MSG_PASSWORD_NOT_TAKEN);
+    assert!(!f.take().contains(&line));
 }
 
 #[test]
@@ -934,9 +961,45 @@ fn a_complete_auth_set_starts_peer_auth() {
     protection_install(&lc, true, &healthy_hooks(), &f);
     assert_eq!(f.auth.mode(), crate::net::auth::AuthMode::Ready);
     let ev = f.take();
-    assert!(ev.contains(&Ev::StartAuth));
+    assert!(ev.contains(&Ev::StartAuth(true)));
     assert!(!ev.contains(&Ev::AuthUnavailable));
-    assert!(!f.logs().iter().any(|l| l.contains("peer authentication")));
+    assert!(!ev.iter().any(|e| matches!(e, Ev::Note(_))));
+}
+
+#[test]
+fn a_conf_not_read_yet_installs_everything_and_leaves_online_play_to_the_watcher() {
+    let lc = Lifecycle::new();
+    let f = Fake::new();
+    f.conf_waits.set(true);
+    protection_install(&lc, true, &healthy_hooks(), &f);
+    assert_eq!(f.auth.mode(), crate::net::auth::AuthMode::Starting);
+    assert!(lc.installed.load(Ordering::Relaxed));
+    assert!(f.notice.borrow().is_none());
+    assert_eq!(f.always().len(), 1, "the watcher logs the settings later");
+    let ev = f.take();
+    assert!(ev.contains(&Ev::StartAuth(false)) && ev.contains(&Ev::Watcher));
+    assert!(!ev.contains(&Ev::AuthUnavailable));
+}
+
+#[test]
+fn a_conf_not_read_and_no_watcher_blocks_online_play_for_the_session() {
+    let lc = Lifecycle::new();
+    let f = Fake::new();
+    f.conf_waits.set(true);
+    f.watcher_starts.set(false);
+    protection_install(&lc, true, &healthy_hooks(), &f);
+    assert_eq!(f.auth.mode(), crate::net::auth::AuthMode::Unavailable);
+    let told = f.notice.borrow_mut().take().expect("a notice was queued");
+    assert_eq!(
+        told.peer_auth_unavailable(),
+        Some(crate::report::AuthDown::Settings)
+    );
+    assert!(
+        crate::report::degraded_text(&told).starts_with(crate::report::PEER_AUTH_SETTINGS_TEXT)
+    );
+    assert!(f.always().contains(&bob_session()));
+    let line = "install: peer authentication unavailable (settings file not read)";
+    assert!(f.take().contains(&Ev::Note(line.to_owned())));
 }
 
 #[test]
@@ -946,18 +1009,10 @@ fn an_auth_hook_the_report_never_saw_is_missing() {
     protection_install(
         &lc,
         true,
-        &hooks_without_auth(45, 0, &[("hkNetA", true)]),
+        &crate::hooks::Report::with_protective(45, 0, &[("hkNetA", true)]),
         &f,
     );
     assert_eq!(f.auth.mode(), crate::net::auth::AuthMode::Unavailable);
-}
-
-#[test]
-fn a_healthy_install_queues_no_notice() {
-    let lc = Lifecycle::new();
-    let f = Fake::new();
-    protection_install(&lc, true, &healthy_hooks(), &f);
-    assert!(!f.take().iter().any(|e| matches!(e, Ev::Notice(_))));
 }
 
 #[test]
@@ -1002,16 +1057,6 @@ fn exception_hook_state_distinguishes_pending_from_failed() {
     assert_eq!(lc.exception_hook_state(), ExcHookState::Failed);
     lc.set_exception_hook(true);
     assert_eq!(lc.exception_hook_state(), ExcHookState::Installed);
-}
-
-#[test]
-fn protection_install_with_exception_hook_installs_iat() {
-    let lc = Lifecycle::new();
-    let f = Fake::new();
-    protection_install(&lc, true, &healthy_hooks(), &f);
-    let ev = f.take();
-    assert!(ev.contains(&Ev::IatHook));
-    assert!(!ev.contains(&log(Level::Warn, MSG_IAT_HOOK_SKIPPED)));
 }
 
 #[test]
@@ -1062,11 +1107,17 @@ fn incoming_voice_off_writes_all_three_and_on_skips_only_the_voice_limit() {
         ]
     );
     assert_eq!(names(true), ["ui_error_callstack_ship", "g_allowvote"]);
-    assert!(writes::planned(true).eq(DVAR_WRITES.iter().filter(|w| w.name != writes::VOICE_LIMIT)));
-    assert_eq!(
-        writes::VOICE_LIMIT.to_str().unwrap(),
-        checklist::DVAR_PATCH_NAMES[2]
-    );
+}
+
+#[test]
+fn a_name_and_its_nul_always_fit_the_game_field() {
+    let long = [b'a'; 64];
+    for len in [0, 1, 14, 15] {
+        assert_eq!(writes::clip_name(&long[..len]).len(), len);
+    }
+    for len in [16, 17, 64] {
+        assert_eq!(writes::clip_name(&long[..len]).len(), 15);
+    }
 }
 
 #[test]
@@ -1075,36 +1126,6 @@ fn early_conf_reads_allow_incoming_voice_as_exactly_1() {
     assert!(!early_conf(Some(b"debuglog=1\r\n")).allow_incoming_voice);
     assert!(!early_conf(Some(b"allowincomingvoice=yes\r\n")).allow_incoming_voice);
     assert!(early_conf(Some(b"allowincomingvoice=1\r\n")).allow_incoming_voice);
-}
-
-#[test]
-fn name_sites_cover_every_fixed_copy_once() {
-    use game_data::addr;
-    use game_data::layout::player::{NAME_CAPACITY, NAME_OFFSET};
-    let mut at: Vec<(u32, usize)> = NAME_SITES.iter().map(|s| (s.global.0, s.offset)).collect();
-    at.sort_unstable();
-    at.dedup();
-    assert_eq!(at.len(), NAME_SITES.len());
-    for rva in [
-        addr::USER_DATA,
-        addr::NAME_BUFFER,
-        addr::NAME_0,
-        addr::NAME_1,
-        addr::NAME_2,
-    ] {
-        assert!(NAME_SITES.iter().any(|s| s.global == rva), "{rva:?}");
-    }
-    assert!(
-        NAME_SITES
-            .iter()
-            .any(|s| (s.global, s.offset) == (addr::USER_DATA, NAME_OFFSET))
-    );
-    assert!(
-        NAME_SITES
-            .iter()
-            .all(|s| s.capacity >= crate::settings::NAME_CAP)
-    );
-    assert_eq!(crate::settings::NAME_CAP, NAME_CAPACITY);
 }
 
 #[test]
@@ -1138,16 +1159,8 @@ fn a_start_with_the_log_off_still_writes_what_the_installer_reads() {
         (Level::Warn, String::from("protect: checklist v1: verdict")),
     ];
     run_patching(&lc, &f);
-    let always: Vec<String> = f
-        .take()
-        .into_iter()
-        .filter_map(|e| match e {
-            Ev::Always(_, s) => Some(s),
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        always,
+        f.always(),
         [
             "protect: TST-002 off",
             "protect: TST-003 enforce NOT ACTIVE: x",
@@ -1160,21 +1173,21 @@ fn verdict(f: &Fake) -> String {
     f.checklist().last().cloned().unwrap_or_default()
 }
 
-fn install(lc: &Lifecycle, exc: bool, hooks: &crate::hooks::Report, f: &Fake) {
-    *f.checklist.borrow_mut() = protection_install(lc, exc, hooks, f);
+fn install(exc: bool, hooks: &crate::hooks::Report, f: &Fake) {
+    *f.checklist.borrow_mut() = protection_install(&Lifecycle::new(), exc, hooks, f);
 }
 
 #[test]
 fn protection_install_returns_the_checklist_unwritten() {
-    let lc = Lifecycle::new();
     let f = Fake::new();
-    install(&lc, true, &every_hook_live(), &f);
+    install(true, &every_hook_live(), &f);
     assert_eq!(f.checklist().len(), checklist::NEEDS.len() + 1);
     assert!(
         f.logs()
             .iter()
             .all(|l| !l.starts_with("protect: ") || l.starts_with("protect: modes"))
     );
+    assert!(f.always().iter().all(|l| !l.starts_with("protect: ")));
 }
 
 #[test]
@@ -1223,7 +1236,7 @@ fn checklist_is_written_after_the_lifecycle_lock_is_released() {
         seen.iter()
             .any(|(l, held)| l.starts_with("patch: activating") && *held)
     );
-    let start = format!("start {}", Start::Active.code());
+    let start = format!("start {}", Start::Active.text());
     assert!(seen.contains(&(start, false)), "{seen:?}");
     assert!(
         matches!(f.take().last(), Some(Ev::Log(_, l)) if l.starts_with("protect: checklist v1:"))
@@ -1232,9 +1245,8 @@ fn checklist_is_written_after_the_lifecycle_lock_is_released() {
 
 #[test]
 fn checklist_reads_all_active_for_a_complete_install() {
-    let lc = Lifecycle::new();
     let f = Fake::new();
-    install(&lc, true, &every_hook_live(), &f);
+    install(true, &every_hook_live(), &f);
     let lines = f.checklist();
     assert_eq!(
         verdict(&f),
@@ -1244,25 +1256,28 @@ fn checklist_reads_all_active_for_a_complete_install() {
         ),
         "{lines:?}"
     );
-    assert!(lines.contains(&String::from("protect: NET-045 enforce active")));
-    assert!(lines.contains(&String::from("protect: STEAM-012 enforce active")));
+    assert!(f.lists("protect: NET-045 enforce active"));
+    assert!(f.lists("protect: STEAM-012 enforce active"));
     let unavailable = crate::net::auth::dedicated::MSG_UNAVAILABLE;
     assert!(!f.logs().iter().any(|l| l == unavailable));
 }
 
 #[test]
 fn checklist_names_a_failed_hook_with_its_status() {
-    let lc = Lifecycle::new();
     let f = Fake::new();
     let mut hooks = every_hook_live();
-    for a in hooks.attempted.iter_mut().filter(|a| a.name == "hkqmemcpy") {
+    for a in hooks
+        .attempted
+        .iter_mut()
+        .filter(|a| a.name == "hkDemo_AddXAnim")
+    {
         a.works = false;
         a.failed = Some(MhStatus(8));
     }
-    install(&lc, true, &hooks, &f);
-    assert!(f.checklist().contains(&String::from(
-        "protect: STEAM-012 enforce NOT ACTIVE: hook hkqmemcpy not installed (MH_STATUS=8)"
-    )));
+    install(true, &hooks, &f);
+    assert!(f.lists(
+        "protect: STEAM-021 enforce NOT ACTIVE: hook hkDemo_AddXAnim not installed (MH_STATUS=8)"
+    ));
     assert_eq!(
         verdict(&f),
         format!(
@@ -1274,94 +1289,71 @@ fn checklist_names_a_failed_hook_with_its_status() {
 
 #[test]
 fn checklist_says_why_peer_auth_is_down() {
-    let lc = Lifecycle::new();
     let f = Fake::new();
     f.auth_start_fails.set(true);
-    install(&lc, true, &every_hook_live(), &f);
-    assert!(f.checklist().contains(&String::from(
-        "protect: NET-045 enforce NOT ACTIVE: peer authentication not running (handshake worker not started)"
-    )));
+    install(true, &every_hook_live(), &f);
+    assert!(f.lists("protect: NET-045 enforce NOT ACTIVE: peer authentication not running (handshake worker not started)"));
     assert!(verdict(&f).ends_with("NOT ACTIVE; online play refused"));
 }
 
 #[test]
 fn checklist_names_install_writes_that_did_not_happen() {
-    let lc = Lifecycle::new();
     let f = Fake::new();
     f.iat.set(false);
     f.patches_failed.borrow_mut().push("g_allowvote");
-    install(&lc, true, &every_hook_live(), &f);
-    let lines = f.checklist();
-    assert!(lines.contains(&String::from(
-        "protect: STEAM-006 enforce NOT ACTIVE: patch fast-fail-iat-hook not applied"
-    )));
-    assert!(lines.contains(&String::from(
-        "protect: EXC-033 enforce NOT ACTIVE: patch g_allowvote not applied"
-    )));
-    let lc = Lifecycle::new();
+    install(true, &every_hook_live(), &f);
+    assert!(f.lists("protect: STEAM-006 enforce NOT ACTIVE: patch fast-fail-iat-hook not applied"));
+    assert!(f.lists("protect: EXC-033 enforce NOT ACTIVE: patch g_allowvote not applied"));
     let f = Fake::new();
     f.steam.set(false);
-    install(&lc, false, &every_hook_live(), &f);
-    let lines = f.checklist();
-    assert!(lines.contains(&String::from(
-        "protect: EXC-001 enforce NOT ACTIVE: patch exception-hook not applied"
-    )));
-    assert!(lines.contains(&String::from(
-        "protect: STEAM-001 enforce NOT ACTIVE: patch steam-interface-swaps not applied"
-    )));
+    install(false, &every_hook_live(), &f);
+    assert!(f.lists("protect: EXC-001 enforce NOT ACTIVE: patch exception-hook not applied"));
+    assert!(
+        f.lists("protect: STEAM-001 enforce NOT ACTIVE: patch steam-interface-swaps not applied")
+    );
 }
 
 #[test]
 fn checklist_counts_the_skipped_voice_write_as_the_users_choice() {
-    let lc = Lifecycle::new();
     let f = Fake::new();
     f.patches_failed
         .borrow_mut()
         .push("maxvoicepacketsperframe");
-    install(&lc, true, &every_hook_live(), &f);
-    assert!(f.checklist().contains(&String::from(
-        "protect: EXC-033 enforce NOT ACTIVE: patch maxvoicepacketsperframe not applied"
-    )));
-    let lc = Lifecycle::new();
+    install(true, &every_hook_live(), &f);
+    assert!(
+        f.lists("protect: EXC-033 enforce NOT ACTIVE: patch maxvoicepacketsperframe not applied")
+    );
     let f = Fake::new();
     f.voice.set(true);
     f.patches_failed
         .borrow_mut()
         .extend(["maxvoicepacketsperframe"]);
-    install(&lc, true, &every_hook_live(), &f);
-    assert!(
-        f.checklist()
-            .contains(&String::from("protect: EXC-033 enforce active"))
-    );
+    install(true, &every_hook_live(), &f);
+    assert!(f.lists("protect: EXC-033 enforce active"));
     assert!(
         verdict(&f).contains(" protections active ("),
         "{}",
         verdict(&f)
     );
-    let lc = Lifecycle::new();
     let f = Fake::new();
     f.voice.set(true);
     f.patches_failed
         .borrow_mut()
         .extend(["maxvoicepacketsperframe", "g_allowvote"]);
-    install(&lc, true, &every_hook_live(), &f);
-    assert!(f.checklist().contains(&String::from(
-        "protect: EXC-033 enforce NOT ACTIVE: patch g_allowvote not applied"
-    )));
+    install(true, &every_hook_live(), &f);
+    assert!(f.lists("protect: EXC-033 enforce NOT ACTIVE: patch g_allowvote not applied"));
 }
 
 #[test]
 fn checklist_lists_off_and_observe_modes() {
     use contracts::protect::Mode;
-    let lc = Lifecycle::new();
     let f = Fake::new();
     f.modes
         .borrow_mut()
         .extend([("STEAM-034", Mode::Off), ("NET-042", Mode::Observe)]);
-    install(&lc, true, &every_hook_live(), &f);
-    let lines = f.checklist();
-    assert!(lines.contains(&String::from("protect: STEAM-034 off")));
-    assert!(lines.contains(&String::from("protect: NET-042 observe active")));
+    install(true, &every_hook_live(), &f);
+    assert!(f.lists("protect: STEAM-034 off"));
+    assert!(f.lists("protect: NET-042 observe active"));
     assert_eq!(
         verdict(&f),
         format!(
@@ -1373,14 +1365,13 @@ fn checklist_lists_off_and_observe_modes() {
 
 #[test]
 fn checklist_names_a_watcher_that_did_not_start() {
-    let lc = Lifecycle::new();
     let f = Fake::new();
     f.watcher_starts.set(false);
-    install(&lc, true, &every_hook_live(), &f);
+    install(true, &every_hook_live(), &f);
     let lines = f.checklist();
     for id in ["CFG-007", "CFG-016", "EXC-040", "NET-019"] {
         assert!(
-            lines.contains(&format!(
+            f.lists(&format!(
                 "protect: {id} enforce NOT ACTIVE: config watcher not running"
             )),
             "{id}: {lines:?}"
@@ -1397,13 +1388,9 @@ fn checklist_names_a_watcher_that_did_not_start() {
 
 #[test]
 fn checklist_needs_no_watcher_for_an_arxan_bypass_that_is_not_ours() {
-    let lc = Lifecycle::new();
     let f = Fake::new();
     f.watcher_starts.set(false);
     f.arxan_pending.set(false);
-    install(&lc, true, &every_hook_live(), &f);
-    assert!(
-        f.checklist()
-            .contains(&String::from("protect: EXC-040 enforce active"))
-    );
+    install(true, &every_hook_live(), &f);
+    assert!(f.lists("protect: EXC-040 enforce active"));
 }

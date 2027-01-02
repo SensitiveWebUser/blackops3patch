@@ -6,7 +6,6 @@ use crate::addr::{self, Rva};
 
 pub const AROUND_MAX: usize = 16;
 
-/// The game code on each side of a write, held as a hash.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Around {
     pub before: usize,
@@ -56,7 +55,7 @@ pub struct BytePatch {
     pub around: Around,
 }
 
-// EXC-035 to EXC-038: Length and sign fixes in the game's own code.
+// EXC-035 to EXC-038: Bad `sl` commands, over-long command tokens and values misread as negative.
 pub const MEMORY_PATCHES: &[BytePatch] = &[
     BytePatch {
         name: "sl-com-error-1",
@@ -235,8 +234,7 @@ mod tests {
 
     fn names_a_fastfile_signature_routine(name: &str) -> bool {
         const TOKENS: &[&str] = &["DB", "DBX", "FASTFILE", "XFILE", "AUTHLOAD", "SIGNATURE"];
-        let mut tokens = name.split('_').map(str::to_ascii_uppercase);
-        let words: Vec<String> = tokens.by_ref().collect();
+        let words: Vec<String> = name.split('_').map(str::to_ascii_uppercase).collect();
         let has = |w: &str| words.iter().any(|t| t == w);
         TOKENS.iter().any(|t| has(t)) || (has("AUTH") && has("LOAD"))
     }

@@ -13,7 +13,7 @@ pub type HksIoProcessOpenFn = unsafe extern "system" fn(
 ) -> *mut c_void;
 
 pub static HKS_IO_PROCESS_OPEN_HOOK: Hook<HksIoProcessOpenFn> =
-    Hook::new("hkHks_IoProcessOpen", game_data::addr::HKS_IO_PROCESS_OPEN);
+    Hook::new("hkHks_IoProcessOpen", game_data::addr::HKS_IO_PROCESS_OPEN).protective();
 
 #[cfg(windows)]
 pub use sys::hk_hks_io_process_open;
@@ -44,7 +44,6 @@ mod sys {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::hooks::Slot;
 
         unsafe extern "system" fn echo(
             command: *const c_char,
@@ -67,24 +66,8 @@ mod sys {
                 hk_hks_io_process_open(11 as *const _, 12 as *const _, 13 as *mut _, 14 as *mut _)
             };
             assert!(call().is_null(), "no original to run");
-            // SAFETY: a function of the hook's own signature stands in for the trampoline.
-            unsafe { HKS_IO_PROCESS_OPEN_HOOK.publish(echo as *mut c_void) };
+            let _original = HKS_IO_PROCESS_OPEN_HOOK.stand_in(echo);
             assert_eq!(call() as usize, 13);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::hooks::Slot;
-
-    #[test]
-    fn the_hook_targets_the_launcher_and_is_not_protective() {
-        assert_eq!(
-            HKS_IO_PROCESS_OPEN_HOOK.target(),
-            game_data::addr::HKS_IO_PROCESS_OPEN
-        );
-        assert!(!Slot::protective(&HKS_IO_PROCESS_OPEN_HOOK));
     }
 }

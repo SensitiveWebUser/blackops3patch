@@ -202,7 +202,7 @@ fn drive(t: &'static Target, seed: u64, time: Duration) -> bool {
             return false;
         }
         let new = cover.take();
-        if new || (cover.reached().is_none() && rng.below(64) == 0) {
+        if new || (cfg!(not(feature = "coverage")) && rng.below(64) == 0) {
             corpus.keep(&mut rng, b);
         }
     }
@@ -295,13 +295,11 @@ mod tests {
     }
 
     fn run_child(name: &str) -> (Option<i32>, String, Vec<Vec<u8>>) {
-        let dir = std::env::temp_dir().join(format!("bo3p-fuzz-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = contracts::test_dir::TempDir::new(&format!("fuzz-{name}"));
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "run::tests::child", "--nocapture"])
             .env(CHILD, name)
-            .env("BO3P_FUZZ_OUT", &dir)
+            .env("BO3P_FUZZ_OUT", &*dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -319,7 +317,6 @@ mod tests {
             .unwrap()
             .map(|f| std::fs::read(f.unwrap().path()).unwrap())
             .collect();
-        std::fs::remove_dir_all(&dir).unwrap();
         (
             out.status.code(),
             String::from_utf8_lossy(&text).into_owned(),

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use netauth::limits::HS_MAX;
 use netauth_engine::engine::{Engine, HS_IM_TYPE};
 use netauth_engine::prs::PrsState;
-use netauth_engine::testkit::fixture::{LOBBY_IM, Packet, Side, init_bytes, to_of};
+use netauth_engine::testkit::fixture::{LOBBY_IM, Packet, Side, hand_over, init_bytes};
 use netauth_engine::testkit::{A, B, T0, drain_jobs, e0};
 
 use crate::input::Input;
@@ -51,7 +51,7 @@ impl Player {
         // SAFETY: from `Box::into_raw`, freed only in `drop`.
         let prs_ref: &'static PrsState = unsafe { &*prs };
         let engine = Box::into_raw(Box::new(Engine::new(prs_ref)));
-        // SAFETY: as above.
+        // SAFETY: from `Box::into_raw`, freed only in `drop`.
         let engine_ref: &'static Engine = unsafe { &*engine };
         Self {
             side: Some(Side::new((engine_ref, prs_ref), xuid)),
@@ -91,6 +91,21 @@ fn edit(p: &mut Packet, i: &mut Input<'_>) {
     }
 }
 
+/// No sealed message may be delivered a second time.
+fn deliver(sides: &[&Side; 2], p: Packet, now: u64, opened: &mut HashSet<Vec<u8>>) {
+    let Packet::Im { data, .. } = &p else {
+        return hand_over(sides, p, now);
+    };
+    let data = data.clone();
+    let got = || sides.map(|s| s.env.got_im.lock().unwrap().len());
+    let before = got();
+    hand_over(sides, p, now);
+    assert!(
+        got() == before || opened.insert(data),
+        "a message came twice"
+    );
+}
+
 fn engine(b: &[u8]) {
     play(b);
 }
@@ -108,6 +123,7 @@ fn play(b: &[u8]) -> [usize; 2] {
     let mut wire: Vec<Packet> = Vec::new();
     let mut seen: Vec<Packet> = Vec::new();
     let mut sent: [Vec<Vec<u8>>; 2] = Default::default();
+    let mut opened = HashSet::new();
     let mut n = 0u32;
     for _ in 0..160 {
         if i.is_empty() {
@@ -137,14 +153,14 @@ fn play(b: &[u8]) -> [usize; 2] {
             3 | 4 if !wire.is_empty() => {
                 let at = if op == 3 { 0 } else { i.below(wire.len()) };
                 let p = wire.remove(at);
-                hand_over(&sides, p, now);
+                deliver(&sides, p, now, &mut opened);
             }
             5 if !seen.is_empty() => {
                 let mut p = seen[i.below(seen.len())].clone();
                 if i.flag() {
                     edit(&mut p, &mut i);
                 }
-                hand_over(&sides, p, now);
+                deliver(&sides, p, now, &mut opened);
             }
             6 if !wire.is_empty() => {
                 wire.remove(i.below(wire.len()));
@@ -169,7 +185,7 @@ fn play(b: &[u8]) -> [usize; 2] {
                         data,
                     }
                 };
-                hand_over(&sides, p, now);
+                deliver(&sides, p, now, &mut opened);
             }
             _ => now += u64::from(i.u16()),
         }
@@ -204,13 +220,6 @@ fn play(b: &[u8]) -> [usize; 2] {
         }
     }
     arrived
-}
-
-fn hand_over(sides: &[&Side; 2], p: Packet, now: u64) {
-    let to = to_of(&p);
-    if let Some(s) = sides.iter().find(|s| s.local() as u32 == to as u32) {
-        s.receive(p, now);
-    }
 }
 
 #[cfg(test)]

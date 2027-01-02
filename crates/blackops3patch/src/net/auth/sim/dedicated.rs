@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use netauth::addrbook::Owner;
 use netauth_engine::refusal::Refusal;
 
 use super::*;
-use crate::net::auth::dedicated::{INITIATION_SET, Record};
+use crate::net::auth::dedicated::{INITIATION_SET, Record, book_covers};
 
 fn record(on: bool) -> &'static Dedicated {
     let d: &'static Dedicated = Box::leak(Box::new(Dedicated::new()));
@@ -15,14 +14,7 @@ fn record(on: bool) -> &'static Dedicated {
 }
 
 fn known(net: &Net, c: usize, k: &AdrKey) -> bool {
-    let p = net.p(c);
-    TableSnapshot::from_rows(&p.table.lock().unwrap())
-        .table_owner(k)
-        .is_some()
-        || p.e()
-            .addr
-            .try_lock()
-            .is_some_and(|a| a.owner(k) != Owner::None)
+    book_covers(&net.p(c).e().addr.try_lock().unwrap(), k)
 }
 
 const CHALLENGE: &[u8] = b"\xFF\xFF\xFF\xFFgetchallenge";
@@ -92,9 +84,7 @@ fn sim_dedicated_server_on_off() {
 
 #[test]
 fn sim_fake_dedicated_claim() {
-    let mut net = Net::new();
-    let c = net.add(xuid(1), None);
-    let h = net.add(xuid(2), None);
+    let (mut net, c, h) = Net::two(None);
     let s = net.add_unpatched(xuid(0xDED));
     let d = record(true);
     net.peers[c].dedicated = Some(d);
@@ -157,8 +147,8 @@ fn sim_fake_dedicated_claim() {
 
 #[test]
 fn sim_a_joined_dedicated_server_stays_exempt_as_the_lobby_host() {
-    use crate::net::auth::dedicated::ACCOUNT_GAME_SERVER;
-    let id = (1 << 56) | (ACCOUNT_GAME_SERVER << 52) | (1 << 32) | 0xDED;
+    use crate::net::steam_id::ACCOUNT_GAME_SERVER;
+    let id = crate::net::auth::testkit::steam_id(ACCOUNT_GAME_SERVER, 0xDED);
     let mut net = Net::new();
     let c = net.add(xuid(1), None);
     let s = net.add_unpatched(id);

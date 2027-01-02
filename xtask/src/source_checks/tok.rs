@@ -73,6 +73,16 @@ pub fn tokens(code: &str) -> Vec<Tok<'_>> {
     out
 }
 
+/// Whether the token at `k` is part of a `use` item.
+pub fn in_use_item(t: &[Tok<'_>], k: usize) -> bool {
+    t.get(..k)
+        .unwrap_or(&[])
+        .iter()
+        .rev()
+        .take_while(|x| !x.is(";"))
+        .any(|x| x.is("use"))
+}
+
 pub fn call_args<'t, 'a>(t: &'t [Tok<'a>], open: usize) -> Vec<&'t [Tok<'a>]> {
     let mut args = Vec::new();
     let mut depth = 0usize;
@@ -128,9 +138,31 @@ pub fn closer(t: &[Tok<'_>], at: usize, open: &str, close: &str) -> Option<usize
     None
 }
 
+/// Where the `::<..>` in front of the bracket at `open` starts, or `open` without one.
+pub fn turbofish_start(t: &[Tok<'_>], open: usize) -> usize {
+    let close = open.saturating_sub(1);
+    if !t.get(close).is_some_and(|g| g.is(">")) {
+        return open;
+    }
+    opener(t, close, "<", ">")
+        .and_then(|lt| lt.checked_sub(1))
+        .filter(|&c| t.get(c).is_some_and(|c| c.is("::")))
+        .unwrap_or(open)
+}
+
+pub const KEYWORDS: [&str; 8] = ["if", "while", "match", "return", "in", "as", "for", "let"];
+
 const INT_SUFFIXES: [&str; 12] = [
     "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
 ];
+
+pub fn is_int_type(word: &str) -> bool {
+    INT_SUFFIXES.contains(&word)
+}
+
+pub fn is_cast_type(word: &str) -> bool {
+    word == "_" || is_int_type(word)
+}
 
 pub fn int_literal(text: &str) -> Option<(u128, u32)> {
     let lower = text.to_ascii_lowercase();
@@ -145,7 +177,7 @@ pub fn int_literal(text: &str) -> Option<(u128, u32)> {
         .find(|c: char| !c.is_digit(radix))
         .unwrap_or(body.len());
     let (digits, suffix) = body.split_at(digits_end);
-    if digits.is_empty() || !(suffix.is_empty() || INT_SUFFIXES.contains(&suffix)) {
+    if digits.is_empty() || !(suffix.is_empty() || is_int_type(suffix)) {
         return None;
     }
     u128::from_str_radix(digits, radix).ok().map(|v| (v, radix))
@@ -165,9 +197,95 @@ pub fn not_an_int(t: &[Tok<'_>], k: usize) -> bool {
 }
 
 pub fn const_value(expr: &[Tok<'_>]) -> Option<u128> {
-    let mut p = Parser { t: expr, at: 0 };
+    let (v, end) = number_expr(expr, 0)?;
+    (end == expr.len()).then_some(v)
+}
+
+/// The value of the numbers and operators that start at `at`, and the index after them.
+fn number_expr(t: &[Tok<'_>], at: usize) -> Option<(u128, usize)> {
+    let mut p = Parser { t, at };
     let v = p.binary(0)?;
-    (p.at == expr.len()).then_some(v)
+    Some((v, p.at))
+}
+
+pub struct Operand<'t, 'a> {
+    pub from: usize,
+    pub to: usize,
+    pub value: u128,
+    pub sum: &'t [Tok<'a>],
+}
+
+impl Operand<'_, '_> {
+    /// Whether it is the start or the end of a range that `.contains(` is called on.
+    pub fn bounds_contains(&self, t: &[Tok<'_>]) -> bool {
+        let is = |n: Option<usize>, s: &str| n.and_then(|n| t.get(n)).is_some_and(|x| x.is(s));
+        let back = |n: usize| self.from.checked_sub(n);
+        let next = |n: usize| self.to.checked_add(n);
+        let ends = is(back(1), ".") || is(back(1), "=") && is(back(2), ".");
+        let starts = is(next(1), ".") && is(next(2), ".");
+        (starts || ends)
+            && opener(t, self.from, "(", ")")
+                .and_then(|open| closer(t, open, "(", ")"))
+                .is_some_and(|close| {
+                    is(close.checked_add(1), ".") && is(close.checked_add(2), "contains")
+                })
+    }
+}
+
+/// The operand that the number at `k` starts: the number, or a sum made only of unnamed numbers.
+/// `from` to `to` also hold its minus signs, its integer casts and the brackets around it alone.
+pub fn operand<'t, 'a>(t: &'t [Tok<'a>], k: usize) -> Option<Operand<'t, 'a>> {
+    let is = |n: usize, s: &str| t.get(n).is_some_and(|x| x.is(s));
+    let before = |n: usize, s: &str| n.checked_sub(1).is_some_and(|p| is(p, s));
+    let lone = t.get(k).filter(|x| x.is_number() && !not_an_int(t, k))?;
+    let (mut value, mut end) = (int_literal(lone.text)?.0, k.saturating_add(1));
+    let sign = (0..k).rev().take_while(|&m| is(m, "-")).last().unwrap_or(k);
+    let continues = sign.checked_sub(1).is_some_and(|p| {
+        let logical = ["&", "|"].iter().any(|op| is(p, op) && before(p, op));
+        t.get(p).is_some_and(|x| {
+            x.is_ident() && !KEYWORDS.contains(&x.text)
+                || x.is_number()
+                || [")", "]", "+", "*", "/", "%", "&", "^", "|"].contains(&x.text) && !logical
+        })
+    });
+    if !continues
+        && let Some((v, e)) = number_expr(t, k)
+        && t.get(k..e)
+            .is_some_and(|s| s.iter().all(|x| x.konst.is_none()))
+    {
+        (value, end) = (v, e);
+    }
+    let (mut from, mut to) = (k, end.saturating_sub(1));
+    loop {
+        while before(from, "-") {
+            from = from.saturating_sub(1);
+        }
+        while is(to.saturating_add(1), "as")
+            && t.get(to.saturating_add(2))
+                .is_some_and(|ty| is_cast_type(ty.text))
+        {
+            to = to.saturating_add(2);
+        }
+        let alone = before(from, "(") && is(to.saturating_add(1), ")");
+        if !alone || is_call(t, from.saturating_sub(1)) {
+            let sum = t.get(k..end)?;
+            return Some(Operand {
+                from,
+                to,
+                value,
+                sum,
+            });
+        }
+        (from, to) = (from.saturating_sub(1), to.saturating_add(1));
+    }
+}
+
+/// Whether the bracket at `open` holds the arguments of a call or a macro.
+fn is_call(t: &[Tok<'_>], open: usize) -> bool {
+    let callee = open.checked_sub(1).and_then(|p| t.get(p));
+    callee.is_some_and(|c| {
+        c.is_ident() && !KEYWORDS.contains(&c.text) || [")", "]", "!"].contains(&c.text)
+    }) || turbofish_start(t, open) != open
 }
 
 struct Parser<'t, 'a> {
@@ -241,9 +359,7 @@ impl Parser<'_, '_> {
             int_literal(tok.text)?.0
         };
         self.at = self.at.saturating_add(1);
-        while self.peek(0) == Some("as")
-            && self.peek(1).is_some_and(|ty| INT_SUFFIXES.contains(&ty))
-        {
+        while self.peek(0) == Some("as") && self.peek(1).is_some_and(is_cast_type) {
             self.at = self.at.saturating_add(2);
         }
         Some(v)

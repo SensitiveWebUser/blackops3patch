@@ -4,16 +4,17 @@
 use super::{PATIENCE_S, close_game};
 use crate::front::{is_this_process, wide};
 use crate::report::{UnknownBuildAnswer, ask_unknown_build};
+use crate::test_child::TestChild;
 use contracts::mods_answers::Answer;
 use core::sync::atomic::{AtomicBool, Ordering};
-use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GWLP_WNDPROC,
-    GetForegroundWindow, GetMessageW, IDOK, IsIconic, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    DefWindowProcW, DispatchMessageW, FindWindowW, GWLP_WNDPROC, GetDlgItem, GetForegroundWindow,
+    GetMessageW, IDOK, IDYES, IsIconic, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_KEYDOWN,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 const CASE: &str = "BO3P_CLOSE_CASE";
@@ -29,6 +30,7 @@ const COVERED: i32 = 46;
 const CAME_BACK: i32 = 47;
 const REFUSED: i32 = 48;
 const NEVER_COVERED: i32 = 49;
+const ALLOWED: i32 = 50;
 
 unsafe extern "system" fn game_window(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_CLOSE {
@@ -48,24 +50,7 @@ unsafe extern "system" fn busy_window(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 }
 
 fn open_window() -> HWND {
-    let class = wide("STATIC");
-    // SAFETY: a system class with a NUL-terminated name; every other pointer may be null.
-    let w = unsafe {
-        CreateWindowExW(
-            0,
-            class.as_ptr(),
-            class.as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            0,
-            0,
-            64,
-            64,
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-            core::ptr::null(),
-        )
-    };
+    let w = crate::test_window::open_window("STATIC", 0, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
     if w.is_null() {
         std::process::exit(NO_WINDOWS);
     }
@@ -79,7 +64,7 @@ fn own_box() -> Option<HWND> {
     is_this_process(w).then_some(w)
 }
 
-/// Repeats the input until the box is gone, since one sent while it opens is lost.
+/// From now on, sends the message to this process's box whenever one is open.
 fn answer_with(msg: u32, wp: WPARAM) {
     std::thread::spawn(move || {
         loop {
@@ -90,6 +75,59 @@ fn answer_with(msg: u32, wp: WPARAM) {
             std::thread::sleep(Duration::from_millis(200));
         }
     });
+}
+
+fn has_button(w: HWND, button: i32) -> bool {
+    // SAFETY: a stale window only fails.
+    !unsafe { GetDlgItem(w, button) }.is_null()
+}
+
+fn click_yes_then_ok() {
+    std::thread::spawn(move || {
+        loop {
+            if let Some(w) = own_box() {
+                let button = if has_button(w, IDYES) { IDYES } else { IDOK };
+                // SAFETY: a window of this process; the message carries no pointers.
+                unsafe { PostMessageW(w, WM_COMMAND, button as WPARAM, 0) };
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
+}
+
+/// Clicks Yes at a box that has it, and waits for the box after it. Types Y and O at that box for two
+/// seconds, sets the flag, then answers with `key`.
+fn type_letters_then(key: WPARAM) -> Arc<AtomicBool> {
+    let typed = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&typed);
+    std::thread::spawn(move || {
+        let first = loop {
+            if let Some(w) = own_box().filter(|w| has_button(*w, IDYES) || has_button(*w, IDOK)) {
+                break w;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        if has_button(first, IDYES) {
+            while own_box().is_none_or(|w| w == first) {
+                // SAFETY: a stale window only fails; the message carries no pointers.
+                unsafe { PostMessageW(first, WM_COMMAND, IDYES as WPARAM, 0) };
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            for letter in *b"yYoO" {
+                if let Some(w) = own_box() {
+                    // SAFETY: a window of this process; the message carries no pointers.
+                    unsafe { PostMessageW(w, WM_CHAR, WPARAM::from(letter), 0) };
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        done.store(true, Ordering::SeqCst);
+        answer_with(WM_KEYDOWN, key);
+    });
+    typed
 }
 
 fn answer_over_a_game(msg: u32, wp: WPARAM) {
@@ -160,9 +198,9 @@ fn child() {
             std::thread::spawn(|| close_game(PATIENCE_S));
             // SAFETY: an all-zero MSG is valid.
             let mut m: MSG = unsafe { core::mem::zeroed() };
-            // SAFETY: `m` is a valid out-pointer and the message comes from GetMessageW.
+            // SAFETY: `m` is a valid out-pointer.
             while unsafe { GetMessageW(&mut m, core::ptr::null_mut(), 0, 0) } > 0 {
-                // SAFETY: as above.
+                // SAFETY: `m` is the message GetMessageW just filled.
                 unsafe { DispatchMessageW(&m) };
             }
         }
@@ -180,9 +218,34 @@ fn child() {
         }
         "mod-question" => {
             let _game = game_over_the_box(|| answer_with(WM_KEYDOWN, ENTER));
-            let answer = crate::lua::consent::live::sys::yes_no("test");
+            let answer = crate::report::yes_then_ok("test", "confirm");
             assert_eq!(answer, Some(Answer::Deny));
             std::process::exit(REFUSED);
+        }
+        "confirmed-library" => {
+            open_window();
+            click_yes_then_ok();
+            let answer = crate::report::yes_then_ok("test", "confirm");
+            assert_eq!(answer, Some(Answer::Allow));
+            std::process::exit(ALLOWED);
+        }
+        "library-letters" => {
+            open_window();
+            let typed = type_letters_then(ESC);
+            let answer = crate::report::yes_then_ok("test", "confirm");
+            assert!(typed.load(Ordering::SeqCst), "a letter closed both boxes");
+            assert_eq!(answer, None);
+            std::process::exit(REFUSED);
+        }
+        "link-enter" => {
+            answer_over_a_game(WM_KEYDOWN, ENTER);
+            assert_eq!(crate::report::yes_no("test"), Some(Answer::Deny));
+            std::process::exit(REFUSED);
+        }
+        "link-yes" => {
+            answer_over_a_game(WM_COMMAND, IDYES as WPARAM);
+            assert_eq!(crate::report::yes_no("test"), Some(Answer::Allow));
+            std::process::exit(ALLOWED);
         }
         "no-window" => {
             assert!(crate::paths::create_data_dir());
@@ -212,42 +275,22 @@ fn child() {
     });
 }
 
-/// Passes unchecked when this session cannot create windows.
+/// Skips the case when this session cannot create windows. On CI that fails instead.
 fn expect(case: &str, want: i32) {
-    if let Some(code) = run_exe(&std::env::current_exe().unwrap(), case) {
-        assert_eq!(code, want, "{case}");
+    let _one = one_at_a_time();
+    let mut child = TestChild::start(CHILD, CASE, case);
+    let code = child.until(|c| c.try_wait()).code();
+    if code == Some(NO_WINDOWS) {
+        assert!(std::env::var_os("CI").is_none(), "no window station");
+        eprintln!("skipped: {case}: this session cannot create windows");
+        return;
     }
+    assert_eq!(code, Some(want), "{case}");
 }
 
-/// One at a time: a window of another case could hold the keyboard. `None` when this session cannot
-/// create windows.
-fn run_exe(exe: &std::path::Path, case: &str) -> Option<i32> {
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut child = Command::new(exe)
-        .args(["--exact", CHILD, "--nocapture"])
-        .env(CASE, case)
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let begun = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            if status.code() == Some(NO_WINDOWS) {
-                assert!(std::env::var_os("CI").is_none(), "no window station");
-                eprintln!("skipped: {case}: this session cannot create windows");
-                return None;
-            }
-            return status.code();
-        }
-        if begun.elapsed() > Duration::from_secs(60) {
-            let _ = child.kill();
-            panic!("{case}: still running");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    crate::state::locked(&ONE)
 }
 
 #[test]
@@ -262,15 +305,10 @@ fn a_game_that_misses_the_first_request_is_asked_again() {
 
 #[test]
 fn a_game_that_does_not_quit_is_ended_without_an_error_and_logged() {
-    let exe = std::env::current_exe().unwrap();
-    let dir = exe.with_file_name(format!("close-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let own = dir.join("child.exe");
-    std::fs::copy(&exe, &own).unwrap();
-    let code = run_exe(&own, "no-window");
-    let log = contracts::files::data_dir(&dir).join(contracts::files::TRACE_LOG);
-    let log = std::fs::read_to_string(log).unwrap_or_default();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _one = one_at_a_time();
+    let mut child = TestChild::start_in_own_folder(CHILD, CASE, "no-window");
+    let code = child.until(|c| c.try_wait()).code();
+    let log = child.read(contracts::files::TRACE_LOG);
     assert_eq!(code, Some(0));
     assert!(log.contains("the game stayed open for 2 s"), "{log}");
 }
@@ -283,6 +321,26 @@ fn a_box_comes_back_over_a_game_that_starts_after_it_and_then_the_game_gets_the_
 #[test]
 fn a_question_about_a_mod_comes_back_over_the_game_and_enter_refuses() {
     expect("mod-question", REFUSED);
+}
+
+#[test]
+fn a_library_loads_only_after_yes_and_then_ok() {
+    expect("confirmed-library", ALLOWED);
+}
+
+#[test]
+fn letter_keys_cannot_confirm_a_library_and_esc_is_no_answer() {
+    expect("library-letters", REFUSED);
+}
+
+#[test]
+fn enter_refuses_a_link() {
+    expect("link-enter", REFUSED);
+}
+
+#[test]
+fn yes_allows_a_link() {
+    expect("link-yes", ALLOWED);
 }
 
 #[test]

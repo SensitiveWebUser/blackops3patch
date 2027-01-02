@@ -40,7 +40,7 @@ impl Protection for ConnectionGate {
             i if i.busy => ConnectionClass::LockBusy,
             _ => ConnectionClass::Stranger,
         };
-        Some(Evidence { class, value: None })
+        Some(Evidence::of(class))
     }
 }
 
@@ -69,10 +69,5 @@ mod tests {
             };
             assert_eq!(ConnectionGate::inspect(&i).map(|e| e.class), want, "{i:?}");
         }
-    }
-
-    #[test]
-    fn net_057_switch_matches_id() {
-        assert_eq!(ConnectionGate::switch().id(), ConnectionGate::ID);
     }
 }

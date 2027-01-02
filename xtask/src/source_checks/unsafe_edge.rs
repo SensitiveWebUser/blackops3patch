@@ -3,13 +3,13 @@
 
 use std::collections::BTreeSet;
 
-use super::{is_ident, lex, skip_ws, strip_test_items};
+use super::{is_ident, item_end, lex, mod_files, runtime_code, skip_ws, strip_test_items};
 
 const EDGE_PATHS: [&str; 2] = ["mem.rs", "hooks/"];
 
 const EDGE_ABIS: [&str; 2] = ["\"system\"", "\"C\""];
 
-fn word_at(c: &[char], i: usize, word: &str) -> bool {
+pub(super) fn word_at(c: &[char], i: usize, word: &str) -> bool {
     let n = word.chars().count();
     let before_ok = i
         .checked_sub(1)
@@ -119,35 +119,32 @@ fn attached_mod(c: &[char], after: usize) -> Option<ModItem> {
     }
 }
 
-fn windows_mods(c: &[char]) -> (bool, Vec<(usize, usize)>, Vec<String>) {
-    let (mut whole, mut spans, mut names) = (false, Vec::new(), Vec::new());
-    for (i, &ch) in c.iter().enumerate() {
-        if ch != '#' {
-            continue;
-        }
+/// Each attribute that leaves its item out everywhere but on Windows: where it starts, whether it is
+/// an inner `#![..]`, and the index after its `]`.
+fn windows_attrs(c: &[char]) -> impl Iterator<Item = (usize, bool, usize)> {
+    let hashes = (0..c.len()).filter(|&i| c.get(i) == Some(&'#'));
+    hashes.filter_map(|i| {
         let mut j = skip_ws(c, i.saturating_add(1));
         let inner = c.get(j) == Some(&'!');
         if inner {
             j = skip_ws(c, j.saturating_add(1));
         }
-        if c.get(j) != Some(&'[') {
-            continue;
-        }
+        (c.get(j) == Some(&'[')).then_some(())?;
         let close = matching(c, j);
-        let attr: String = c
-            .get(j.saturating_add(1)..close)
-            .unwrap_or_default()
-            .iter()
-            .collect();
-        if !windows_only(&attr) {
-            continue;
-        }
+        let attr: String = c.get(j.saturating_add(1)..close)?.iter().collect();
+        windows_only(&attr).then_some((i, inner, close.saturating_add(1)))
+    })
+}
+
+fn windows_mods(c: &[char]) -> (bool, Vec<(usize, usize)>, Vec<String>) {
+    let (mut whole, mut spans, mut names) = (false, Vec::new(), Vec::new());
+    for (i, inner, after) in windows_attrs(c) {
         if inner {
             match enclosing(c, i) {
                 Some(s) => spans.push(s),
                 None => whole = true,
             }
-        } else if let Some((name, span)) = attached_mod(c, close.saturating_add(1)) {
+        } else if let Some((name, span)) = attached_mod(c, after) {
             match span {
                 Some(s) => spans.push(s),
                 None => names.push(name),
@@ -209,9 +206,7 @@ fn extern_allowances(code: &[char], src: &[char]) -> (BTreeSet<usize>, Vec<(usiz
 
 pub fn unsafe_lines(contents: &str) -> Vec<usize> {
     let src: Vec<char> = strip_test_items(contents).chars().collect();
-    let code: Vec<char> = lex::rust_code(&src.iter().collect::<String>())
-        .chars()
-        .collect();
+    let code: Vec<char> = runtime_code(contents).chars().collect();
     let (whole, mut spans, _) = windows_mods(&code);
     if whole {
         return Vec::new();
@@ -248,23 +243,51 @@ fn declarations(c: &[char], name: &str) -> usize {
         .count()
 }
 
-fn windows_mod_files(rel: &str, contents: &str) -> Vec<String> {
-    let code: Vec<char> = lex::rust_code(&strip_test_items(contents))
-        .chars()
-        .collect();
-    let (dir, file) = rel.rsplit_once('/').unwrap_or(("", rel));
-    let stem = file.strip_suffix(".rs").unwrap_or(file);
-    let base = if matches!(stem, "mod" | "lib" | "main") {
-        dir.to_owned()
-    } else {
-        format!("{dir}/{stem}")
-    };
-    windows_mods(&code)
-        .2
-        .into_iter()
-        .filter(|n| declarations(&code, n) == 1)
-        .flat_map(|n| [format!("{base}/{n}.rs"), format!("{base}/{n}/")])
-        .collect()
+fn windows_mod_files(rel: &str, code: &str) -> Vec<String> {
+    let code: Vec<char> = code.chars().collect();
+    let (_, _, mut names) = windows_mods(&code);
+    names.retain(|n| declarations(&code, n) == 1);
+    mod_files(rel, names)
+}
+
+/// Whether every `fn name` in `code` is under a `cfg` that leaves it out everywhere but on Windows.
+pub fn windows_only_fn(code: &str, name: &str) -> bool {
+    let c: Vec<char> = code.chars().collect();
+    let (whole, mut spans, _) = windows_mods(&c);
+    for (i, _, after) in windows_attrs(&c).filter(|a| !a.1) {
+        spans.push((i, item_end(&c, after)));
+    }
+    let mut found = (0..c.len())
+        .filter(|&i| word_at(&c, i, "fn") && word_at(&c, skip_ws(&c, i.saturating_add(2)), name))
+        .peekable();
+    found.peek().is_some() && (whole || found.all(|i| spans.iter().any(|&(a, b)| a < i && i < b)))
+}
+
+/// Whether the `mod` line of a parent leaves the file `rel` out everywhere but on Windows.
+pub fn windows_only_file(rel: &str, read: &dyn Fn(&str) -> Option<String>) -> bool {
+    let mut dir = rel;
+    while let Some((up, _)) = dir.rsplit_once('/') {
+        dir = up;
+        let parents = ["mod.rs", "lib.rs", "main.rs"]
+            .map(|f| format!("{dir}/{f}"))
+            .into_iter()
+            .chain([format!("{dir}.rs")]);
+        for parent in parents.filter(|p| p != rel) {
+            let gated = read(&parent)
+                .map(|text| windows_mod_files(&parent, &lex::rust_code(&text)))
+                .unwrap_or_default();
+            if gated
+                .iter()
+                .any(|g| rel == g || g.ends_with('/') && rel.starts_with(g.as_str()))
+            {
+                return true;
+            }
+        }
+        if dir.ends_with("/src") {
+            break;
+        }
+    }
+    false
 }
 
 pub fn unsafe_problems(
@@ -275,7 +298,7 @@ pub fn unsafe_problems(
 ) -> Vec<String> {
     let mut edge: Vec<String> = EDGE_PATHS.iter().map(|p| format!("{root}{p}")).collect();
     for (rel, text) in files {
-        edge.extend(windows_mod_files(rel, text));
+        edge.extend(windows_mod_files(rel, &runtime_code(text)));
     }
     let mut needed = BTreeSet::new();
     let mut out = Vec::new();
@@ -429,5 +452,49 @@ mod tests {
         assert_eq!(p.len(), 2, "{p:?}");
         assert!(p.iter().any(|m| m.contains("`crates/p/src/clean.rs`")));
         assert!(p.iter().any(|m| m.contains("`crates/p/src/gone.rs`")));
+    }
+
+    #[test]
+    fn a_test_that_only_compiles_on_windows_is_recognised() {
+        let only = |src: &str| windows_only_fn(src, "t");
+        for src in [
+            "#[cfg(windows)]\nmod sys {\n    mod tests {\n        #[test]\n        fn t() {}\n    }\n}\n",
+            "#[test]\n#[cfg(windows)]\nfn t() {}\n",
+            "#[cfg(windows)]\n#[test]\nfn t() {}\n",
+            "#[cfg(all(windows, feature = \"x\"))]\n#[test]\nfn t() {}\n",
+            "#![cfg(windows)]\n#[test]\nfn t() {}\n",
+        ] {
+            assert!(only(src), "{src}");
+        }
+        for src in [
+            "#[cfg(windows)]\nfn other() {}\n#[test]\nfn t() {}\n",
+            "#[cfg(not(windows))]\n#[test]\nfn t() {}\n",
+            "#[cfg(any(windows, test))]\nfn t() {}\n",
+            "#[cfg(windows)]\nfn t() {}\n#[cfg(not(windows))]\nfn t() {}\n",
+            "fn t_more() {}\n",
+            "",
+        ] {
+            assert!(!only(src), "{src}");
+        }
+        let parents = |p: &str| match p {
+            "c/src/lib.rs" => Some("mod a;\n#[cfg(windows)]\nmod w;\n".to_owned()),
+            "c/src/a.rs" => Some(
+                "#[cfg(windows)]\nmod sys;\nmod b;\n#[cfg(test)]\n#[cfg(windows)]\nmod child;\n"
+                    .to_owned(),
+            ),
+            _ => None,
+        };
+        for (rel, want) in [
+            ("c/src/w.rs", true),
+            ("c/src/w/deep/x.rs", true),
+            ("c/src/a/sys.rs", true),
+            ("c/src/a/sys/tests.rs", true),
+            ("c/src/a/child.rs", true),
+            ("c/src/a/b.rs", false),
+            ("c/src/a.rs", false),
+            ("c/src/lib.rs", false),
+        ] {
+            assert_eq!(windows_only_file(rel, &parents), want, "{rel}");
+        }
     }
 }

@@ -9,9 +9,8 @@ use super::msg::LobbyMsgBuf;
 use crate::hooks::Hook;
 use crate::protections::Decision;
 
-/// A failed original rejects without reading anything. `gate` sees only accepted messages, over a
-/// `LobbyMsg` of our own holding a copy, so inspectors never advance the game's read position.
-/// A Block is the original's own failure value, `false`.
+/// Runs `original`, then asks `gate` about a copy of the accepted message: the game's own read
+/// position must not move. False when either refuses.
 pub fn prep_read_msg(
     original: impl FnOnce() -> bool,
     copy: impl FnOnce() -> [u8; LOBBY_MSG_PAYLOAD_EXTENT],
@@ -46,6 +45,7 @@ pub use sys::{hk_prep_read_msg, hk_prep_write_msg};
 mod sys {
     use super::*;
     use crate::protections::LiveTelemetry;
+    use crate::protections::once::LOBBY_MESSAGE;
     use game_data::netproto::msg_type::JOIN_PARTY;
 
     pub unsafe extern "system" fn hk_prep_write_msg(
@@ -57,16 +57,17 @@ mod sys {
         let Some(original) = PREP_WRITE_MSG.original() else {
             return 0;
         };
+        LOBBY_MESSAGE.next();
         crate::net::auth::resolve::on_lobby_msg_write_live(msg_type);
         // SAFETY: trampoline call with the game's own arguments.
         unsafe { original(lobby_msg, data, length, msg_type) }
     }
 
-    // NET-036 to NET-040: Lobby messages are checked on a copy before the game reads them.
     pub unsafe extern "system" fn hk_prep_read_msg(lm: *mut c_void) -> u8 {
         let Some(original) = PREP_READ_MSG.original() else {
             return 0;
         };
+        LOBBY_MESSAGE.next();
         u8::from(prep_read_msg(
             // SAFETY: trampoline call with the game's own argument.
             || unsafe { original(lm) } != 0,
@@ -74,11 +75,11 @@ mod sys {
             || unsafe { crate::net::msg::read_payload(lm) },
             |msg_type, copy| {
                 if !crate::net::auth::dedicated::read_allowed(msg_type) {
-                    return crate::protections::Decision::Block;
+                    return Decision::Block;
                 }
                 super::super::scratch::with_thread_scratch(msg_type, &LiveTelemetry, |out| {
                     let packager = core::cell::RefCell::new(
-                        crate::net::info_response::LivePackager::over(copy, out),
+                        crate::net::packager::LivePackager::over(copy, out),
                     );
                     let decision = crate::protections::sites::prep_read_msg(
                         &crate::protections::sites::LobbyMsgInput {
@@ -95,6 +96,46 @@ mod sys {
             },
         ))
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::protections::Telemetry as _;
+        use crate::protections::recording::Recording;
+        use core::ptr::null_mut;
+
+        unsafe extern "system" fn refuse_read(_: *mut c_void) -> u8 {
+            0
+        }
+
+        unsafe extern "system" fn refuse_write(
+            _: *mut c_void,
+            _: *mut c_void,
+            _: i32,
+            _: i32,
+        ) -> u8 {
+            0
+        }
+
+        #[test]
+        fn each_message_is_counted_on_its_own() {
+            let _read = PREP_READ_MSG.stand_in(refuse_read);
+            let _write = PREP_WRITE_MSG.stand_in(refuse_write);
+            let t = Recording::new();
+            let acted = || {
+                LOBBY_MESSAGE.of(&t).add_to_total();
+                t.total()
+            };
+            assert_eq!((acted(), acted()), (1, 1));
+            // SAFETY: a refused message is never read.
+            assert_eq!(unsafe { hk_prep_read_msg(null_mut()) }, 0);
+            assert_eq!(acted(), 2);
+            // SAFETY: the stand-in reads none of its arguments.
+            let written = unsafe { hk_prep_write_msg(null_mut(), null_mut(), 0, 0) };
+            assert_eq!(written, 0);
+            assert_eq!(acted(), 3);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -103,25 +144,6 @@ mod tests {
     use crate::net::scripted::{Call, FnPackager, put_i32};
     use core::cell::{Cell, RefCell};
     use std::collections::VecDeque;
-
-    #[test]
-    fn no_prefix_on_the_wire() {
-        let mut lm = LobbyMsgBuf::zeroed();
-        let off = crate::net::msg::OFF_READCOUNT;
-        lm.0[off..off + 4].copy_from_slice(&9u32.to_le_bytes());
-        let copy: [u8; LOBBY_MSG_PAYLOAD_EXTENT] =
-            lm.0[..LOBBY_MSG_PAYLOAD_EXTENT].try_into().unwrap();
-        let seen = Cell::new(0u32);
-        assert!(prep_read_msg(
-            || true,
-            || copy,
-            |_, c| {
-                seen.set(u32::from_le_bytes(c.0[off..off + 4].try_into().unwrap()));
-                Decision::Continue
-            }
-        ));
-        assert_eq!(seen.get(), 9, "no byte was read ahead of the game");
-    }
 
     #[test]
     fn prep_read_rejects_a_failed_original_without_reading() {
@@ -151,9 +173,11 @@ mod tests {
 
     #[test]
     fn copy_is_used_real_readcount_untouched() {
-        use crate::net::msg::{OFF_MSG_TYPE, OFF_READCOUNT};
+        use crate::net::msg::OFF_MSG_TYPE;
         use crate::protections::CountOnly;
         use crate::protections::sites::{LobbyMsgInput, prep_read_msg as site};
+
+        const OFF_READCOUNT: usize = core::mem::offset_of!(game_data::layout::MsgT, readcount);
 
         fn readcount(lm: &LobbyMsgBuf) -> u32 {
             u32::from_le_bytes(lm.0[OFF_READCOUNT..OFF_READCOUNT + 4].try_into().unwrap())

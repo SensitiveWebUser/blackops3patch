@@ -15,14 +15,16 @@ use netauth::path::PathKey;
 use netauth::session::{Class, Kind, SessionTable, SlotRef};
 use netauth::trailer::Trailer;
 
+use crate::adr::{NETADR_LEN, transport_of};
 use crate::class::PeerAuthClass;
 use crate::driver::{
-    Driver, EVENTS_MAX, Ensure, FailKind, HsEvent, Lost, NOTES_MAX, Note, Outbox, STORY_MAX,
+    Cx, Driver, EVENTS_MAX, Ensure, FailKind, Failure, Lobby, Lost, NOTES_MAX, Note, Outbox,
+    STORY_MAX,
 };
 use crate::event::{Event, Nick, PacketCount};
-use crate::locks::{LockId, Ordered, leaf};
+use crate::locks::{Guard, LockId, Ordered, leaf};
 use crate::prs::PrsState;
-use crate::queue::{DgQueue, ImQueue, NETADR_LEN, QueuePush};
+use crate::queue::{DgQueue, ImQueue, QueuePush};
 use crate::refusal::Refusal;
 use crate::seal;
 use crate::worker::{DONE_RING, Rings, Rng};
@@ -33,7 +35,7 @@ mod open;
 mod path;
 mod send;
 
-pub use hold::{Arrival, Held, HoldBuf, LEAD_MAX};
+pub use hold::{Arrival, HoldBuf, LEAD_MAX};
 pub use open::Inbound;
 pub use path::{CtlOut, Quiet, Reply};
 
@@ -46,11 +48,10 @@ pub const IDLE_TICK_MS: u64 = 1000;
 pub trait Env: Rng {
     fn send_im(&self, peer: u64, im_type: u8, data: &[u8]) -> bool;
     fn send_dg(&self, netsrc: i32, adr: &[u8; NETADR_LEN], data: &[u8]) -> bool;
-    /// Called under auth locks: a lock-free read of game memory only, no waiting call, no log.
+    /// Called under auth locks: a lookup in game memory that never waits, calls back or logs.
     fn is_member(&self, peer: u64) -> bool;
     fn session_nick(&self, peer: u64) -> Nick;
-    /// Called under the driver lock before a closed session is told, so a session installed
-    /// before the late forget keeps its name.
+    /// Called under the driver lock, before the closed session is told.
     fn retire(&self, peer: u64);
     fn forget_exempt(&self, adr: &AdrKey);
     fn fire(&self, class: PeerAuthClass, now_ms: u64);
@@ -60,7 +61,8 @@ pub trait Env: Rng {
     fn story_lost(&self, n: u32);
     /// Called on every sealed packet: relaxed atomics only, no lock, no logging.
     fn count(&self, peer: Nick, c: PacketCount);
-    fn failed(&self, why: FailKind, join_target: bool, now_ms: u64);
+    /// `current`: no other join has begun since `peer`'s.
+    fn failed(&self, peer: u64, why: FailKind, join_target: bool, current: bool, now_ms: u64);
     fn password_changed(&self);
 }
 
@@ -69,6 +71,13 @@ pub enum Sent {
     Sent(bool),
     Queued,
     Refused(Refusal),
+}
+
+impl Sent {
+    /// True also for a queued message, which leaves after the handshake.
+    pub fn accepted(self) -> bool {
+        matches!(self, Sent::Sent(true) | Sent::Queued)
+    }
 }
 
 #[derive(Default)]
@@ -105,11 +114,12 @@ pub struct Engine {
     proofs: AtomicU32,
     path_key: OnceLock<PathKey>,
     pending_drop: [AtomicU64; PENDING_DROPS],
+    pending_join: AtomicU64,
     #[cfg(any(test, feature = "test-support"))]
     pub locked_flushes: core::sync::atomic::AtomicU32,
 }
 
-type Events = [Option<HsEvent>; EVENTS_MAX];
+type Events = [Option<Failure>; EVENTS_MAX];
 type Notes = [Option<Note>; NOTES_MAX];
 
 #[derive(Default)]
@@ -142,14 +152,6 @@ type Peers = [Option<u64>; DG_QUEUE_SLOTS];
 
 type QueuedPeers = [Option<u64>; DG_QUEUE_SLOTS + IM_QUEUE_SLOTS];
 
-fn add_peer(ps: &mut [Option<u64>], p: u64) {
-    if !ps.contains(&Some(p))
-        && let Some(free) = ps.iter_mut().find(|s| s.is_none())
-    {
-        *free = Some(p);
-    }
-}
-
 fn expire(d: &mut Driver, t: &mut SessionTable, now_ms: u64) {
     let mut before = [None; SESSIONS_MAX];
     for (o, p) in before.iter_mut().zip(t.peers()) {
@@ -161,6 +163,11 @@ fn expire(d: &mut Driver, t: &mut SessionTable, now_ms: u64) {
             d.note_expired(*p);
         }
     }
+}
+
+fn nick_of(t: &SessionTable, r: SlotRef) -> Nick {
+    t.session(r)
+        .map_or(Nick::UNKNOWN, |s| Nick::from_label(s.label()))
 }
 
 impl Engine {
@@ -186,13 +193,39 @@ impl Engine {
             proofs: AtomicU32::new(0),
             path_key: OnceLock::new(),
             pending_drop: [const { AtomicU64::new(0) }; PENDING_DROPS],
+            pending_join: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
             locked_flushes: core::sync::atomic::AtomicU32::new(0),
         }
     }
 
+    fn cx<'a>(&'a self, local: u64, now_ms: u64, env: &'a impl Env) -> Cx<'a> {
+        Cx {
+            local,
+            now_ms,
+            prs: self.prs,
+            rings: &self.rings,
+            rng: env,
+        }
+    }
+
+    /// Applies a waiting join mark first. Whatever can end a handshake must lock the driver here.
+    fn lock_driver(&self, tries: usize) -> Option<Guard<'_, Driver>> {
+        let mut d = self.driver.try_lock_bounded(tries)?;
+        let peer = self.pending_join.swap(0, Ordering::AcqRel);
+        if peer != 0 {
+            d.mark_join_target(peer);
+            d.defer_member_upgrade(peer);
+            self.work.store(true, Ordering::Release);
+        }
+        Some(d)
+    }
+
     /// Must run under the session lock before anything reads a remembered generation.
     fn sync(&self, d: &mut Driver, t: &mut SessionTable, now_ms: u64, env: &impl Env) {
+        if let Some(p) = d.take_member_upgrade() {
+            t.note_join(p);
+        }
         let _l = leaf(LockId::Prs);
         if let Some(g) = self.prs.sync_sessions(|g, at| t.set_password_gen(g, at))
             && d.note_password(g)
@@ -207,13 +240,17 @@ impl Engine {
         tries: usize,
         now_ms: u64,
         env: &impl Env,
-        f: impl FnOnce(&mut Driver, &mut SessionTable) -> R,
+        f: impl FnOnce(&mut Driver, &mut SessionTable, Lobby<'_>) -> R,
     ) -> Option<R> {
         let (r, taken) = {
-            let mut d = self.driver.try_lock_bounded(tries)?;
+            let mut d = self.lock_driver(tries)?;
             let mut t = self.sessions.try_lock_bounded(tries)?;
             self.sync(&mut d, &mut t, now_ms, env);
-            let r = f(&mut d, &mut t);
+            let lobby = Lobby {
+                is_member: &|p| env.is_member(p),
+                nick: &|p| env.session_nick(p),
+            };
+            let r = f(&mut d, &mut t, lobby);
             self.work.store(true, Ordering::Release);
             (r, Taken::from(&mut d))
         };
@@ -246,20 +283,12 @@ impl Engine {
             env.story_lost(taken.story_lost);
         }
         for e in taken.events.iter().flatten() {
-            if let HsEvent::Failed {
-                peer,
-                why,
-                join_target,
-            } = *e
-            {
-                self.drop_queued(peer);
-                env.failed(why, join_target, now_ms);
-            }
+            self.drop_queued(e.peer);
+            env.failed(e.peer, e.why, e.join_target, e.current, now_ms);
         }
     }
 
-    /// Deferred to the next flush if the queue is busy; with no room, the handshake retry is
-    /// refused again and comes back here, so steady traffic cannot keep a dead queue alive.
+    /// Drops what is queued for `peer`, or leaves it to a later flush when a queue is busy.
     fn drop_queued(&self, peer: u64) {
         match (self.dgq.try_lock(), self.imq.try_lock()) {
             (Some(mut dq), Some(mut iq)) => {
@@ -300,28 +329,23 @@ impl Engine {
     }
 
     pub fn ensure(&self, local: u64, peer: u64, now_ms: u64, env: &impl Env) -> Ensure {
-        self.with_driver(1, now_ms, env, |d, t| {
-            d.ensure(local, peer, now_ms, self.prs, t, &self.rings, env)
+        self.with_driver(1, now_ms, env, |d, t, _| {
+            d.ensure(&self.cx(local, now_ms, env), peer, t)
         })
         .unwrap_or(Ensure::Refused(Refusal::LockBusy))
     }
 
-    const KNOWS_PEER_ROUNDS: usize = 16;
+    const PATIENT_ROUNDS: usize = 16;
 
     /// `None` while a table is busy.
-    fn peer_known(&self, xuid: u64) -> Option<bool> {
-        if self.sessions.try_lock_bounded(LOCK_TRY_MAX)?.has_peer(xuid) {
+    pub(crate) fn peer_known(&self, xuid: u64) -> Option<bool> {
+        if self.sessions.try_read_bounded(LOCK_TRY_MAX)?.has_peer(xuid) {
             return Some(true);
         }
-        Some(self.addr.try_lock_bounded(LOCK_TRY_MAX)?.knows_xuid(xuid))
+        Some(self.addr.try_read_bounded(LOCK_TRY_MAX)?.knows_xuid(xuid))
     }
 
-    /// A busy table reads as known.
-    pub fn knows_peer(&self, xuid: u64) -> bool {
-        self.peer_known(xuid).unwrap_or(true)
-    }
-
-    /// As [`Self::knows_peer`], yielding a few times to a table's holder before giving up.
+    /// Yields a few times to a table's holder; still busy reads as known.
     pub fn knows_peer_patient(&self, xuid: u64) -> bool {
         Self::patient(|| self.peer_known(xuid)).unwrap_or(true)
     }
@@ -329,7 +353,7 @@ impl Engine {
     /// Whether a member session with `peer` is open; `None` if the table stayed busy.
     pub fn member_session(&self, peer: u64) -> Option<bool> {
         Self::patient(|| {
-            let t = self.sessions.try_lock_bounded(LOCK_TRY_MAX)?;
+            let t = self.sessions.try_read_bounded(LOCK_TRY_MAX)?;
             Some(t.has_member(peer))
         })
     }
@@ -340,7 +364,7 @@ impl Engine {
     }
 
     fn patient<T>(mut ask: impl FnMut() -> Option<T>) -> Option<T> {
-        for _ in 0..Self::KNOWS_PEER_ROUNDS {
+        for _ in 0..Self::PATIENT_ROUNDS {
             if let Some(answer) = ask() {
                 return Some(answer);
             }
@@ -349,20 +373,15 @@ impl Engine {
         None
     }
 
-    /// Its sessions (open query one included) become a member's, at the next flush if the
-    /// session table is busy. False if the driver was busy.
-    pub fn mark_join_target(&self, peer: u64) -> bool {
-        let Some(mut d) = self.driver.try_lock() else {
-            return false;
-        };
-        d.mark_join_target(peer);
-        match self.sessions.try_lock_bounded(LOCK_TRY_MAX) {
-            Some(mut t) => t.note_join(peer),
-            None => {
-                d.defer_member_upgrade(peer);
-                self.work.store(true, Ordering::Release);
-            }
+    /// The game is joining `peer`: its handshakes and sessions, an open query one included, become
+    /// a member's. With a lock busy, whoever takes the driver next does it.
+    pub fn mark_join_target(&self, peer: u64) {
+        self.pending_join.store(peer, Ordering::Release);
+        if let Some(mut d) = self.lock_driver(LOCK_TRY_MAX)
+            && let Some(mut t) = self.sessions.try_lock_bounded(LOCK_TRY_MAX)
+            && let Some(p) = d.take_member_upgrade()
+        {
+            t.note_join(p);
         }
-        true
     }
 }

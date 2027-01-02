@@ -15,7 +15,6 @@ use windows_sys::core::BOOL;
 
 const EVERY: Duration = Duration::from_millis(250);
 
-/// This process's visible windows as one look found them.
 #[derive(Default)]
 pub struct Windows {
     game: [usize; 8],
@@ -65,6 +64,7 @@ unsafe extern "system" fn visit(w: HWND, found: LPARAM) -> BOOL {
     TRUE
 }
 
+/// This process's visible windows.
 pub fn windows() -> Windows {
     let mut found = Windows::default();
     // SAFETY: the callback matches WNDENUMPROC, and `found` outlives the call.
@@ -85,7 +85,7 @@ fn raise(dialogs: &[usize]) {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
         // SAFETY: a stale window only fails.
         unsafe { SetWindowPos(w as HWND, HWND_TOPMOST, 0, 0, 0, 0, flags) };
-        // SAFETY: as above.
+        // SAFETY: a stale window only fails.
         unsafe { SetForegroundWindow(w as HWND) };
     }
 }
@@ -125,8 +125,7 @@ fn keep_in_front(done: &AtomicBool) {
 }
 
 /// Keeps the box that `show` opens in front of a full-screen game that starts after it, then gives
-/// the game the keyboard back. The game leaves full screen by itself when it loses the keyboard;
-/// minimising it instead can leave it black. Never waits for its helper thread.
+/// the game the keyboard back. Never waits for its helper thread.
 pub fn show_in_front<T>(show: impl FnOnce() -> T) -> T {
     let done = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&done);
@@ -141,18 +140,21 @@ pub fn show_in_front<T>(show: impl FnOnce() -> T) -> T {
 
 /// A message box shown with [`show_in_front`]. Returns the button, or 0 if it was not shown.
 pub fn message_box(text: &str, caption: &str, flags: u32) -> i32 {
+    show_in_front(|| plain_box(text, caption, flags))
+}
+
+/// A message box for use inside [`show_in_front`]. Returns the button, or 0 if it was not shown.
+pub fn plain_box(text: &str, caption: &str, flags: u32) -> i32 {
     let (text, caption) = (wide(text), wide(caption));
-    show_in_front(|| {
-        // SAFETY: both strings are NUL-terminated and outlive the call; a null owner is allowed.
-        unsafe {
-            MessageBoxW(
-                core::ptr::null_mut(),
-                text.as_ptr(),
-                caption.as_ptr(),
-                flags,
-            )
-        }
-    })
+    // SAFETY: both strings are NUL-terminated and outlive the call; a null owner is allowed.
+    unsafe {
+        MessageBoxW(
+            core::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            flags,
+        )
+    }
 }
 
 pub fn wide(s: &str) -> Vec<u16> {

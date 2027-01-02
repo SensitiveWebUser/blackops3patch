@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use core::ffi::CStr;
 use core::fmt;
 
 pub const CAPTION: &str = "BlackOps3Patch";
-pub const CAPTION_C: &CStr = c"BlackOps3Patch";
 
 pub const TEXT_MAX: usize = 1023;
 
-pub const FATAL_SCRIPT_TEXT: &CStr = c"Unfortunately, a fatal script error has occurred in Black Ops III. The error has been recorded in steamapps/common/Call of Duty Black Ops III/blackops3patch/crash.log.";
-pub const FATAL_SCRIPT_CAPTION: &CStr = c"Fatal Script Error";
+pub const FATAL_SCRIPT_TEXT: &str = "Unfortunately, a fatal script error has occurred in Black Ops III. The error has been recorded in steamapps/common/Call of Duty Black Ops III/blackops3patch/crash.log.";
+pub const FATAL_SCRIPT_UNRECORDED_TEXT: &str = "Unfortunately, a fatal script error has occurred in Black Ops III. The error could not be recorded: crash.log in the blackops3patch folder in the game folder could not be written.\n\nThe game's own message was: ";
+pub const FATAL_SCRIPT_CAPTION: &str = "Fatal Script Error";
 
 const UNSUPPORTED_HEAD: &str = "BlackOps3Patch does not know this version of Black Ops III, so you are NOT protected. The game was probably updated.\n\nCheck for a new version of BlackOps3Patch. This version supports: ";
 const UNSUPPORTED_CHOICE: &str = "Do you want to play without protection?\n\nCancel, or closing this box: close the game (recommended, can take 2 minutes).\nOK: play unprotected. Do not play online.";
-const SUPPORTED_HEAD: &str = "BlackOps3Patch could not apply its Arxan integrity bypass, so it has not loaded and the game is running without its protections.\n\nReason: ";
+const SUPPORTED_HEAD: &str = "BlackOps3Patch is NOT protecting this game: it could not start.\n\nClose the game and try again. If this comes back, open the BlackOps3Patch installer and choose Repair. Until then, do not play online.\n\nReason: ";
 const IDS_HEAD: &str = "Please include these values in any report:\n";
 
 pub const HOOKING_FAILURE_TEXT: &str = "BlackOps3Patch is NOT protecting this game: it could not start, so nothing was changed in the game.\n\nClose the game, restart the PC and try again. If this comes back, open the BlackOps3Patch installer and choose Repair, and check whether antivirus or another game tool is blocking it. Until then, do not play online.";
@@ -35,7 +34,18 @@ pub fn install_failure_text(
         let versions = contracts::game_build::supported_versions();
         format!("{UNSUPPORTED_HEAD}{versions}.\n\n{UNSUPPORTED_CHOICE}\n\n{IDS_HEAD}{lines}")
     };
-    truncate_bytes(&mut text, TEXT_MAX);
+    text.truncate(text.floor_char_boundary(TEXT_MAX));
+    text
+}
+
+/// `message` is the game's or a mod's own text. It is shown only when `crash.log` does not have it.
+pub fn fatal_script_text(recorded: bool, message: &[u8]) -> String {
+    if recorded {
+        return FATAL_SCRIPT_TEXT.to_owned();
+    }
+    let shown = String::from_utf8_lossy(message).replace(char::is_control, " ");
+    let mut text = format!("{FATAL_SCRIPT_UNRECORDED_TEXT}{shown}");
+    text.truncate(text.floor_char_boundary(TEXT_MAX));
     text
 }
 
@@ -46,7 +56,7 @@ pub enum UnknownBuildAnswer {
     NotShown,
 }
 
-/// The X and Esc answer Cancel in an OK/Cancel box; a Yes/No box ignores both.
+/// Takes the button of an OK/Cancel box, where X and Esc answer Cancel.
 pub fn unknown_build_answer(button: i32) -> UnknownBuildAnswer {
     const OK: i32 = 1;
     const CANCEL: i32 = 2;
@@ -57,6 +67,10 @@ pub fn unknown_build_answer(button: i32) -> UnknownBuildAnswer {
     }
 }
 
+pub fn closes_game(supported_build: bool, answer: UnknownBuildAnswer) -> bool {
+    !supported_build && answer == UnknownBuildAnswer::CloseGame
+}
+
 impl fmt::Display for UnknownBuildAnswer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -65,17 +79,6 @@ impl fmt::Display for UnknownBuildAnswer {
             Self::NotShown => "install: unknown game version, the box could not be shown",
         })
     }
-}
-
-fn truncate_bytes(s: &mut String, max: usize) {
-    if s.len() <= max {
-        return;
-    }
-    let mut at = max;
-    while !s.is_char_boundary(at) {
-        at = at.saturating_sub(1);
-    }
-    s.truncate(at);
 }
 
 pub struct FailureLogLine {
@@ -109,7 +112,18 @@ pub const IAT_HOOK_NAME: &str = "IsProcessorFeaturePresent fast-fail hook";
 
 pub const WATCHER_NAME: &str = "settings watcher (settings you change need a game restart)";
 
-pub const CONF_UNREADABLE_TEXT: &str = "BlackOps3Patch could not read its settings file, so it is using the default settings: there is no network password, and only Steam friends can join your lobby.\n\nIt keeps trying, and uses your settings as soon as it can read them. Another program may be using the file, or its permissions may be wrong: blackops3patch.conf, in the blackops3patch folder in the game folder.";
+pub const CONF_UNREADABLE_TEXT: &str = "BlackOps3Patch cannot read its settings file, so online play is off until it can. That includes games with other PCs on your local network. Campaign, offline and split-screen play still work, with the default settings.\n\nClose the program that is using the file, or restart the game. BlackOps3Patch keeps trying: as soon as it can read the file, it uses your settings and online play works again. If you use Hear voice chat or No DLLs from network locations, restart the game after that.\n\nThe file is blackops3patch.conf, in the blackops3patch folder in the game folder. If this comes back, check that your account may read it.";
+
+pub const CONF_UNREADABLE_BLOCKED_TEXT: &str = "BlackOps3Patch cannot read its settings file, so it is using the default settings.\n\nClose the program that is using the file, or restart the game. BlackOps3Patch keeps trying, and uses your settings as soon as it can read the file. If you use Hear voice chat or No DLLs from network locations, restart the game after that.\n\nThe file is blackops3patch.conf, in the blackops3patch folder in the game folder. If this comes back, check that your account may read it.";
+
+/// `online_waits` is false when online play is blocked for another reason as well.
+pub fn conf_unreadable_text(online_waits: bool) -> &'static str {
+    if online_waits {
+        CONF_UNREADABLE_TEXT
+    } else {
+        CONF_UNREADABLE_BLOCKED_TEXT
+    }
+}
 
 pub const DEGRADED_HEAD: &str = "BlackOps3Patch is running, but some of its protections could not be installed, so the game is less protected than usual:\n\n";
 const DEGRADED_TAIL: &str = "\n\nThe game keeps running. If this happens every time, please report it and include blackops3patch.log from the blackops3patch folder in the game folder.";
@@ -120,6 +134,7 @@ pub enum AuthDown {
     Filters(usize),
     Steam,
     Worker,
+    Settings,
 }
 
 impl From<crate::hooks::MissingHooks> for AuthDown {
@@ -128,7 +143,7 @@ impl From<crate::hooks::MissingHooks> for AuthDown {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DegradedSummary {
     names: Vec<&'static str>,
     peer_auth: Option<AuthDown>,
@@ -143,10 +158,7 @@ impl DegradedSummary {
         base: Option<DegradedSummary>,
         missing: impl Into<AuthDown>,
     ) -> DegradedSummary {
-        let mut s = base.unwrap_or(DegradedSummary {
-            names: Vec::new(),
-            peer_auth: None,
-        });
+        let mut s = base.unwrap_or_default();
         s.peer_auth = Some(missing.into());
         s
     }
@@ -158,10 +170,7 @@ impl DegradedSummary {
         if patches.is_empty() {
             return base;
         }
-        let mut s = base.unwrap_or(DegradedSummary {
-            names: Vec::new(),
-            peer_auth: None,
-        });
+        let mut s = base.unwrap_or_default();
         s.names.extend(patches);
         Some(s)
     }
@@ -176,9 +185,12 @@ pub const PEER_AUTH_UNAVAILABLE_TEXT: &str = "Online play is blocked this sessio
 
 pub const PEER_AUTH_WORKER_TEXT: &str = "Online play is blocked this session, including games with other PCs on your local network. The handshake worker that sets up secure connections with other players failed to start, so BlackOps3Patch refuses traffic from other players instead of leaving you unprotected. Campaign, offline and split-screen play still work, and the network password is not used. Restarting the game may help.";
 
+pub const PEER_AUTH_SETTINGS_TEXT: &str = "Online play is blocked this session, including games with other PCs on your local network. BlackOps3Patch could not read its settings file and cannot try again, so it refuses traffic from other players instead of playing without your settings. Campaign, offline and split-screen play still work, with the default settings. Close the program that is using blackops3patch.conf, then restart the game.";
+
 fn peer_auth_text(why: AuthDown) -> &'static str {
     match why {
         AuthDown::Worker => PEER_AUTH_WORKER_TEXT,
+        AuthDown::Settings => PEER_AUTH_SETTINGS_TEXT,
         AuthDown::Hooks(_) | AuthDown::Filters(_) | AuthDown::Steam => PEER_AUTH_UNAVAILABLE_TEXT,
     }
 }
@@ -210,10 +222,11 @@ impl fmt::Display for AuthDownReason {
             AuthDown::Filters(n) => write!(
                 f,
                 "{n} of {} remote-input protections not running",
-                crate::hooks::ONLINE_EXTRA.len()
+                crate::hooks::ONLINE_FILTERS
             ),
             AuthDown::Steam => f.write_str("steam interface replacements not installed"),
             AuthDown::Worker => f.write_str("handshake worker not started"),
+            AuthDown::Settings => f.write_str("settings file not read"),
         }
     }
 }
@@ -228,8 +241,7 @@ impl fmt::Display for DegradedSummary {
     }
 }
 
-/// `None` for a complete install. Without the exception hook the IAT hook is skipped on purpose,
-/// so only the cause is named. Cosmetic hooks never count.
+/// `None` for a complete install. Cosmetic hooks never count, nor the IAT hook when `exc` is false.
 pub fn degraded_summary(
     h: &crate::hooks::Report,
     steam: bool,
@@ -270,22 +282,16 @@ enum Notice {
 
 static NOTICE: std::sync::Mutex<Notice> = std::sync::Mutex::new(Notice::Empty);
 
-fn notice() -> std::sync::MutexGuard<'static, Notice> {
-    NOTICE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Replaces one not shown yet. Only stores the summary: showing it here would hold the lifecycle lock while the box is open.
+/// Stores the summary to show later, replacing one not shown yet. Ignored once one was taken.
 pub fn queue_degraded_notice(s: DegradedSummary) {
-    let mut n = notice();
+    let mut n = crate::state::locked(&NOTICE);
     if !matches!(*n, Notice::Done) {
         *n = Notice::Pending(s);
     }
 }
 
 pub fn take_degraded_notice() -> Option<DegradedSummary> {
-    match core::mem::replace(&mut *notice(), Notice::Done) {
+    match core::mem::replace(&mut *crate::state::locked(&NOTICE), Notice::Done) {
         Notice::Pending(s) => Some(s),
         Notice::Empty | Notice::Done => None,
     }
@@ -306,12 +312,12 @@ pub fn show_degraded_notice_here() {
 }
 
 #[cfg(windows)]
-pub fn show_conf_unreadable() {
-    spawn_warning_box(CONF_UNREADABLE_TEXT.to_owned());
+pub fn show_conf_unreadable(online_waits: bool) {
+    spawn_warning_box(conf_unreadable_text(online_waits).to_owned());
 }
 
 #[cfg(windows)]
-fn spawn_warning_box(text: String) {
+pub(crate) fn spawn_warning_box(text: String) {
     let spawned = std::thread::Builder::new()
         .name(String::from("blackops3patch-notice"))
         .spawn(move || show_warning_box(&text));
@@ -327,35 +333,52 @@ pub fn show_warning_box(text: &str) {
 
 #[cfg(windows)]
 fn show_box(text: &str, flags: u32) -> i32 {
-    let cut = text.split('\0').next().unwrap_or("");
-    std::ffi::CString::new(cut).map_or(0, |c| sys::message_box(&c, CAPTION_C, flags))
+    crate::front::message_box(text, CAPTION, flags)
+}
+
+#[cfg(windows)]
+fn yes_or_no(button: i32) -> Option<contracts::mods_answers::Answer> {
+    use contracts::mods_answers::Answer;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDNO, IDYES};
+    match button {
+        IDYES => Some(Answer::Allow),
+        IDNO => Some(Answer::Deny),
+        _ => None,
+    }
+}
+
+/// The answer to a Yes or No box. `None` if it was not shown.
+#[cfg(windows)]
+pub fn yes_no(text: &str) -> Option<contracts::mods_answers::Answer> {
+    yes_or_no(show_box(text, sys::YES_NO_FLAGS))
+}
+
+/// A Yes or No box. A Yes counts only once confirmed in an OK or Cancel box.
+#[cfg(windows)]
+pub fn yes_then_ok(text: &str, confirm: &str) -> Option<contracts::mods_answers::Answer> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IDOK;
+    let ask = |text, flags| crate::front::plain_box(text, CAPTION, flags);
+    crate::front::show_in_front(|| {
+        let first = yes_or_no(ask(text, sys::YES_NO_FLAGS));
+        crate::lua::consent::confirmed(first, || ask(confirm, sys::OK_CANCEL_FLAGS) == IDOK)
+    })
 }
 
 #[cfg(windows)]
 mod sys {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
-        MB_TOPMOST, MessageBoxA,
+        MB_TOPMOST, MB_YESNO,
     };
 
     pub const INSTALL_FAILURE_FLAGS: u32 = MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND;
     pub const UNKNOWN_BUILD_FLAGS: u32 =
         MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND;
     pub const DEGRADED_FLAGS: u32 = MB_OK | MB_ICONWARNING | MB_TOPMOST;
-
-    pub fn message_box(text: &core::ffi::CStr, caption: &core::ffi::CStr, flags: u32) -> i32 {
-        crate::front::show_in_front(|| {
-            // SAFETY: both strings are NUL-terminated and outlive the call; a null owner is allowed.
-            unsafe {
-                MessageBoxA(
-                    core::ptr::null_mut(),
-                    text.as_ptr().cast(),
-                    caption.as_ptr().cast(),
-                    flags,
-                )
-            }
-        })
-    }
+    pub const YES_NO_FLAGS: u32 =
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND;
+    pub const OK_CANCEL_FLAGS: u32 =
+        MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND;
 }
 
 #[cfg(windows)]
@@ -373,13 +396,14 @@ pub fn report_install_failure(supported_build: bool, reason: &str) {
         ),
     );
     let text = install_failure_text(supported_build, reason, ids);
-    if supported_build {
-        show_box(&text, sys::INSTALL_FAILURE_FLAGS);
-        return;
-    }
-    let answer = ask_unknown_build(&text);
-    logging::event(crate::journal::NOTE, format_args!("{answer}"));
-    if answer == UnknownBuildAnswer::CloseGame {
+    let answer = if supported_build {
+        unknown_build_answer(show_box(&text, sys::INSTALL_FAILURE_FLAGS))
+    } else {
+        let answer = ask_unknown_build(&text);
+        logging::event(crate::journal::NOTE, format_args!("{answer}"));
+        answer
+    };
+    if closes_game(supported_build, answer) {
         crate::close_game::close_game(crate::close_game::PATIENCE_S);
     }
 }
@@ -395,9 +419,9 @@ pub fn show_hooking_failure() {
 }
 
 #[cfg(windows)]
-pub fn show_fatal_script_error() {
-    sys::message_box(
-        FATAL_SCRIPT_TEXT,
+pub fn show_fatal_script_error(recorded: bool, message: &[u8]) {
+    crate::front::message_box(
+        &fatal_script_text(recorded, message),
         FATAL_SCRIPT_CAPTION,
         sys::INSTALL_FAILURE_FLAGS,
     );
@@ -442,6 +466,15 @@ mod tests {
     }
 
     #[test]
+    fn only_an_unknown_build_the_player_closed_closes_the_game() {
+        use UnknownBuildAnswer::*;
+        for answer in [CloseGame, PlayUnprotected, NotShown] {
+            assert!(!closes_game(true, answer), "{answer:?}");
+            assert_eq!(closes_game(false, answer), answer == CloseGame);
+        }
+    }
+
+    #[test]
     fn supported_text_is_byte_exact() {
         let t = install_failure_text(
             true,
@@ -450,7 +483,7 @@ mod tests {
         );
         assert_eq!(
             t,
-            "BlackOps3Patch could not apply its Arxan integrity bypass, so it has not loaded and the game is running without its protections.\n\nReason: Arxan checksum pattern count mismatch: expected 259, found 0\n\nPlease include these values in any report:\n  TimeDateStamp: 0x6A7B6355\n  SizeOfImage:   0x1D75BC00\n  EntryPoint:    0x02BD334C"
+            "BlackOps3Patch is NOT protecting this game: it could not start.\n\nClose the game and try again. If this comes back, open the BlackOps3Patch installer and choose Repair. Until then, do not play online.\n\nReason: Arxan checksum pattern count mismatch: expected 259, found 0\n\nPlease include these values in any report:\n  TimeDateStamp: 0x6A7B6355\n  SizeOfImage:   0x1D75BC00\n  EntryPoint:    0x02BD334C"
         );
     }
 
@@ -582,7 +615,6 @@ mod tests {
         let s = DegradedSummary::with_peer_auth_unavailable(base, crate::hooks::MissingHooks(all));
         let text = degraded_text(&s);
         assert!(text.starts_with(PEER_AUTH_UNAVAILABLE_TEXT));
-        assert!(PEER_AUTH_UNAVAILABLE_TEXT.is_ascii());
         let plain =
             degraded_summary(&hooks_report(&[("hkX", false)]), true, true, true).expect("degraded");
         assert!(!degraded_text(&plain).contains("Online play is blocked"));
@@ -607,7 +639,11 @@ mod tests {
             let s = DegradedSummary::with_peer_auth_unavailable(None, why);
             assert!(degraded_text(&s).starts_with(t), "{why:?}");
         }
-        for t in [PEER_AUTH_UNAVAILABLE_TEXT, PEER_AUTH_WORKER_TEXT] {
+        for t in [
+            PEER_AUTH_UNAVAILABLE_TEXT,
+            PEER_AUTH_WORKER_TEXT,
+            PEER_AUTH_SETTINGS_TEXT,
+        ] {
             assert!(t.is_ascii());
         }
         let w = degraded_text(&DegradedSummary::with_peer_auth_unavailable(
@@ -619,12 +655,27 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_box_promises_online_play_only_when_it_waits_for_the_file() {
+        let waits = conf_unreadable_text(true);
+        assert!(waits.contains("online play is off until it can"));
+        let blocked = conf_unreadable_text(false);
+        assert!(!blocked.to_lowercase().contains("online"));
+        for t in [waits, blocked] {
+            assert!(t.starts_with("BlackOps3Patch cannot read its settings file"));
+            assert!(t.contains("Close the program") && t.contains("restart the game"));
+            assert!(t.contains(contracts::files::CONF_FILE));
+            assert!(t.contains("Hear voice chat or No DLLs from network locations, restart"));
+            assert!(t.is_ascii() && t.len() <= TEXT_MAX);
+        }
+    }
+
+    #[test]
     fn peer_auth_log_lines_name_the_cause() {
         assert_eq!(
             PeerAuthUnavailableLine(AuthDown::Filters(3)).to_string(),
             format!(
                 "install: peer authentication unavailable (3 of {} remote-input protections not running)",
-                crate::hooks::ONLINE_EXTRA.len()
+                crate::hooks::ONLINE_FILTERS
             )
         );
         assert_eq!(
@@ -644,29 +695,32 @@ mod tests {
     }
 
     #[test]
+    fn a_script_error_that_was_not_recorded_is_shown_with_its_message() {
+        assert_eq!(fatal_script_text(true, b"boom"), FATAL_SCRIPT_TEXT);
+        let text = fatal_script_text(false, b"bad\r\nopcode \xFF\x1B[0m");
+        assert_eq!(
+            text,
+            format!("{FATAL_SCRIPT_UNRECORDED_TEXT}bad  opcode \u{FFFD} [0m")
+        );
+        assert!(!text.contains("has been recorded"));
+        let long = fatal_script_text(false, &[0xE9; 2000]);
+        assert!(long.len() <= TEXT_MAX && long.starts_with(FATAL_SCRIPT_UNRECORDED_TEXT));
+    }
+
+    #[test]
     fn boxes_name_the_patch_folder_and_the_crash_log() {
         use contracts::files::{CRASH_LOG, DATA_DIR, TRACE_LOG};
-        let fatal = FATAL_SCRIPT_TEXT.to_str().unwrap();
+        let unrecorded = format!("{CRASH_LOG} in the {DATA_DIR} folder");
+        assert!(FATAL_SCRIPT_UNRECORDED_TEXT.contains(&unrecorded));
         assert!(
-            fatal.contains(&format!(
+            FATAL_SCRIPT_TEXT.contains(&format!(
                 "/Call of Duty Black Ops III/{DATA_DIR}/{CRASH_LOG}"
             )),
-            "{fatal}"
+            "{FATAL_SCRIPT_TEXT}"
         );
         assert!(
             DEGRADED_TAIL.contains(&format!("{TRACE_LOG} from the {DATA_DIR} folder")),
             "{DEGRADED_TAIL}"
-        );
-    }
-
-    #[test]
-    fn captions_are_kept() {
-        assert_eq!(CAPTION_C.to_str().unwrap(), CAPTION);
-        assert!(
-            FATAL_SCRIPT_TEXT
-                .to_str()
-                .unwrap()
-                .contains("has occurred in")
         );
     }
 }

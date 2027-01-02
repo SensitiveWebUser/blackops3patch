@@ -1,33 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use game_data::layout::netadr;
 use netauth::geometry::{SendFrame, Transport, frame_into, send_frame};
 use netauth::keys::ClassKey;
 use netauth::limits::{DG_SEND_BUF, FLAG, IM_BUF, IM_DATA_MAX, TRAILER};
 use netauth::session::{Class, Session};
 use netauth::trailer::{self, Ad, OpenError, Trailer};
-
-use crate::queue::NETADR_LEN;
-
-pub fn adr_type(adr: &[u8; NETADR_LEN]) -> Option<u32> {
-    adr.get(netadr::TYPE..)
-        .and_then(|b| b.first_chunk::<4>())
-        .map(|b| u32::from_le_bytes(*b))
-}
-
-/// `None` for loopback and unknown types, which are never sealed.
-pub fn transport_of(adr: &[u8; NETADR_LEN]) -> Option<Transport> {
-    match adr_type(adr)? {
-        netadr::TYPE_IP => Some(Transport::Ip),
-        netadr::TYPE_DEMONWARE => Some(Transport::Demonware),
-        _ => None,
-    }
-}
-
-pub fn is_loopback(adr: &[u8; NETADR_LEN]) -> bool {
-    adr_type(adr) == Some(netadr::TYPE_LOOPBACK)
-}
 
 /// Returns the sealed length, or `None` (no room on `t`, session cannot send, empty payload).
 pub fn seal_datagram(

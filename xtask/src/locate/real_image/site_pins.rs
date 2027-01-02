@@ -3,13 +3,12 @@
 
 use std::collections::HashSet;
 
-use game_data::addr;
+use game_data::addr::{self, Rva};
 use game_data::anchors::{TEXT_GLYPH_PARSER, TEXT_WRAP_PARSER};
 use game_data::exceptions::{REDIRECTS, RedirectAction};
 use game_data::patches::MEMORY_PATCHES;
 
-use super::shapes::{Pin, proved};
-use super::{Image, loaded, skip};
+use super::shapes::{Pin, captured, proved};
 
 const BY_KIND: &[&str] = &[
     "fault: movzx $kind,BYTE PTR [rax+$type]",
@@ -49,7 +48,6 @@ const CLIENT_LOOKUP: &[&str] = &[
 ];
 const KEEP_FIELD: &[&str] = &["mov _,rax"];
 
-/// Captures that must be the same in every clientfield row.
 const CLIENTFIELD_SHARED: &[&str] = &["lookup", "argument", "type", "offset", "shift", "mask"];
 
 fn clientfield_pins() -> Vec<Pin> {
@@ -625,7 +623,6 @@ fn hook_pins() -> Vec<Pin> {
 #[test]
 fn every_redirect_site_is_the_instruction_its_row_describes() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     proved(l, &img, &exception_pins());
     let rows = proved(l, &img, &clientfield_pins());
     for name in CLIENTFIELD_SHARED {
@@ -637,15 +634,73 @@ fn every_redirect_site_is_the_instruction_its_row_describes() {
 #[test]
 fn every_byte_patch_site_is_the_instruction_it_corrects() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     proved(l, &img, &patch_pins());
 }
 
 #[test]
 fn hooks_with_a_like_neighbour_are_the_right_one() {
     image_or_skip!(l, img);
-    img.require_supported().expect("not the supported build");
     proved(l, &img, &hook_pins());
+}
+
+#[test]
+fn a_pin_with_a_wrong_value_is_refused() {
+    const FORMAT: &str = "\x15'sl' client command received with %i parameters";
+    const OTHER: &str = "\x15'sl' client command received with %i parameterz";
+    image_or_skip!(l, img);
+    let holds = |pin: &Pin| captured(l, &img, pin).is_ok();
+    for mut pin in [clientfield_pins(), exception_pins(), patch_pins()]
+        .into_iter()
+        .flatten()
+    {
+        assert!(holds(&pin), "a pin does not hold as written");
+        for i in 0..pin.sites.len() {
+            let (name, site) = pin.sites[i];
+            pin.sites[i].1 = Rva(site.0 + 1);
+            assert!(!holds(&pin), "0x{:X}: {name} matched one byte on", site.0);
+            pin.sites[i].1 = site;
+        }
+    }
+
+    let count = || {
+        Pin::of(
+            "'sl' argument count",
+            addr::SL_FIX_COM_ERROR_2,
+            &["cmp ecx,$count", "..", "lea r9,[rip:$format]"],
+        )
+    };
+    let read = || {
+        Pin::of(
+            "glob length",
+            addr::READGLOB_MOVZX_PROTECT,
+            &["cmp $len,$room", "..", "mov r8d,$room", "..", "call $read"],
+        )
+    };
+    for (what, right, wrong) in [
+        ("name", count().naming(FORMAT), count().naming(OTHER)),
+        (
+            "string",
+            count().strings(&[("format", FORMAT)]),
+            count().strings(&[("format", OTHER)]),
+        ),
+        (
+            "value",
+            count()
+                .strings(&[("format", FORMAT)])
+                .shows(&[("count", 3)]),
+            count()
+                .strings(&[("format", FORMAT)])
+                .shows(&[("count", 4)]),
+        ),
+        (
+            "address",
+            read().given(&[("read", addr::MSG_READ_DATA)]),
+            read().given(&[("read", Rva(addr::MSG_READ_DATA.0 + 1))]),
+        ),
+    ] {
+        assert!(holds(&right), "the right {what} was refused");
+        assert!(!holds(&wrong), "the wrong {what} matched");
+    }
 }
 
 #[test]
@@ -671,7 +726,6 @@ fn every_redirect_and_patch_site_is_pinned() {
 #[test]
 fn an_entry_without_a_proof_is_named_by_no_instruction() {
     image_or_skip!(img);
-    img.require_supported().expect("not the supported build");
     let entry = addr::NAME_0;
     let bytes = game_data::layout::player::NAME_CAPACITY as u32;
     let wanted: HashSet<u32> = (entry.0..entry.0 + bytes).collect();

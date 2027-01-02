@@ -21,7 +21,6 @@ pub enum Configure {
     Busy,
 }
 
-#[derive(Clone)]
 pub struct PrsCopy {
     pub pw_gen: u32,
     pub mode: Mode,
@@ -84,6 +83,26 @@ struct Inner {
     next_gen: u32,
 }
 
+impl Inner {
+    fn current(&self) -> PrsCopy {
+        self.cur
+            .as_ref()
+            .map_or_else(|| Gen::initial().copy(), Gen::copy)
+    }
+
+    fn by_gen(&self, pw_gen: u32) -> Option<PrsCopy> {
+        match self.cur.as_ref() {
+            Some(c) if c.pw_gen == pw_gen => return Some(c.copy()),
+            None if pw_gen == 0 => return Some(Gen::initial().copy()),
+            _ => {}
+        }
+        self.prev
+            .as_ref()
+            .filter(|p| p.pw_gen == pw_gen)
+            .map(Gen::copy)
+    }
+}
+
 pub struct PrsState {
     inner: RwLock<Inner>,
     unavailable: AtomicBool,
@@ -103,11 +122,11 @@ impl PrsState {
         }
     }
 
-    pub fn configure(&self, pw: Option<&[u8]>, now_ms: u64) -> Configure {
+    pub fn configure(&self, pw: &[u8], now_ms: u64) -> Configure {
         if self.is_unavailable() {
             return Configure::Refused;
         }
-        let prs = pw.map_or(&[][..], |p| clean_value(p, PASSWORD_MAX));
+        let prs = clean_value(pw, PASSWORD_MAX);
         let mut bytes = Zeroizing::new(Vec::with_capacity(prs.len()));
         bytes.extend_from_slice(prs);
         let Some(mut inner) = self.try_write_bounded() else {
@@ -140,28 +159,23 @@ impl PrsState {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn current(&self) -> Option<PrsCopy> {
-        let inner = self.try_read()?;
-        Some(
-            inner
-                .cur
-                .as_ref()
-                .map_or_else(|| Gen::initial().copy(), Gen::copy),
-        )
+        self.try_read().map(|i| i.current())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn by_gen(&self, pw_gen: u32) -> Option<PrsCopy> {
+        self.try_read()?.by_gen(pw_gen)
+    }
+
+    /// The remembered generation if it is still kept (`true`), else the current one, from one
+    /// read: `None` means the lock is busy, never that the generation is gone.
+    pub fn remembered_or_current(&self, remembered: Option<u32>) -> Option<(PrsCopy, bool)> {
         let inner = self.try_read()?;
-        match inner.cur.as_ref() {
-            Some(c) if c.pw_gen == pw_gen => return Some(c.copy()),
-            None if pw_gen == 0 => return Some(Gen::initial().copy()),
-            _ => {}
-        }
-        inner
-            .prev
-            .as_ref()
-            .filter(|p| p.pw_gen == pw_gen)
-            .map(Gen::copy)
+        let kept = remembered.and_then(|g| inner.by_gen(g));
+        let is_remembered = kept.is_some();
+        Some((kept.unwrap_or_else(|| inner.current()), is_remembered))
     }
 
     pub fn has_password(&self) -> bool {
@@ -177,9 +191,8 @@ impl PrsState {
         inner.prev = None;
     }
 
-    /// Hands `set` the previous then the current generation, with their change times (idempotent),
-    /// and returns the current one; `None` means retry later. The caller holds the session table's
-    /// lock, which comes before this one.
+    /// Calls `set` with the previous, then the current generation and their change times. Returns
+    /// the current one, or `None` to retry later. Call it with the session table's lock held.
     pub fn sync_sessions(&self, mut set: impl FnMut(u32, u64)) -> Option<u32> {
         let inner = self.try_read()?;
         if let Some(p) = &inner.prev {
@@ -252,7 +265,7 @@ mod tests {
     #[test]
     fn set_makes_old_current_previous() {
         let s = PrsState::new();
-        assert_eq!(s.configure(Some(b"alpha"), 10), set(1));
+        assert_eq!(s.configure(b"alpha", 10), set(1));
         assert!(s.has_password());
         let c = cur(&s);
         assert_eq!(
@@ -262,7 +275,7 @@ mod tests {
         let p = s.by_gen(0).expect("generation 0 is now the previous one");
         assert_eq!((p.mode, p.prs()), (Mode::NoPassword, &b""[..]));
 
-        assert_eq!(s.configure(Some(b"beta"), 20), set(2));
+        assert_eq!(s.configure(b"beta", 20), set(2));
         assert_eq!(cur(&s).prs(), b"beta");
         assert_eq!(s.by_gen(1).expect("previous").prs(), b"alpha");
     }
@@ -270,8 +283,8 @@ mod tests {
     #[test]
     fn by_gen_returns_current_and_previous_only() {
         let s = PrsState::new();
-        s.configure(Some(b"a"), 1);
-        s.configure(Some(b"b"), 2);
+        s.configure(b"a", 1);
+        s.configure(b"b", 2);
         assert_eq!(s.by_gen(2).map(|c| c.pw_gen), Some(2));
         assert_eq!(s.by_gen(1).map(|c| c.pw_gen), Some(1));
         for g in [0, 3, u32::MAX] {
@@ -282,9 +295,9 @@ mod tests {
     #[test]
     fn third_change_drops_oldest() {
         let s = PrsState::new();
-        s.configure(Some(b"a"), 1);
-        s.configure(Some(b"b"), 2);
-        assert_eq!(s.configure(Some(b"c"), 3), set(3));
+        s.configure(b"a", 1);
+        s.configure(b"b", 2);
+        assert_eq!(s.configure(b"c", 3), set(3));
         assert!(s.by_gen(0).is_none());
         assert!(s.by_gen(1).is_none());
         assert_eq!(s.by_gen(2).expect("previous").prs(), b"b");
@@ -294,52 +307,52 @@ mod tests {
     #[test]
     fn clear_is_a_generation() {
         let s = PrsState::new();
-        s.configure(Some(b"a"), 1);
-        assert_eq!(s.configure(None, 2), Configure::Cleared { pw_gen: 2 });
+        s.configure(b"a", 1);
+        assert_eq!(s.configure(b"", 2), Configure::Cleared { pw_gen: 2 });
         assert!(!s.has_password());
         let c = cur(&s);
         assert_eq!((c.pw_gen, c.mode, c.len), (2, Mode::NoPassword, 0));
         assert_eq!(s.by_gen(1).expect("previous").prs(), b"a");
-        assert_eq!(s.configure(Some(b""), 3), Configure::Unchanged);
-        assert_eq!(s.configure(Some(b" \t"), 3), Configure::Unchanged);
+        assert_eq!(s.configure(b"", 3), Configure::Unchanged);
+        assert_eq!(s.configure(b" \t", 3), Configure::Unchanged);
     }
 
     #[test]
     fn same_bytes_unchanged() {
         let s = PrsState::new();
-        assert_eq!(s.configure(None, 1), Configure::Unchanged);
-        assert_eq!(s.configure(Some(b"pw"), 2), set(1));
-        assert_eq!(s.configure(Some(b"pw"), 3), Configure::Unchanged);
-        assert_eq!(s.configure(Some(b"  pw\r\n"), 4), Configure::Unchanged);
+        assert_eq!(s.configure(b"", 1), Configure::Unchanged);
+        assert_eq!(s.configure(b"pw", 2), set(1));
+        assert_eq!(s.configure(b"pw", 3), Configure::Unchanged);
+        assert_eq!(s.configure(b"  pw\r\n", 4), Configure::Unchanged);
         assert_eq!(cur(&s).pw_gen, 1);
         assert_eq!(
             s.by_gen(0).map(|c| c.mode),
             Some(Mode::NoPassword),
             "an unchanged call does not rotate"
         );
-        assert_eq!(s.configure(Some(b"PW"), 5), set(2));
+        assert_eq!(s.configure(b"PW", 5), set(2));
     }
 
     #[test]
     fn whitespace_and_nul_rules_as_before() {
         let s = PrsState::new();
-        s.configure(Some(b" \t pw word \x0b\x0c\r\n"), 1);
+        s.configure(b" \t pw word \x0b\x0c\r\n", 1);
         assert_eq!(cur(&s).prs(), b"pw word", "outer trim only");
-        s.configure(Some(b" pw \0 tail"), 2);
+        s.configure(b" pw \0 tail", 2);
         assert_eq!(cur(&s).prs(), b"pw", "cut at NUL, then trimmed");
-        s.configure(Some(b"\0pw"), 3);
+        s.configure(b"\0pw", 3);
         assert_eq!(cur(&s).mode, Mode::NoPassword, "a leading NUL is empty");
-        s.configure(Some("\u{a0}x".as_bytes()), 4);
+        s.configure("\u{a0}x".as_bytes(), 4);
         assert_eq!(cur(&s).prs(), "\u{a0}x".as_bytes());
 
         let long = [b'a'; PASSWORD_MAX + 7];
-        s.configure(Some(&long), 5);
+        s.configure(&long, 5);
         let c = cur(&s);
         assert_eq!(c.len, PASSWORD_MAX, "capped");
         assert!(c.prs().iter().all(|&b| b == b'a'));
         let mut padded = vec![b' '; 5];
         padded.extend_from_slice(&[b'b'; PASSWORD_MAX]);
-        s.configure(Some(&padded), 6);
+        s.configure(&padded, 6);
         assert_eq!(cur(&s).len, PASSWORD_MAX);
         assert!(cur(&s).prs().iter().all(|&b| b == b'b'));
     }
@@ -347,14 +360,14 @@ mod tests {
     #[test]
     fn unavailable_refuses_configure() {
         let s = PrsState::new();
-        s.configure(Some(b"a"), 1);
-        s.configure(Some(b"b"), 2);
+        s.configure(b"a", 1);
+        s.configure(b"b", 2);
         s.mark_unavailable();
         assert!(s.current().is_none());
         assert!(s.by_gen(1).is_none() && s.by_gen(2).is_none());
         assert!(!s.has_password());
-        assert_eq!(s.configure(Some(b"c"), 3), Configure::Refused);
-        assert_eq!(s.configure(None, 3), Configure::Refused);
+        assert_eq!(s.configure(b"c", 3), Configure::Refused);
+        assert_eq!(s.configure(b"", 3), Configure::Refused);
         assert!(s.current().is_none());
         let inner = s.inner.read().unwrap_or_else(PoisonError::into_inner);
         assert!(inner.cur.is_none() && inner.prev.is_none());
@@ -363,9 +376,9 @@ mod tests {
     #[test]
     fn copy_debug_redacted() {
         let s = PrsState::new();
-        s.configure(Some(b"hunter2-secret"), 1);
+        s.configure(b"hunter2-secret", 1);
         let c = cur(&s);
-        let shown = format!("{c:?} {:?}", c.clone());
+        let shown = format!("{c:?}");
         assert!(!shown.contains("hunter2"), "{}", shown.len());
         assert!(!shown.contains("104, 117"), "no byte list");
         assert!(shown.contains("pw_gen: 1"));
@@ -378,16 +391,16 @@ mod tests {
     #[test]
     fn configure_never_blocks_readers() {
         let s = PrsState::new();
-        s.configure(Some(b"a"), 1);
+        s.configure(b"a", 1);
         let held = s.inner.read().unwrap_or_else(PoisonError::into_inner);
         let t = Instant::now();
-        let r = s.configure(Some(b"b"), 2);
+        let r = s.configure(b"b", 2);
         let took = t.elapsed();
         assert_eq!(r, Configure::Busy, "busy, not refused: the caller retries");
         assert!(took < Duration::from_secs(1), "{took:?}");
         assert_eq!(s.current().map(|c| c.pw_gen), Some(1));
         drop(held);
-        assert_eq!(s.configure(Some(b"b"), 3), set(2));
+        assert_eq!(s.configure(b"b", 3), set(2));
 
         let w = s.inner.write().unwrap_or_else(PoisonError::into_inner);
         assert!(s.current().is_none());
@@ -396,12 +409,46 @@ mod tests {
     }
 
     #[test]
+    fn a_remembered_generation_is_never_swapped_for_the_current_one_when_busy() {
+        let s = PrsState::new();
+        s.configure(b"old", 1);
+        s.configure(b"new", 2);
+        let pick = |g| s.remembered_or_current(g).map(|(c, kept)| (c.pw_gen, kept));
+        assert_eq!(pick(Some(1)), Some((1, true)));
+        assert_eq!(pick(Some(0)), Some((2, false)));
+        assert_eq!(pick(None), Some((2, false)));
+        let done = AtomicBool::new(false);
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    drop(s.hold_for_test());
+                    std::hint::spin_loop();
+                }
+            });
+            let (mut busy, mut read, mut swapped) = (0, 0, 0);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(500)
+                || ((busy == 0 || read == 0) && start.elapsed() < Duration::from_secs(30))
+            {
+                match pick(Some(1)) {
+                    None => busy += 1,
+                    Some((1, true)) => read += 1,
+                    Some(_) => swapped += 1,
+                }
+            }
+            done.store(true, Ordering::Release);
+            assert_eq!(swapped, 0);
+            assert!(busy > 0 && read > 0, "{busy} {read}");
+        });
+    }
+
+    #[test]
     fn copy_is_independent_of_later_changes() {
         let s = PrsState::new();
-        s.configure(Some(b"first"), 1);
+        s.configure(b"first", 1);
         let c = cur(&s);
-        s.configure(Some(b"second"), 2);
-        s.configure(Some(b"third"), 3);
+        s.configure(b"second", 2);
+        s.configure(b"third", 3);
         assert_eq!(c.prs(), b"first");
     }
 
@@ -412,13 +459,13 @@ mod tests {
         assert!(s.sync_sessions(|g, at| k.push((g, at))).is_some());
         assert_eq!(k, [(0, 0)]);
 
-        s.configure(Some(b"a"), 100);
+        s.configure(b"a", 100);
         let mut k = Vec::new();
         assert!(s.sync_sessions(|g, at| k.push((g, at))).is_some());
         assert_eq!(k, [(0, 0), (1, 100)]);
 
-        s.configure(None, 250);
-        s.configure(Some(b"b"), 400);
+        s.configure(b"", 250);
+        s.configure(b"b", 400);
         let mut k = Vec::new();
         assert!(s.sync_sessions(|g, at| k.push((g, at))).is_some());
         assert_eq!(k, [(2, 250), (3, 400)]);
@@ -437,29 +484,16 @@ mod tests {
 
     #[test]
     fn sync_into_the_session_table_is_repeatable() {
-        use netauth::handshake::{Established, Role, SessionKeys};
-        use netauth::keys::ClassKey;
+        use netauth::handshake::Established;
         use netauth::session::{Kind, SessionTable};
 
         const PEER: u64 = 0x0110_0001_0000_0042;
         const STRANGER: u64 = 0x0110_0001_0000_0043;
-        let k = |b: u8| ClassKey::from_bytes([b; 16]);
-        let est = Established {
-            role: Role::Initiator,
-            peer: PEER,
-            idx_local: 7,
-            idx_peer: 9,
-            keys: SessionKeys {
-                dg_send: k(1),
-                dg_recv: k(2),
-                im_send: k(3),
-                im_recv: k(4),
-            },
-        };
+        let est = Established::for_test(PEER, 7, 9, [1, 2, 3, 4].map(|b| [b; 16]));
 
         let s = PrsState::new();
         let mut t = SessionTable::new();
-        s.configure(Some(b"a"), 5);
+        s.configure(b"a", 5);
         assert!(s.sync_sessions(|g, at| t.set_password_gen(g, at)).is_some());
         t.install(est, 1, Kind::Member, 6).expect("installed");
         assert_eq!(t.remembered_gen(PEER, 7), Some(1));
@@ -469,7 +503,7 @@ mod tests {
         assert!(s.sync_sessions(|g, at| t.set_password_gen(g, at)).is_some());
         assert_eq!(t.remembered_gen(PEER, 8), Some(1));
 
-        s.configure(Some(b"b"), 10);
+        s.configure(b"b", 10);
         assert!(s.sync_sessions(|g, at| t.set_password_gen(g, at)).is_some());
         assert!(s.sync_sessions(|g, at| t.set_password_gen(g, at)).is_some());
         assert_eq!(t.remembered_gen(PEER, 11), Some(1));

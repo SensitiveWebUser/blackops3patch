@@ -34,6 +34,7 @@ pub trait ChatBuffer {
     fn terminate(&mut self, i: usize);
 }
 
+#[cfg(test)]
 impl ChatBuffer for [u8] {
     fn capacity(&self) -> usize {
         self.len()
@@ -78,10 +79,8 @@ pub fn filter_chat_entry<B: ChatBuffer + ?Sized>(
 }
 
 const CHAT_NOT_IN_LOBBY: u8 = 0;
-const CHAT_CLASSES: [&str; 1] = ["chat-sender-not-in-lobby"];
-
-pub fn chat_class(code: u8) -> Option<&'static str> {
-    activity::named(&CHAT_CLASSES, code)
+crate::protections::class_names! {
+    pub fn chat_class => ["chat-sender-not-in-lobby"];
 }
 
 /// Reads only `buf[..min(result, cub)]`; writes at most one NUL past it. Returns `result`
@@ -130,7 +129,7 @@ fn must_replace(c: u8, next: Option<u8>) -> bool {
         b'^' | b'%' => true,
         b'$' => next == Some(b'('),
         b'[' => next == Some(b'{'),
-        _ => !(0x20..=0x7E).contains(&c),
+        _ => !(b' '..=b'~').contains(&c),
     }
 }
 

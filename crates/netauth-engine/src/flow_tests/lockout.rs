@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 
 use netauth::handshake::{HsMsg, RejectReason};
-use netauth::limits::HS_TIMEOUT_MS;
+use netauth::limits::{HS_PENDING_INIT, HS_TIMEOUT_MS};
 
 use crate::class::PeerAuthClass;
 use crate::driver::{Ensure, FailKind};
@@ -17,8 +17,7 @@ use crate::testkit::{A, B, T0, drain_jobs};
 
 #[test]
 fn rate_limited_init_fires_and_locked_out_peer_gets_busy() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let b = Side::new(test_engine!(with_prs), B);
+    let [a, b] = sides!(A, B);
     a.password(b"right");
     b.password(b"wrong");
     for i in 0..FAILS {
@@ -26,47 +25,25 @@ fn rate_limited_init_fires_and_locked_out_peer_gets_busy() {
         assert_eq!(a.ensure(B, now), Ensure::Started);
         settle(&[&a, &b], now, &all);
     }
-    assert_eq!(
-        b.env
-            .fires
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|c| **c == PeerAuthClass::HandshakeConfirm)
-            .count(),
-        FAILS as usize
-    );
+    assert_eq!(fired(&b, PeerAuthClass::HandshakeConfirm), FAILS as usize);
     let after = T0 + FAILS * 1500;
     assert_eq!(a.ensure(B, after), Ensure::Refused(Refusal::LocalLockout));
     a.password_at(b"wrong", after);
     assert_eq!(a.ensure(B, after), Ensure::Started);
     let busy = Mutex::new(0);
     settle(&[&a, &b], after, &|p| {
-        if let Packet::Im { data, .. } = p
-            && p.hs_kind() == Some(REJECT)
-            && matches!(
-                HsMsg::decode(data),
-                Ok(HsMsg::Reject {
-                    reason: RejectReason::Busy,
-                    ..
-                })
-            )
-        {
-            *busy.lock().unwrap() += 1;
-        }
+        *busy.lock().unwrap() += usize::from(busy_reject(p));
         true
     });
     assert_eq!(*busy.lock().unwrap(), 1);
-    assert!(
-        b.env
-            .fires
-            .lock()
-            .unwrap()
-            .contains(&PeerAuthClass::HandshakeRate)
-    );
+    assert!(fired(&b, PeerAuthClass::HandshakeRate) > 0);
     assert_eq!(
         a.env.failed.lock().unwrap().last(),
         Some(&(FailKind::Rejected(RejectReason::Busy), false))
+    );
+    assert_eq!(
+        a.env.story_of(B).last(),
+        Some(&Event::Rejected(RejectWhy::PeerBusy))
     );
 }
 
@@ -113,18 +90,13 @@ const _: () = assert!((FAILS - 1) * ATTEMPT_GAP < netauth::limits::CONFIRM_FAIL_
 
 #[test]
 fn silent_host_after_confirm_is_blocked() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let h = Side::new(test_engine!(with_prs), B);
+    let [a, h] = sides!(A, B);
     for k in 0..FAILS {
         guess_without_accept(&a, &h, T0 + k * ATTEMPT_GAP, false, None);
     }
-    assert!(
-        a.env
-            .failed
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|f| f.0 == FailKind::NoAnswer)
+    assert_eq!(
+        *a.env.failed.lock().unwrap(),
+        [(FailKind::NoAnswer, false); FAILS as usize]
     );
     assert_eq!(
         a.ensure(B, T0 + FAILS * ATTEMPT_GAP),
@@ -143,8 +115,7 @@ fn silent_host_after_confirm_is_blocked() {
 
 #[test]
 fn busy_reject_after_confirm_is_blocked() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let h = Side::new(test_engine!(with_prs), B);
+    let [a, h] = sides!(A, B);
     for k in 0..FAILS {
         guess_without_accept(
             &a,
@@ -166,8 +137,7 @@ fn busy_reject_after_confirm_is_blocked() {
 
 #[test]
 fn hint_started_handshakes_count_toward_the_block() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let h = Side::new(test_engine!(with_prs), B);
+    let [a, h] = sides!(A, B);
     established(&a, &h, T0);
     prove(&a, &h, T0);
     let later = T0 + 20_000;
@@ -182,8 +152,7 @@ fn hint_started_handshakes_count_toward_the_block() {
 
 #[test]
 fn successful_handshake_clears_the_guess_count() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let h = Side::new(test_engine!(with_prs), B);
+    let [a, h] = sides!(A, B);
     let gap = 1500;
     for k in 0..FAILS - 1 {
         guess_without_accept(&a, &h, T0 + k * gap, false, Some(RejectReason::Busy));
@@ -200,8 +169,7 @@ fn successful_handshake_clears_the_guess_count() {
 
 #[test]
 fn local_lockout_is_reported() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let h = Side::new(test_engine!(with_prs), B);
+    let [a, h] = sides!(A, B);
     a.e.mark_join_target(B);
     for k in 0..FAILS {
         guess_without_accept(&a, &h, T0 + k * ATTEMPT_GAP, false, None);
@@ -217,14 +185,34 @@ fn local_lockout_is_reported() {
         *a.env.failed.lock().unwrap(),
         [(FailKind::TooManyAttempts, true)]
     );
-    assert!(
-        a.env
-            .refusals
-            .lock()
-            .unwrap()
-            .contains(&Refusal::LocalLockout)
-    );
-    assert!(!a.env.refusals.lock().unwrap().contains(&Refusal::LocalBusy));
+    assert!(refused(&a, Refusal::LocalLockout) > 0);
+    assert_eq!(refused(&a, Refusal::LocalBusy), 0);
+}
+
+#[test]
+fn a_refused_send_is_counted_once() {
+    let once = |a: &Side, to: u64, t: u64, why: Refusal| {
+        for im in [true, false] {
+            a.env.refusals.lock().unwrap().clear();
+            let sent = if im {
+                a.send_im(to, b"x", t)
+            } else {
+                a.send_dg(to, &[0x10, 1], t)
+            };
+            assert_eq!(sent, Sent::Refused(why));
+            assert_eq!(*a.env.refusals.lock().unwrap(), [why], "im: {im}");
+        }
+    };
+    let [a, h, full] = sides!(A, B, A);
+    for k in 0..FAILS {
+        guess_without_accept(&a, &h, T0 + k * ATTEMPT_GAP, false, None);
+    }
+    once(&a, B, T0 + FAILS * ATTEMPT_GAP, Refusal::LocalLockout);
+    once(&a, 0, T0 + FAILS * ATTEMPT_GAP, Refusal::LocalBusy);
+    for peer in 0..HS_PENDING_INIT as u64 {
+        assert_eq!(full.ensure(B + 1 + peer, T0), Ensure::Started);
+    }
+    once(&full, B, T0, Refusal::LocalBusy);
 }
 
 #[test]
@@ -235,9 +223,7 @@ fn malformed_reply_is_not_a_guess() {
         assert_eq!(a.ensure(B, t), Ensure::Started, "attempt {k}");
         drain_jobs(a.e);
         a.flush(t);
-        let Some(Packet::Im { data, .. }) = a.env.take_out().pop() else {
-            panic!()
-        };
+        let (_, data) = only_im(&a);
         let Ok(HsMsg::Init { idx_i, .. }) = HsMsg::decode(&data) else {
             panic!()
         };
@@ -257,8 +243,7 @@ fn malformed_reply_is_not_a_guess() {
 
 #[test]
 fn deferred_ensure_refused_drops_the_queue_instead_of_stalling() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let h = Side::new(test_engine!(with_prs), B);
+    let [a, h] = sides!(A, B);
     let n = netauth::limits::RATE_INIT_PER_PEER as u64;
     for k in 0..n {
         guess_without_accept(&a, &h, T0 + k * 10, false, Some(RejectReason::Busy));
@@ -296,8 +281,7 @@ fn deferred_ensure_refused_drops_the_queue_instead_of_stalling() {
 
 #[test]
 fn busy_host_holds_the_joiner_at_the_first_lockout() {
-    let a = Side::new(test_engine!(with_prs), A);
-    let h = Side::new(test_engine!(with_prs), B);
+    let [a, h] = sides!(A, B);
     let gap = 1500;
     let mut t = T0;
     for _ in 0..3 {

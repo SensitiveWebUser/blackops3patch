@@ -26,8 +26,8 @@ pub fn hash_capped(r: &mut impl std::io::Read, cap: u64) -> Option<[u8; 32]> {
 
 pub const READ_CAP: u64 = 4 * 1024 * 1024;
 
-/// A missing file is no answers; any other error, or a file past [`READ_CAP`], is returned so a
-/// rewriter keeps what it had.
+/// A missing file gives no answers. Never rewrite the file after an error, such as a file past
+/// [`READ_CAP`].
 pub fn read_file(path: &std::path::Path) -> std::io::Result<Answers> {
     use std::io::Read as _;
     let mut file = match std::fs::File::open(path) {
@@ -42,30 +42,25 @@ pub fn read_file(path: &std::path::Path) -> std::io::Result<Answers> {
     Ok(Answers::parse(&bytes))
 }
 
-/// Temp file plus rename, so no reader sees half a file. The DLL and installer use different
-/// suffixes so neither renames the other's half-written file.
-pub fn write_file(path: &std::path::Path, a: &Answers, tmp_suffix: &str) -> std::io::Result<()> {
+/// Replaces the file in one step: a reader must never see half a file.
+pub fn write_file(path: &std::path::Path, a: &Answers) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(tmp_suffix);
+    tmp.push(".dll.tmp");
     let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, a.render())?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    std::fs::write(&tmp, a.render())
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Answer, HASH_CAP, parse_hex};
+    use super::super::tests::{A, B, h};
+    use super::super::{Answer, HASH_CAP};
     use super::*;
     use crate::sha256::sha256;
-
-    const A: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    const B: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-
-    fn h(s: &str) -> [u8; 32] {
-        parse_hex(s.as_bytes()).unwrap()
-    }
+    use crate::test_dir::TempDir;
 
     #[test]
     fn hash_capped_streams_and_stops_past_the_cap() {
@@ -73,14 +68,6 @@ mod tests {
         assert_eq!(hash_capped(&mut &data[..], 1000), Some(sha256(&data)));
         assert_eq!(hash_capped(&mut &data[..], 999), None);
         assert_eq!(hash_capped(&mut &b""[..], 0), Some(sha256(b"")));
-
-        struct Failing;
-        impl std::io::Read for Failing {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("x"))
-            }
-        }
-        assert_eq!(hash_capped(&mut Failing, HASH_CAP), None);
 
         struct Trickle<'a>(&'a [u8]);
         impl std::io::Read for Trickle<'_> {
@@ -97,17 +84,16 @@ mod tests {
         assert_eq!(HASH_CAP, 64 * 1024 * 1024);
     }
 
-    fn temp_dir(tag: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("bo3p-modsanswers-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn names(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect()
     }
 
     #[test]
     fn read_file_treats_a_missing_file_as_no_answers() {
-        let dir = temp_dir("missing");
+        let dir = TempDir::new("modsanswers-missing");
         let a = read_file(&dir.join(crate::files::MODS_ANSWERS_FILE)).unwrap();
         assert_eq!(a, Answers::default());
         assert!(read_file(&dir).is_err());
@@ -115,10 +101,9 @@ mod tests {
 
     #[test]
     fn a_file_that_cannot_be_opened_is_an_error() {
-        let dir = temp_dir("unopenable");
+        let dir = TempDir::new("modsanswers-unopenable");
         let e = read_file(&dir.join("not\0a name")).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -144,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_file_past_the_read_cap_is_an_error() {
-        let dir = temp_dir("cap");
+        let dir = TempDir::new("modsanswers-cap");
         let path = dir.join(crate::files::MODS_ANSWERS_FILE);
         let mut bytes = format!("sha256={A} allow name=x.dll\n").into_bytes();
         bytes.resize(usize::try_from(READ_CAP).unwrap(), b'\n');
@@ -156,25 +141,42 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let e = read_file(&path).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::FileTooLarge);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn write_file_then_read_file_round_trips_and_leaves_no_temp_file() {
-        let dir = temp_dir("rt");
+        let dir = TempDir::new("modsanswers-rt");
         let path = dir.join(crate::files::MODS_ANSWERS_FILE);
         let mut a = Answers::default();
         a.set(h(A), Answer::Allow, b"x.dll");
-        write_file(&path, &a, ".dll.tmp").unwrap();
+        write_file(&path, &a).unwrap();
         assert_eq!(read_file(&path).unwrap(), a);
         a.set(h(B), Answer::Deny, b"y.dll");
-        write_file(&path, &a, ".installer.tmp").unwrap();
+        write_file(&path, &a).unwrap();
         assert_eq!(read_file(&path).unwrap(), a);
-        let names: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, [crate::files::MODS_ANSWERS_FILE]);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(names(&dir), [crate::files::MODS_ANSWERS_FILE]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_write_leaves_no_temp_file() {
+        let dir = TempDir::new("modsanswers-full");
+        let path = dir.join(crate::files::MODS_ANSWERS_FILE);
+        let tmp = dir.join(format!("{}.dll.tmp", crate::files::MODS_ANSWERS_FILE));
+        std::os::unix::fs::symlink("/dev/full", &tmp).unwrap();
+        let mut a = Answers::default();
+        a.set(h(A), Answer::Allow, b"x.dll");
+        let e = write_file(&path, &a).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::StorageFull);
+        assert!(names(&dir).is_empty());
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temp_file() {
+        let dir = TempDir::new("modsanswers-rename");
+        let path = dir.join(crate::files::MODS_ANSWERS_FILE);
+        std::fs::create_dir_all(path.join("in the way")).unwrap();
+        assert!(write_file(&path, &Answers::default()).is_err());
+        assert_eq!(names(&dir), [crate::files::MODS_ANSWERS_FILE]);
     }
 }

@@ -10,7 +10,6 @@ pub enum GameBuild {
 pub struct Fingerprint {
     pub build: GameBuild,
     pub label: &'static str,
-    /// The Steam build that first shipped this exe. Shown to people, never compared.
     pub steam_build: u32,
     pub time_date_stamp: u32,
     pub size_of_image: [u32; 2],
@@ -26,7 +25,6 @@ pub const FINGERPRINTS: [Fingerprint; 1] = [Fingerprint {
 
 pub const IMAGE_BASE: u64 = 0x1_4000_0000;
 
-/// EntryPoint is not compared: only TimeDateStamp plus retail or dump SizeOfImage.
 pub fn identify(time_date_stamp: u32, size_of_image: u32) -> Option<GameBuild> {
     FINGERPRINTS
         .iter()

@@ -3,27 +3,16 @@
 
 use core::ffi::CStr;
 
-use blackops3patch::net::info::{Packager, info_response_safe, lobby_hosts};
+use blackops3patch::net::info_response::{info_response_safe, lobby_hosts};
+use blackops3patch::net::packager::Packager;
 use blackops3patch::net::scratch::struct_for;
+use blackops3patch::protections::Decision;
 use blackops3patch::protections::net::lobby_inspect::inspect_with;
-use blackops3patch::protections::{Decision, Telemetry};
 use game_data::layout::{MUTABLE_CLIENT_INFO_SIZE, info_response, join_party, lobby_state};
 use game_data::netproto::lobby_mode;
 use game_data::netproto::msg_type::{HOST_HEARTBEAT, JOIN_PARTY, LOBBY_STATE, LOBBY_STATE_GAME};
 
 use crate::run::Target;
-
-pub struct Quiet;
-
-impl Telemetry for Quiet {
-    fn now_ms(&self) -> u64 {
-        0
-    }
-    fn log(&self, _: logging::Level, _: core::fmt::Arguments<'_>) {}
-    fn may_log(&self) -> bool {
-        false
-    }
-}
 
 struct Message<'a> {
     from: Source<'a>,
@@ -216,18 +205,19 @@ pub const LOBBY: Target = Target {
     ],
     max_len: 4096,
     gate_runs: 3_000,
-    run: lobby,
+    run: |b| {
+        lobby(b);
+    },
 };
 
-fn lobby(b: &[u8]) {
-    let Some((&ty, b)) = b.split_first() else {
-        return;
-    };
+/// The message, when the inspector lets it pass.
+fn lobby(b: &[u8]) -> Option<Message<'_>> {
+    let (&ty, b) = b.split_first()?;
     let ty = TYPES[usize::from(ty) % TYPES.len()];
     let (size, cleared) = struct_for(ty).unwrap();
     let mut m = Message::new(Source::Bytes(b), size, cleared, true);
     if inspect_with(&mut m, ty).is_some() {
-        return;
+        return None;
     }
     let slots = join_party::MAX_MEMBERS;
     match ty {
@@ -252,24 +242,30 @@ fn lobby(b: &[u8]) {
             }
         }
     }
+    Some(m)
 }
 
 pub const INFO_RESPONSE: Target = Target {
     name: "info-response",
     seeds: || {
+        const ONES: &[u8] = &[1; info_response::LOBBY.len()];
+        const TWOS: &[u8] = &[2; info_response::LOBBY.len()];
         vec![
             vec![1, 1, 1, 0],
-            [&[1, 1, 1, 1, 1, 0, 0, 1, 1, 1][..], &[1; 9], &[0, 0]].concat(),
-            [&[1, 1, 1, 1, 1, 1][..], &[1; 9], &[1, 1], &[2; 9], &[0, 0]].concat(),
+            [&[1, 1, 1, 1, 1, 0, 0, 1, 1, 1][..], ONES, &[0, 0]].concat(),
+            [&[1, 1, 1, 1, 1, 1][..], ONES, &[1, 1], TWOS, &[0, 0]].concat(),
         ]
     },
     dict: &[],
     max_len: 128,
     gate_runs: 50_000,
-    run: info,
+    run: |b| {
+        info(b);
+    },
 };
 
-fn info(b: &[u8]) {
+/// The message, when the check lets it pass.
+fn info(b: &[u8]) -> Option<Message<'_>> {
     let size = info_response::SIZE;
     let mut m = Message::new(Source::Bytes(b), size, size, false);
     let rc = info_response_safe(&mut m, |_| Decision::Continue);
@@ -281,5 +277,43 @@ fn info(b: &[u8]) {
     for (c, host) in lobby_hosts(&m).into_iter().enumerate() {
         let at = info_response::LOBBY0 + c * info_response::LOBBY_STRIDE;
         assert!(host == 0 || m.byte(at + info_response::IS_VALID) != 0);
+    }
+    (rc == 0).then_some(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn elements_of_a_whole_read(m: Option<Message<'_>>) -> usize {
+        let m = m.expect("the seed must pass");
+        assert!(!m.ended && matches!(m.from, Source::Bytes([])));
+        m.elements
+    }
+
+    #[test]
+    fn the_full_lobby_seeds_pass_as_bytes() {
+        let seeds = (LOBBY.seeds)();
+        let per_type = seeds.chunks_exact(seeds.len() / TYPES.len());
+        let got: Vec<Vec<usize>> = per_type
+            .map(|s| {
+                s[..4]
+                    .iter()
+                    .map(|s| elements_of_a_whole_read(lobby(s)))
+                    .collect()
+            })
+            .collect();
+        let want = [[18; 4], [36; 4], [54, 270, 36, 270], [18; 4]];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn the_info_response_seeds_pass() {
+        let seeds = (INFO_RESPONSE.seeds)();
+        let got: Vec<usize> = seeds
+            .iter()
+            .map(|s| elements_of_a_whole_read(info(s)))
+            .collect();
+        assert_eq!(got, [0, 4, 3]);
     }
 }

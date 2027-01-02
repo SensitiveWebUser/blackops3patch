@@ -16,7 +16,7 @@ pub use sys::hk_lobby_client_disconnect;
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use crate::net::carried_member::carried_xuid_filter;
+    use crate::net::carried_member::{filter_carried, live_session_has_member};
     use crate::net::host_disconnect::package_parse;
     use crate::protections::{LiveTelemetry, sites};
     use core::ffi::c_void;
@@ -28,20 +28,15 @@ mod sys {
         sender: u64,
         lm: *mut c_void,
     ) {
-        let Some(original) = CLIENT_DISCONNECT.original() else {
-            return;
-        };
-        let _ = carried_xuid_filter(
-            sender,
-            || {
-                crate::net::msg::parse_copy::<{ host_disconnect::SIZE }, _>(lm, |p| {
-                    package_parse(p)
-                })
-            },
-            crate::net::carried_member::live_session_has_member,
-            |i| sites::client_disconnect(i, &LiveTelemetry),
-            // SAFETY: trampoline call with the game's own arguments.
-            || unsafe { original(controller, from, sender, lm) },
-        );
+        // SAFETY: the game's own arguments.
+        unsafe {
+            filter_carried::<{ host_disconnect::SIZE }, _>(
+                &CLIENT_DISCONNECT,
+                (controller, from, sender, lm),
+                |p| package_parse(p),
+                live_session_has_member,
+                |i| sites::client_disconnect(i, &LiveTelemetry),
+            );
+        }
     }
 }

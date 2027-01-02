@@ -6,7 +6,8 @@ pub const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 
 macro_rules! forwarders {
     ($( $name:ident ( $($arg:ident : $ty:ty),* $(,)? ); )*) => {
-        pub const FORWARDED: [(&str, usize); 12] = [
+        #[cfg(test)]
+        const FORWARDED: [(&str, usize); 12] = [
             $( (stringify!($name), 0 $(+ { let _ = stringify!($arg); 1 })*) ),*
         ];
 
@@ -29,7 +30,7 @@ macro_rules! forwarders {
                         let real = unsafe {
                             core::mem::transmute::<usize, unsafe extern "system" fn($($ty),*) -> i32>(addr)
                         };
-                        // SAFETY: same arguments, same contract as our caller's.
+                        // SAFETY: the caller passes what the system export of this name accepts.
                         unsafe { real($($arg),*) }
                     }
                     None => E_FAIL,

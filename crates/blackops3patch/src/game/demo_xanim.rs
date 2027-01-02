@@ -55,12 +55,12 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protections::recording::switch;
     use crate::protections::steam::demo_xanim_cap::DEMO_MAX_XANIMS;
-    use crate::protections::{CountOnly, Lock, Mode, Stage, Switch, sanitized};
+    use crate::protections::{CountOnly, Mode, sanitized};
 
     fn run(count: Option<i32>, mode: Mode) -> bool {
-        let sw = Switch::new("STEAM-021", Stage::Beta, Mode::Enforce, Lock::Free);
-        let _ = sw.set(mode);
+        let sw = switch("STEAM-021", mode);
         let mut ran = false;
         let added = demo_xanim_filter(count, |f| sanitized(&sw, f, &CountOnly), || ran = true);
         assert_eq!(added, ran);
@@ -89,16 +89,5 @@ mod tests {
     #[test]
     fn an_unreadable_count_calls_the_original() {
         assert!(run(None, Mode::Enforce));
-    }
-
-    #[test]
-    fn the_registered_switch_skips_at_the_cap() {
-        let mut ran = false;
-        let added = demo_xanim_filter(
-            Some(DEMO_MAX_XANIMS),
-            |f| sanitized(&crate::protections::registry::STEAM_021, f, &CountOnly),
-            || ran = true,
-        );
-        assert!(!added && !ran);
     }
 }

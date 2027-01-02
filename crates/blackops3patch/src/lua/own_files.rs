@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use core::ffi::c_void;
+use std::path::{Path, PathBuf};
 
 use contracts::files::{CONF_FILE, DATA_DIR, PATCH_DLL, PROXY_BACKUP, PROXY_DLL};
 
 use crate::hooks::Hook;
+use crate::lua::LuaCFn;
 use crate::lua::io_open::{Parts, absolute, is_patch_name, parts_below, verbatim};
 use crate::protections::steam::io_open::Access;
 use crate::protections::steam::own_files::OwnFilesClass;
 
-pub type HksLuaFn = unsafe extern "system" fn(*mut c_void) -> i32;
-
-pub static HKS_PROFILE_MEMORY_STATS_HOOK: Hook<HksLuaFn> = Hook::new(
+pub static HKS_PROFILE_MEMORY_STATS_HOOK: Hook<LuaCFn> = Hook::new(
     "hkHks_ProfileMemoryStats",
     game_data::addr::HKS_PROFILE_MEMORY_STATS,
 )
 .protective();
-pub static HKS_PROFILE_GRAPH_HEAP_HOOK: Hook<HksLuaFn> = Hook::new(
+pub static HKS_PROFILE_GRAPH_HEAP_HOOK: Hook<LuaCFn> = Hook::new(
     "hkHks_ProfileGraphHeap",
     game_data::addr::HKS_PROFILE_GRAPH_HEAP,
 )
@@ -89,11 +88,12 @@ fn plain_name(name: &str) -> String {
     name.trim_end_matches(['.', ' ']).to_lowercase()
 }
 
-/// A named pipe has instances, so even looking at one can take a script's connection away.
+/// Whether `full` names a pipe. Never open one to look at it.
 fn is_pipe(full: &str) -> bool {
     let p = full.replace('/', "\\").to_ascii_lowercase();
     let rest = p
         .strip_prefix(r"\\?\unc\")
+        .or_else(|| p.strip_prefix(r"\\.\unc\"))
         .or_else(|| p.strip_prefix(r"\\"))
         .unwrap_or_default();
     rest.split('\\').nth(1) == Some("pipe")
@@ -131,7 +131,7 @@ impl<D: Disk> Own<'_, D> {
 
     fn holds(&self, folder: &Found, name: &str) -> bool {
         let data = self.id(&self.data());
-        let patch = self.id(&format!("{}\\", self.patch.trim_end_matches('\\')));
+        let patch = self.id(&self.path(""));
         if [data, patch]
             .iter()
             .flatten()
@@ -155,7 +155,13 @@ impl<D: Disk> Own<'_, D> {
         false
     }
 
-    /// A second name of one of the patch's files: only a file with several has one.
+    /// Whether the folder `path` is in, followed through links, makes it one of the patch's files.
+    fn lands_in_own(&self, path: &str) -> bool {
+        split_last(path)
+            .is_some_and(|(up, name)| self.disk.find(&up).is_some_and(|d| self.holds(&d, name)))
+    }
+
+    /// Whether `f` is a second name of one of the patch's files.
     fn is_hard_link(&self, f: &Found) -> bool {
         f.links > 1
             && self
@@ -171,8 +177,7 @@ impl<D: Disk> Own<'_, D> {
             .any(|n| self.id(&self.path(n)) == Some(f.id))
             || self.id(&self.conf()) == Some(f.id)
             || self.is_hard_link(f)
-            || split_last(&f.path)
-                .is_some_and(|(up, name)| self.disk.find(&up).is_some_and(|d| self.holds(&d, name)))
+            || self.lands_in_own(&f.path)
     }
 
     fn write(&self, path: &str, full: Option<&str>) -> Option<OwnFilesClass> {
@@ -189,9 +194,7 @@ impl<D: Disk> Own<'_, D> {
         let own = match found {
             Some(f) => self.owns(&f),
             None if self.disk.exists_unfollowed(path) => return Some(OwnFilesClass::Unresolved),
-            None => split_last(without_stream(full)).is_some_and(|(up, name)| {
-                self.disk.find(&up).is_some_and(|d| self.holds(&d, name))
-            }),
+            None => self.lands_in_own(without_stream(full)),
         };
         own.then_some(OwnFilesClass::Write)
     }
@@ -240,6 +243,20 @@ pub fn judge(
     }
 }
 
+/// As `judge`. Without a known folder of its own the patch keeps its files in the working folder.
+pub fn judge_in(
+    disk: &impl Disk,
+    dll_dir: Option<&Path>,
+    cwd: impl FnOnce() -> Option<PathBuf>,
+    path: Option<&str>,
+    access: Option<Access>,
+) -> Option<OwnFilesClass> {
+    match dll_dir.map(Path::to_path_buf).or_else(cwd) {
+        Some(patch) => judge(disk, &patch.to_string_lossy(), path, access),
+        None => Some(OwnFilesClass::Unresolved),
+    }
+}
+
 #[cfg(windows)]
 pub use sys::{hk_hks_profile_graph_heap, hk_hks_profile_memory_stats};
 #[cfg(windows)]
@@ -248,21 +265,19 @@ pub(super) use sys::{refuses_argument, refuses_open};
 #[cfg(windows)]
 mod sys {
     use super::*;
+    use crate::lua::ansi::file_path_to_string;
     use crate::lua::io_open::{MODE_CAP, access_of, name_argument, read_c_string};
     use crate::mem::ProbedMemory;
     use crate::protections::steam::own_files::{OwnFilesInput, own_files};
     use crate::protections::{Decision, LiveTelemetry};
-    use std::ffi::OsString;
+    use core::ffi::c_void;
     use std::fs::{File, OpenOptions};
-    use std::os::windows::ffi::OsStringExt;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Globalization::{CP_ACP, CP_OEMCP, MultiByteToWideChar};
     use windows_sys::Win32::Storage::FileSystem::{
-        AreFileApisANSI, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType,
-        GetFinalPathNameByHandleW,
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+        GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW,
     };
 
     pub(super) struct LiveDisk;
@@ -336,36 +351,17 @@ mod sys {
         }
     }
 
-    fn decode(bytes: &[u8]) -> Option<String> {
-        if bytes.is_empty() {
-            return Some(String::new());
-        }
-        let len = i32::try_from(bytes.len()).ok()?;
-        // SAFETY: no arguments.
-        let page = if unsafe { AreFileApisANSI() } != 0 {
-            CP_ACP
-        } else {
-            CP_OEMCP
-        };
-        let mut wide = vec![0u16; bytes.len().checked_mul(2)?];
-        let cap = i32::try_from(wide.len()).ok()?;
-        // SAFETY: `bytes` is readable for `len` bytes and `wide` writable for `cap` units.
-        let got =
-            unsafe { MultiByteToWideChar(page, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), cap) };
-        let got = usize::try_from(got).ok().filter(|&n| n > 0)?;
-        Some(
-            OsString::from_wide(wide.get(..got)?)
-                .to_string_lossy()
-                .into_owned(),
-        )
-    }
-
     fn refuses(path: usize, access: Option<Access>) -> bool {
-        let path = read_c_string(&ProbedMemory, path, PATH_CAP).and_then(|p| decode(&p));
-        let Some(patch) = crate::paths::dll_dir() else {
-            return false;
-        };
-        let refused = judge(&LiveDisk, &patch.to_string_lossy(), path.as_deref(), access);
+        let path =
+            read_c_string(&ProbedMemory, path, PATH_CAP).and_then(|p| file_path_to_string(&p));
+        let cwd = || std::env::current_dir().ok();
+        let refused = judge_in(
+            &LiveDisk,
+            crate::paths::dll_dir(),
+            cwd,
+            path.as_deref(),
+            access,
+        );
         own_files(&OwnFilesInput { refused }, &LiveTelemetry) == Decision::Block
     }
 
@@ -391,7 +387,7 @@ mod sys {
         pub fn hk_hks_profile_graph_heap(state: *mut c_void) -> i32 => graph_heap_gate
     }
 
-    fn profile_gate(state: usize, hook: &Hook<HksLuaFn>) -> usize {
+    fn profile_gate(state: usize, hook: &Hook<LuaCFn>) -> usize {
         if refuses_argument(state, Access::Write) {
             return 0;
         }
@@ -409,18 +405,14 @@ mod sys {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::hooks::Slot;
         use crate::lua::io_open::{HKS_IO_FILE_OPEN_HOOK, hk_hks_io_file_open};
         use core::ffi::{CStr, c_char};
-        use std::path::PathBuf;
 
-        struct Folder(PathBuf);
+        struct Folder(crate::test_dir::TempDir);
 
         impl Folder {
             fn new(name: &str) -> Self {
-                let dir =
-                    std::env::temp_dir().join(format!("bo3p-own-{name}-{}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&dir);
+                let dir = crate::test_dir::TempDir::new(&format!("own-{name}"));
                 std::fs::create_dir_all(dir.join(r"game\blackops3patch\old")).unwrap();
                 std::fs::create_dir_all(dir.join(r"game\mods")).unwrap();
                 std::fs::create_dir_all(dir.join("other")).unwrap();
@@ -440,12 +432,6 @@ mod sys {
             }
             fn judge(&self, path: &str, access: Access) -> Option<OwnFilesClass> {
                 judge(&LiveDisk, &self.at("game"), Some(path), Some(access))
-            }
-        }
-
-        impl Drop for Folder {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
             }
         }
 
@@ -515,8 +501,7 @@ mod sys {
             }
         }
 
-        /// A junction, or under Wine, which cannot make one, a Unix link. Wine names a file by the path
-        /// used to open it, so there only a link to a folder itself is recognised, not to one deeper in.
+        /// Makes a junction, or a Unix link under Wine. Returns whether it worked.
         fn folder_link(link: &str, to: &str) -> bool {
             if std::process::Command::new("cmd")
                 .args(["/c", "mklink", "/J", link, to])
@@ -563,6 +548,7 @@ mod sys {
             let d = Folder::new("link");
             let (a, b) = (d.at(r"other\j"), d.at(r"other\k"));
             if !folder_link(&a, &d.at("game")) || !folder_link(&b, &d.at(r"game\blackops3patch")) {
+                assert!(std::env::var_os("WINEPREFIX").is_some(), "no folder links");
                 eprintln!("skipped: no folder links here");
                 return;
             }
@@ -590,7 +576,8 @@ mod sys {
             // SAFETY: `wide` is NUL-terminated and `buf` is writable for its length.
             let got = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), 1024) } as usize;
             let s = String::from_utf16(buf.get(..got)?).ok()?;
-            (s.contains('~')).then_some(s)
+            let name = s.rsplit('\\').next()?;
+            name.contains('~').then_some(s)
         }
 
         #[test]
@@ -598,6 +585,7 @@ mod sys {
             let d = Folder::new("short");
             let conf = d.at(r"game\blackops3patch\blackops3patch.conf");
             let Some(short) = short_path(&conf) else {
+                assert!(std::env::var_os("CI").is_none(), "no short names");
                 eprintln!("skipped: no short names here");
                 return;
             };
@@ -619,13 +607,6 @@ mod sys {
             }
         }
 
-        #[test]
-        fn bytes_that_are_not_text_still_decode() {
-            assert_eq!(decode(b"").as_deref(), Some(""));
-            assert_eq!(decode(b"a.txt").as_deref(), Some("a.txt"));
-            assert!(decode(b"dsound.dll\x81\xff").is_some_and(|s| s.starts_with("dsound.dll")));
-        }
-
         unsafe extern "system" fn path_len(
             path: *const c_char,
             _mode: *const c_char,
@@ -639,8 +620,7 @@ mod sys {
 
         #[test]
         fn a_refused_open_reaches_the_game_as_an_empty_name() {
-            // SAFETY: a function of the hook's own signature stands in for the trampoline.
-            unsafe { HKS_IO_FILE_OPEN_HOOK.publish(path_len as *mut c_void) };
+            let _original = HKS_IO_FILE_OPEN_HOOK.stand_in(path_len);
             let own = crate::paths::dll_dir().unwrap().join("dsound.dll");
             let own = std::ffi::CString::new(own.to_str().unwrap()).unwrap();
             let call = |p: &CStr, m: &CStr| {
@@ -655,24 +635,12 @@ mod sys {
             assert_eq!(call(c"bo3p-other.txt", c"w"), 15);
         }
 
-        fn state(name: &[u8]) -> Vec<u64> {
-            use game_data::layout::lua;
-            let mut words = vec![0u64; 512];
-            let state = words.as_mut_ptr() as usize;
-            let (stack, string) = (
-                words[64..].as_mut_ptr() as usize,
-                words[128..].as_mut_ptr() as usize,
-            );
-            // SAFETY: every write is inside `words`, which is far longer than any part of it.
-            let put = |at: usize, b: &[u8]| unsafe {
-                core::ptr::copy_nonoverlapping(b.as_ptr(), at as *mut u8, b.len());
-            };
-            put(state + lua::STATE_BASE, &stack.to_le_bytes());
-            put(state + lua::STATE_TOP, &(stack + 16).to_le_bytes());
-            put(stack, &lua::OBJECT_STRING.to_le_bytes());
-            put(stack + lua::OBJECT_VALUE, &string.to_le_bytes());
-            put(string + lua::STRING_BYTES, name);
-            words
+        fn state(name: &[u8]) -> Vec<u8> {
+            use game_data::layout::lua::OBJECT_STRING;
+            let mut bytes = vec![0u8; 0x1000];
+            let at = bytes.as_ptr() as usize;
+            crate::lua::io_open::put_lua_state(&mut bytes, at, 1, OBJECT_STRING, name);
+            bytes
         }
 
         unsafe extern "system" fn seven(_state: *mut c_void) -> i32 {
@@ -688,15 +656,14 @@ mod sys {
             for (hook, detour) in [
                 (
                     &HKS_PROFILE_MEMORY_STATS_HOOK,
-                    hk_hks_profile_memory_stats as HksLuaFn,
+                    hk_hks_profile_memory_stats as LuaCFn,
                 ),
                 (
                     &HKS_PROFILE_GRAPH_HEAP_HOOK,
-                    hk_hks_profile_graph_heap as HksLuaFn,
+                    hk_hks_profile_graph_heap as LuaCFn,
                 ),
             ] {
-                // SAFETY: a function of the hook's own signature stands in for the trampoline.
-                unsafe { hook.publish(seven as *mut c_void) };
+                let _original = hook.stand_in(seven);
                 // SAFETY: both states outlive the calls; the stand-in reads nothing.
                 let (refused, ran) = unsafe {
                     (

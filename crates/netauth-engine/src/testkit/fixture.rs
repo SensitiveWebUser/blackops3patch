@@ -5,16 +5,18 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Mutex, PoisonError};
 
 use game_data::layout::netadr;
-use netauth::addrbook::AdrKey;
+use netauth::addrbook::{AdrKey, Owner, Source};
+use netauth::handshake::{Established, HsMsg, RejectReason, Role};
+use netauth::limits::{CTL_DG, CTL_MARKER};
 use netauth::session::{Kind, SessionState};
 
+use crate::adr::NETADR_LEN;
 use crate::class::PeerAuthClass;
 use crate::driver::{Ensure, FailKind};
 use crate::engine::{Engine, Env, HS_IM_TYPE, Inbound, OpenFail, Quiet, Reply, Sent, Tally};
 use crate::event::{Event, Nick, PacketCount};
 use crate::locks::held_count;
 use crate::prs::PrsState;
-use crate::queue::NETADR_LEN;
 use crate::refusal::Refusal;
 use crate::testkit::{T0, drain_jobs, splitmix_fill};
 use crate::worker::Rng;
@@ -53,29 +55,25 @@ pub const REJECT: u8 = 5;
 
 pub const DW: u64 = 1 << 40;
 
-fn kind_of(x: u64) -> u32 {
-    if x & DW != 0 {
+pub fn adr(x: u64) -> [u8; NETADR_LEN] {
+    let kind = if x & DW != 0 {
         netadr::TYPE_DEMONWARE
     } else {
         netadr::TYPE_IP
-    }
+    };
+    raw((x as u32).swap_bytes(), 3074, kind)
 }
 
-pub fn adr(x: u64) -> [u8; NETADR_LEN] {
+pub fn raw(ip: u32, port: u16, ty: u32) -> [u8; NETADR_LEN] {
     let mut a = [0u8; NETADR_LEN];
-    a[..4].copy_from_slice(&(x as u32).to_le_bytes());
-    a[4..6].copy_from_slice(&3074u16.to_le_bytes());
-    a[8..12].copy_from_slice(&kind_of(x).to_le_bytes());
+    a[netadr::IP..][..4].copy_from_slice(&ip.to_be_bytes());
+    a[netadr::PORT..][..2].copy_from_slice(&port.to_le_bytes());
+    a[netadr::TYPE..][..4].copy_from_slice(&ty.to_le_bytes());
     a
 }
 
 pub fn adr_key(x: u64) -> AdrKey {
-    let a = adr(x);
-    let kind = kind_of(x);
-    let mut bytes = [0u8; 12];
-    let n = if kind == netadr::TYPE_IP { 6 } else { 4 };
-    bytes[..n].copy_from_slice(&a[..n]);
-    AdrKey { kind, bytes }
+    crate::adr::adr_key(&adr(x)).unwrap()
 }
 
 #[derive(Clone, Copy)]
@@ -124,8 +122,11 @@ pub struct TestEnv {
     pub story_lost: AtomicU32,
     pub counts: Mutex<Vec<(Nick, PacketCount)>>,
     pub failed: Mutex<Vec<(FailKind, bool)>>,
+    pub failed_peers: Mutex<Vec<u64>>,
+    pub failed_late: Mutex<Vec<u64>>,
     pub sends: AtomicUsize,
     pub im_ok: AtomicBool,
+    pub dg_ok: AtomicBool,
     pub netsrcs: Mutex<Vec<i32>>,
     pub password_changes: AtomicUsize,
     pub got_im: Mutex<Vec<(u64, u8, Vec<u8>)>>,
@@ -134,6 +135,7 @@ pub struct TestEnv {
     pub quiet: Mutex<Vec<Quiet>>,
     pub opens: AtomicUsize,
     pub rng_fails: AtomicBool,
+    pub on_game_send: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub glue: Glue,
 }
 
@@ -150,8 +152,11 @@ impl TestEnv {
             story_lost: AtomicU32::new(0),
             counts: Mutex::new(Vec::new()),
             failed: Mutex::new(Vec::new()),
+            failed_peers: Mutex::new(Vec::new()),
+            failed_late: Mutex::new(Vec::new()),
             sends: AtomicUsize::new(0),
             im_ok: AtomicBool::new(true),
+            dg_ok: AtomicBool::new(true),
             netsrcs: Mutex::new(Vec::new()),
             password_changes: AtomicUsize::new(0),
             got_im: Mutex::new(Vec::new()),
@@ -160,12 +165,20 @@ impl TestEnv {
             quiet: Mutex::new(Vec::new()),
             opens: AtomicUsize::new(0),
             rng_fails: AtomicBool::new(false),
+            on_game_send: Mutex::new(None),
             glue: Glue::TEST,
         }
     }
 
     pub fn take_out(&self) -> Vec<Packet> {
         std::mem::take(&mut *self.out.lock().unwrap())
+    }
+
+    fn game_send(&self) {
+        let f = self.on_game_send.lock().unwrap().take();
+        if let Some(f) = f {
+            f();
+        }
     }
 
     pub fn started(&self, initiator: bool) -> usize {
@@ -212,6 +225,9 @@ impl Env for TestEnv {
             im_type,
             data: data.to_vec(),
         });
+        if im_type != HS_IM_TYPE {
+            self.game_send();
+        }
         self.im_ok.load(Ordering::Relaxed)
     }
 
@@ -224,7 +240,8 @@ impl Env for TestEnv {
             adr: *adr,
             data: data.to_vec(),
         });
-        true
+        self.game_send();
+        self.dg_ok.load(Ordering::Relaxed)
     }
 
     fn is_member(&self, peer: u64) -> bool {
@@ -268,8 +285,12 @@ impl Env for TestEnv {
         self.counts.lock().unwrap().push((peer, c));
     }
 
-    fn failed(&self, why: FailKind, join_target: bool, _now_ms: u64) {
+    fn failed(&self, peer: u64, why: FailKind, join_target: bool, current: bool, _now_ms: u64) {
         assert_eq!(held_count(), 0);
+        if !current {
+            self.failed_late.lock().unwrap().push(peer);
+        }
+        self.failed_peers.lock().unwrap().push(peer);
         self.failed.lock().unwrap().push((why, join_target));
     }
 
@@ -318,7 +339,7 @@ impl Side {
     }
 
     pub fn password_at(&self, pw: &[u8], now: u64) -> u32 {
-        match self.prs.configure(Some(pw), now) {
+        match self.prs.configure(pw, now) {
             crate::prs::Configure::Set { pw_gen } | crate::prs::Configure::Cleared { pw_gen } => {
                 pw_gen
             }
@@ -363,6 +384,13 @@ impl Side {
             .send_datagram(self.local(), to, 0, &adr(to), None, payload, now, &self.env)
     }
 
+    /// Opens `wire` with no owner known to the game and an identity that always matches.
+    pub fn open_dg(&self, from: &AdrKey, wire: &mut [u8], now: u64) -> Result<usize, OpenFail> {
+        let (local, env) = (self.local(), &self.env);
+        self.e
+            .open_datagram(local, from, None, wire, now, env, &|_, _| true)
+    }
+
     pub fn receive(&self, p: Packet, now: u64) {
         match p {
             Packet::Im {
@@ -397,21 +425,25 @@ impl Side {
             },
             Packet::Dg { from, mut data, .. } => {
                 self.replay_held(now);
-                match self.e.open_datagram(
-                    self.local(),
-                    &adr_key(from),
-                    None,
-                    &mut data,
-                    now,
-                    &self.env,
-                    &|_, _| true,
-                ) {
+                match self.open_dg(&adr_key(from), &mut data, now) {
                     Ok(n) => self.env.got_dg.lock().unwrap().push(data[..n].to_vec()),
                     Err(OpenFail::Quiet(q)) => self.env.quiet.lock().unwrap().push(q),
                     Err(f) => self.env.open_fail.lock().unwrap().push(f),
                 }
                 self.replay_held(now);
             }
+        }
+    }
+
+    pub fn receive_all(&self, packets: impl IntoIterator<Item = Packet>, now: u64) {
+        for p in packets {
+            self.receive(p, now);
+        }
+    }
+
+    pub fn receive_via(&self, x: u64, packets: impl IntoIterator<Item = Packet>, now: u64) {
+        for p in packets {
+            self.receive(via(p, x), now);
         }
     }
 
@@ -454,6 +486,78 @@ impl Side {
     }
 }
 
+pub fn is_ctl(p: &Packet) -> bool {
+    matches!(p, Packet::Dg { data, .. } if data.len() == CTL_DG && data.starts_with(&CTL_MARKER))
+}
+
+pub fn via(p: Packet, x: u64) -> Packet {
+    match p {
+        Packet::Dg { adr, data, .. } => Packet::Dg { from: x, adr, data },
+        im => im,
+    }
+}
+
+pub fn refused(s: &Side, r: Refusal) -> usize {
+    s.env
+        .refusals
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|x| **x == r)
+        .count()
+}
+
+pub fn fired(s: &Side, c: PeerAuthClass) -> usize {
+    let fires = s.env.fires.lock().unwrap();
+    fires.iter().filter(|x| **x == c).count()
+}
+
+pub fn busy_reject(p: &Packet) -> bool {
+    let Packet::Im { data, .. } = p else {
+        return false;
+    };
+    p.hs_kind() == Some(REJECT)
+        && matches!(
+            HsMsg::decode(data),
+            Ok(HsMsg::Reject {
+                reason: RejectReason::Busy,
+                ..
+            })
+        )
+}
+
+/// The only datagram `s` has sent and nobody has taken.
+pub fn only_dg(s: &Side) -> Vec<u8> {
+    match <[Packet; 1]>::try_from(s.env.take_out()) {
+        Ok([Packet::Dg { data, .. }]) => data,
+        other => panic!("not one datagram: {other:?}"),
+    }
+}
+
+/// The only instant message `s` has sent and nobody has taken, with its type.
+pub fn only_im(s: &Side) -> (u8, Vec<u8>) {
+    match <[Packet; 1]>::try_from(s.env.take_out()) {
+        Ok([Packet::Im { im_type, data, .. }]) => (im_type, data),
+        other => panic!("not one message: {other:?}"),
+    }
+}
+
+/// Sends one datagram and returns it without the control datagrams beside it.
+pub fn game_dg(from: &Side, to: u64, payload: &[u8], now: u64) -> Packet {
+    assert_eq!(from.send_dg(to, payload, now), Sent::Sent(true));
+    let mut out = from.env.take_out();
+    out.retain(|p| !is_ctl(p));
+    match <[Packet; 1]>::try_from(out) {
+        Ok([p]) => p,
+        other => panic!("not one game datagram: {other:?}"),
+    }
+}
+
+pub fn ims(s: &Side) -> Vec<Vec<u8>> {
+    let mut g = s.env.got_im.lock().unwrap();
+    g.drain(..).map(|(_, _, d)| d).collect()
+}
+
 pub fn to_of(p: &Packet) -> u64 {
     match p {
         Packet::Im { to, .. } => *to,
@@ -477,13 +581,17 @@ pub fn deliver(sides: &[&Side], now: u64, keep: &dyn Fn(&Packet) -> bool) -> usi
             if !keep(&p) {
                 continue;
             }
-            let to = to_of(&p);
-            if let Some(d) = sides.iter().find(|d| d.local() as u32 == to as u32) {
-                d.receive(p, now);
-            }
+            hand_over(sides, p, now);
         }
     }
     moved
+}
+
+pub fn hand_over(sides: &[&Side], p: Packet, now: u64) {
+    let to = to_of(&p);
+    if let Some(s) = sides.iter().find(|s| s.local() as u32 == to as u32) {
+        s.receive(p, now);
+    }
 }
 
 pub fn settle(sides: &[&Side], now: u64, keep: &dyn Fn(&Packet) -> bool) {
@@ -518,8 +626,60 @@ pub fn no_alarms(s: &Side) {
     );
 }
 
+pub fn install_filler(
+    e: &Engine,
+    role: Role,
+    kind: Kind,
+    peer: u64,
+    (idx_local, idx_peer): (u32, u32),
+    key: u8,
+    now: u64,
+) {
+    let est = Established {
+        role,
+        ..Established::for_test(peer, idx_local, idx_peer, [[key; 16]; 4])
+    };
+    let mut t = e.sessions.try_lock().unwrap();
+    t.install(est, 0, kind, now).unwrap();
+}
+
+/// The peer and our index of filler session `i`.
+pub fn filler(kind: Kind, i: u32) -> (u64, u32) {
+    let q = u32::from(kind == Kind::Query) << 12;
+    (
+        0x0110_0001_0010_0000 + u64::from(i + q),
+        0x7000_0000 + i + q,
+    )
+}
+
+/// Installs `n` filler sessions, each with its own peer.
+pub fn fill(side: &Side, kind: Kind, n: usize, now: u64) {
+    for i in 0..n as u32 {
+        let (peer, idx_local) = filler(kind, i);
+        let idx = (idx_local, 0x7100_0000 + i);
+        install_filler(side.e, Role::Responder, kind, peer, idx, i as u8, now);
+    }
+}
+
+pub fn agreed(a: &Side, b: &Side) -> bool {
+    match (a.live(b.local()), b.live(a.local())) {
+        (Some(x), Some(y)) => (x.0, x.1) == (y.1, y.0),
+        _ => false,
+    }
+}
+
+pub fn owner(s: &Side, x: u64) -> Owner {
+    s.e.addr.try_lock().unwrap().owner(&adr_key(x))
+}
+
 pub fn knows_adr(s: &Side, peer: u64) -> bool {
-    s.e.addr.try_lock().unwrap().owner(&adr_key(peer)).xuid() == Some(peer)
+    owner(s, peer).xuid() == Some(peer)
+}
+
+/// Writes `peer` into the book as the owner of `x`'s address.
+pub fn learn(s: &Side, x: u64, peer: u64, src: Source, now: u64) {
+    let mut book = s.e.addr.try_lock().unwrap();
+    book.learn(adr_key(x), peer, src, now);
 }
 
 pub fn bind(a: &Side, b: &Side, now: u64) {
@@ -579,15 +739,7 @@ pub fn hint(a: &Side, peer: u64, now: u64) {
     let mut f = vec![0x10, 0, 0, 0];
     f.extend_from_slice(&0x6EEE_EEEEu32.to_le_bytes());
     f.extend_from_slice(&[1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
-    let _ = a.e.open_datagram(
-        a.local(),
-        &adr_key(peer),
-        None,
-        &mut f,
-        now,
-        &a.env,
-        &|_, _| true,
-    );
+    let _ = a.open_dg(&adr_key(peer), &mut f, now);
 }
 
 pub struct Held {

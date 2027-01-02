@@ -10,8 +10,9 @@
 use contracts::game_build::GameBuild;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
-use game_data::arxan::{self as data, Collection, RegionInfo, messages};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use game_data::arxan::{self as data, Collection, messages};
+use game_data::memory::RegionInfo;
+use std::sync::{Mutex, MutexGuard};
 
 pub trait CodeImage {
     fn base(&self) -> usize;
@@ -27,12 +28,6 @@ pub trait CodeImage {
 pub struct InstallError {
     pub message: String,
     pub supported_build: bool,
-}
-
-impl core::fmt::Display for InstallError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(&self.message)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +50,6 @@ impl SavedPatch {
 pub struct State {
     pub patches: Mutex<Vec<SavedPatch>>,
     pub active: AtomicBool,
-    pub external: AtomicBool,
     pub waiting_for_ready: AtomicBool,
 }
 
@@ -64,13 +58,12 @@ impl State {
         Self {
             patches: Mutex::new(Vec::new()),
             active: AtomicBool::new(false),
-            external: AtomicBool::new(false),
             waiting_for_ready: AtomicBool::new(false),
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<SavedPatch>> {
-        self.patches.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::state::locked(&self.patches)
     }
 
     // EXC-039: The game's integrity checks undoing the patch.
@@ -108,7 +101,6 @@ impl State {
         });
 
         if external_present(img, &ranges, collections) {
-            self.external.store(true, Ordering::Release);
             self.waiting_for_ready.store(false, Ordering::Release);
             self.active.store(true, Ordering::Release);
             return Ok(messages::EXTERNAL);
@@ -140,14 +132,13 @@ impl State {
             return Err(failed(String::from(messages::INCOMPLETE)));
         }
 
-        self.external.store(false, Ordering::Release);
         self.waiting_for_ready.store(true, Ordering::Release);
         self.active.store(true, Ordering::Release);
         Ok(messages::APPLIED)
     }
 
     // EXC-040: Integrity checks that return while the game loads.
-    /// After the ready signal, re-write every reverted site. A failed write leaves `waiting` set.
+    /// After the ready signal, writes every reverted site again. A failed write leaves it pending.
     pub fn maintain(&self, img: &impl CodeImage) {
         if !self.maintenance_pending() || !img.ready_signal_set() {
             return;
@@ -156,23 +147,20 @@ impl State {
         if !self.active.load(Ordering::Acquire) || !self.waiting_for_ready.load(Ordering::Acquire) {
             return;
         }
+        let mut pending = false;
         for p in patches.iter() {
             let mut now = [0u8; 8];
             let site = now.get_mut(..usize::from(p.len)).unwrap_or(&mut []);
             if img.read(p.at, site) && *site == *p.replacement() {
                 continue;
             }
-            if !img.write(p.at, p.replacement()) {
-                return;
-            }
+            pending |= !img.write(p.at, p.replacement());
         }
-        self.waiting_for_ready.store(false, Ordering::Release);
+        self.waiting_for_ready.store(pending, Ordering::Release);
     }
 
     pub fn maintenance_pending(&self) -> bool {
-        self.active.load(Ordering::Acquire)
-            && !self.external.load(Ordering::Acquire)
-            && self.waiting_for_ready.load(Ordering::Acquire)
+        self.active.load(Ordering::Acquire) && self.waiting_for_ready.load(Ordering::Acquire)
     }
 
     pub fn active(&self) -> bool {
@@ -188,23 +176,8 @@ impl Default for State {
 
 const SCAN_CHUNK: usize = 64 * 1024;
 
-fn find(img: &impl CodeImage, ranges: &[Range<usize>], pattern: &[u8]) -> Vec<usize> {
-    find_chunked(img, ranges, pattern, SCAN_CHUNK)
-}
-
-fn find_chunked(
-    img: &impl CodeImage,
-    ranges: &[Range<usize>],
-    pattern: &[u8],
-    chunk: usize,
-) -> Vec<usize> {
-    find_each(img, ranges, &[pattern], chunk)
-        .pop()
-        .unwrap_or_default()
-}
-
-/// One pass for several patterns. Chunks carry `longest - 1` extra bytes and keep only matches
-/// starting inside, so the result equals a whole-range scan (the exact counts depend on it).
+/// The addresses in `ranges` where each pattern matches, one list per pattern. A match that crosses
+/// a chunk edge is found once.
 fn find_each(
     img: &impl CodeImage,
     ranges: &[Range<usize>],
@@ -246,7 +219,9 @@ fn find_each(
 fn external_present(img: &impl CodeImage, ranges: &[Range<usize>], cs: &[Collection]) -> bool {
     let mut counts = [0usize; 3];
     for ((n, c), min) in counts.iter_mut().zip(cs).zip(data::EXTERNAL_THRESHOLDS) {
-        *n = find(img, ranges, c.patch).len();
+        *n = find_each(img, ranges, &[c.patch], SCAN_CHUNK)
+            .first()
+            .map_or(0, Vec::len);
         if *n < min {
             break;
         }
@@ -272,7 +247,7 @@ fn collect(
     for at in matches {
         let in_exec = img
             .query(at)
-            .is_some_and(|info| data::range_ok(&info, at, len, true));
+            .is_some_and(|info| data::range_ok(&info, at, len));
         if !in_exec {
             return Err(String::from(messages::OUTSIDE_EXEC));
         }
@@ -294,8 +269,8 @@ fn collect(
 #[cfg(windows)]
 pub mod live {
     use super::*;
-    use crate::mem::ProbedMemory;
-    use game_data::{MappedImage, Memory, MemoryExt};
+    use crate::mem::{ProbedMemory, image_at};
+    use game_data::{Memory, MemoryExt};
 
     pub struct LiveImage;
 
@@ -309,19 +284,12 @@ pub mod live {
         }
 
         fn size_of_image(&self) -> u32 {
-            let src = MappedImage {
-                mem: &ProbedMemory,
-                base: self.base(),
-            };
-            pe::header_ids_lenient(&src).map_or(0, |h| h.size_of_image)
+            game_data::build_detect::report_ids(&ProbedMemory, self.base())
+                .map_or(0, |h| h.size_of_image)
         }
 
         fn sections(&self) -> Vec<pe::Section> {
-            let src = MappedImage {
-                mem: &ProbedMemory,
-                base: self.base(),
-            };
-            pe::Pe::parse(&src, pe::Layout::Mapped)
+            pe::Pe::parse(&image_at(self.base()), pe::Layout::Mapped)
                 .map_or_else(|_| Vec::new(), |p| p.sections().to_vec())
         }
 
@@ -334,8 +302,9 @@ pub mod live {
         }
 
         fn write(&self, at: usize, bytes: &[u8]) -> bool {
-            // SAFETY: `at` is a patch site `collect` checked with `range_ok(require_exec)`.
-            unsafe { crate::mem::patch_code_checked(at, bytes) }
+            // SAFETY: `at` is a patch site `collect` checked with `range_ok`.
+            let written = unsafe { crate::mem::write_code(at, bytes) };
+            written == Some(true)
         }
 
         fn ready_signal_set(&self) -> bool {
@@ -534,7 +503,6 @@ mod tests {
         assert_eq!(img.at(10, 4), [0xC1, 0xC2, 0xA3, 0xA4]);
         assert!(s.active());
         assert!(s.maintenance_pending());
-        assert!(!s.external.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -557,6 +525,22 @@ mod tests {
         assert_eq!(
             e.message,
             "Arxan checksum pattern count mismatch: expected 2, found 1"
+        );
+        assert!(e.supported_build);
+        assert_eq!(img.writes.get(), 0);
+        assert!(s.lock().is_empty());
+        assert!(!s.active());
+    }
+
+    #[test]
+    fn a_count_that_is_too_high_fails_and_writes_nothing() {
+        let s = State::new();
+        let img = planted();
+        img.plant(150, P1);
+        let e = s.install_with(supported(), &img, &SMALL).unwrap_err();
+        assert_eq!(
+            e.message,
+            "Arxan checksum pattern count mismatch: expected 2, found 3"
         );
         assert!(e.supported_build);
         assert_eq!(img.writes.get(), 0);
@@ -644,7 +628,6 @@ mod tests {
         let s = State::new();
         assert_eq!(s.install(supported(), &img), Ok(messages::EXTERNAL));
         assert!(s.active());
-        assert!(s.external.load(Ordering::Relaxed));
         assert!(!s.maintenance_pending());
         assert_eq!(img.writes.get(), 0);
     }
@@ -691,18 +674,32 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_maintain_write_keeps_waiting() {
+    fn a_failed_maintain_write_is_tried_again_and_holds_up_no_other_site() {
         let s = State::new();
         let mut img = planted();
         s.install_with(supported(), &img, &SMALL).unwrap();
         img.plant(10, &[0xA1, 0xA2]);
+        img.plant(40, &[0xA1, 0xA2]);
         img.fail_write_at = Some(img.writes.get());
         img.ready.set(true);
         s.maintain(&img);
         assert!(s.maintenance_pending());
-        img.fail_write_at = None;
+        assert_eq!(img.at(10, 2), [0xA1, 0xA2]);
+        assert_eq!(img.at(40, 2), [0xC1, 0xC2]);
         s.maintain(&img);
+        assert_eq!(img.at(10, 2), [0xC1, 0xC2]);
         assert!(!s.maintenance_pending());
+    }
+
+    fn find_chunked(
+        img: &impl CodeImage,
+        ranges: &[Range<usize>],
+        pattern: &[u8],
+        chunk: usize,
+    ) -> Vec<usize> {
+        find_each(img, ranges, &[pattern], chunk)
+            .pop()
+            .unwrap_or_default()
     }
 
     #[test]
@@ -720,7 +717,10 @@ mod tests {
                 "chunk {chunk}"
             );
         }
-        assert_eq!(find(&img, core::slice::from_ref(&r), P1), want);
+        assert_eq!(
+            find_chunked(&img, core::slice::from_ref(&r), P1, SCAN_CHUNK),
+            want
+        );
         let img = FakeImage::new(16, 0);
         img.plant(6, &[1, 1, 1, 1]);
         let got = find_chunked(&img, core::slice::from_ref(&(BASE..BASE + 16)), &[1, 1], 8);
@@ -767,10 +767,11 @@ mod tests {
     #[test]
     fn the_scan_reads_in_bounded_chunks() {
         let img = FakeImage::new(4 * SCAN_CHUNK, 0);
-        let _ = find(
+        let _ = find_chunked(
             &img,
             core::slice::from_ref(&(BASE..BASE + 4 * SCAN_CHUNK)),
             P1,
+            SCAN_CHUNK,
         );
         assert_eq!(img.reads.get(), 4);
     }

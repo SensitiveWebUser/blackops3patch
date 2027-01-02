@@ -5,8 +5,8 @@ use game_data::layout::lobby_msg_fields::host_disconnect;
 
 use crate::hooks::Hook;
 use crate::net::carried_member::{HOST, SessionId};
-use crate::net::info::{Packager, walk};
 use crate::net::msg::LobbyMsgFn;
+use crate::net::packager::{Packager, walk};
 use crate::protections::Decision;
 use crate::protections::sites::HostDisconnectInput;
 
@@ -37,11 +37,7 @@ pub fn host_disconnect_filter(
         session_host,
         sender,
     };
-    let d = gate(&input);
-    if d == Decision::Continue {
-        original();
-    }
-    d
+    gate(&input).then(original)
 }
 
 pub static HOST_DISCONNECT: Hook<LobbyMsgFn> = Hook::new(
@@ -73,9 +69,12 @@ mod sys {
         let _ = host_disconnect_filter(
             sender,
             || {
-                crate::net::msg::parse_copy::<{ host_disconnect::SIZE }, _>(lm, |p| {
-                    package_parse(p)
-                })
+                // SAFETY: null, or the readable LobbyMsg the dispatcher passes its handler.
+                unsafe {
+                    crate::net::msg::parse_copy::<{ host_disconnect::SIZE }, _>(lm, |p| {
+                        package_parse(p)
+                    })
+                }
             },
             |t| live_session_id(EXPECTED_SENDER, t),
             |i| sites::host_disconnect(i, &LiveTelemetry),
@@ -90,7 +89,6 @@ mod tests {
     use super::*;
     use crate::protections::net::lobby_inspect::scripted::ScriptedPackager;
     use core::cell::Cell;
-    use proptest::prelude::*;
 
     const HOST: u64 = 0x0110_0000_0000_0001;
     const MEMBER: u64 = 0x0110_0000_0000_0002;
@@ -105,12 +103,20 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_field_is_a_failed_parse() {
-        let mut p = ScriptedPackager::new(&[false, true]);
-        assert_eq!(package_parse(&mut p), None);
-        assert_eq!(p.log, ["int lobbytype 0x0"]);
-        let mut p = ScriptedPackager::new(&[true, false]);
-        assert_eq!(package_parse(&mut p), None);
+    fn a_field_refused_on_the_copy_and_in_the_game_counts_once() {
+        use crate::net::scripted::behind_field_checks;
+        use crate::protections::once::LOBBY_MESSAGE;
+        use crate::protections::recording::{Recording, serial};
+        let _serial = serial();
+        let t = Recording::new();
+        for messages in 1..=2 {
+            LOBBY_MESSAGE.next();
+            for read in ["the copy", "the game's own"] {
+                let mut p = behind_field_checks(&[(0x0, 2)], &t);
+                assert_eq!(package_parse(&mut p), None, "{read}");
+                assert_eq!(t.total(), messages, "{read}");
+            }
+        }
     }
 
     fn run(
@@ -191,14 +197,5 @@ mod tests {
                 sender: MEMBER,
             })
         );
-    }
-
-    proptest! {
-        #[test]
-        fn package_parse_never_panics(results in prop::collection::vec(any::<bool>(), 0..8)) {
-            let holds =
-                crate::net::scripted::chain_parse_holds(&results, 2, |p| package_parse(p).is_some());
-            prop_assert!(holds);
-        }
     }
 }

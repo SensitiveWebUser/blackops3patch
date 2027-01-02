@@ -47,7 +47,7 @@ impl Protection for MemberCount {
         } else {
             return None;
         };
-        Some(Evidence { class, value: None })
+        Some(Evidence::of(class))
     }
 }
 
@@ -140,21 +140,31 @@ mod tests {
         assert!(!flagged(&field(c"", 99, true)));
     }
 
-    #[test]
-    fn net_034_switch_matches_id() {
-        assert_eq!(MemberCount::switch().id(), MemberCount::ID);
-    }
-
     proptest! {
         #[test]
-        fn net_034_inspect_never_panics(value in any::<i64>(), reading in any::<bool>(), bytes in prop::collection::vec(any::<u8>(), 0..64)) {
-            let text = CString::new(bytes.into_iter().filter(|b| *b != 0).collect::<Vec<u8>>())
-                .unwrap_or_default();
-            let _ = MemberCount::inspect(&PackageFieldInput {
-                key: &text,
-                value,
-                reading,
-            });
+        fn net_034_flags_iff_a_guarded_count_is_out_of_range(
+            (key, cap) in prop_oneof![
+                4 => (prop::sample::select(CAPS.to_vec()), any::<u64>()).prop_map(|((key, cap), upper)| {
+                    let mixed = key.iter().enumerate().map(|(i, b)| match upper >> (i % 64) & 1 {
+                        0 => *b,
+                        _ => b.to_ascii_uppercase(),
+                    });
+                    (mixed.collect::<Vec<u8>>(), Some(cap))
+                }),
+                1 => prop::collection::vec(1..=u8::MAX, 0..64).prop_map(|key| {
+                    let cap = CAPS.iter().find(|(k, _)| key.eq_ignore_ascii_case(k)).map(|c| c.1);
+                    (key, cap)
+                }),
+            ],
+            near in -2..=2i64,
+            anchor in prop::sample::select(vec![0, 1]),
+            far in prop::option::of(any::<i64>()),
+            reading in any::<bool>(),
+        ) {
+            let value = far.unwrap_or(anchor * cap.unwrap_or(0) + near);
+            let key = CString::new(key).unwrap();
+            let got = flagged(&PackageFieldInput { key: &key, value, reading });
+            prop_assert_eq!(got, reading && cap.is_some_and(|cap| !(0..=cap).contains(&value)));
         }
     }
 }

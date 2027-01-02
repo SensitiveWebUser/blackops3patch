@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use game_data::layout::netadr;
 use netauth::limits::{
     DG_QUEUE_PER_PEER, DG_QUEUE_SLOTS, DG_SEND_BUF, HS_TIMEOUT_MS, IM_BUF, IM_DATA_MAX,
     IM_QUEUE_SLOTS,
 };
 
-pub const NETADR_LEN: usize = netadr::SIZE;
+use crate::adr::NETADR_LEN;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum QueuePush {
@@ -17,7 +16,6 @@ pub enum QueuePush {
     TooLong,
 }
 
-#[derive(Clone)]
 pub struct DgSlot {
     pub peer: u64,
     pub netsrc: i32,
@@ -35,7 +33,6 @@ impl DgSlot {
     }
 }
 
-#[derive(Clone)]
 pub struct ImSlot {
     pub peer: u64,
     pub im_type: u8,
@@ -232,7 +229,7 @@ impl Queue<DgSlot, DG_QUEUE_SLOTS> {
 }
 
 impl Queue<ImSlot, IM_QUEUE_SLOTS> {
-    /// Never drops a waiting entry: a lost lobby message is worse than a refused send.
+    /// Never drops a waiting entry to make room: the push is refused.
     pub fn push(&mut self, peer: u64, im_type: u8, data: &[u8], now_ms: u64) -> QueuePush {
         self.put(peer, im_type, data, None, now_ms)
     }
@@ -377,6 +374,55 @@ mod tests {
         assert_eq!(q.pop_peer(5).unwrap().data(), &[0]);
         assert_eq!(q.pop_peer(5).unwrap().data(), &[1]);
         assert!(q.pop_peer(6).is_none());
+    }
+
+    #[test]
+    fn a_waiting_message_takes_the_oldest_copys_slot() {
+        let mut q = ImQueue::new();
+        for i in 0..IM_QUEUE_SLOTS as u8 {
+            q.push_copy(5, 0x68, &[i], 1, 0);
+        }
+        assert_eq!(q.push(6, 0x68, &[0xEE], 0), QueuePush::Queued);
+        assert_eq!(q.copies().count(), IM_QUEUE_SLOTS - 1);
+        assert_eq!(q.pop_peer(6).unwrap().data(), &[0xEE]);
+        assert!(q.none_waiting());
+        q.settle_copies(|_, _, _| Some(true));
+        assert_eq!(q.pop_peer(5).unwrap().data(), &[1], "copy 0 made room");
+    }
+
+    #[test]
+    fn a_copy_never_takes_a_waiting_messages_slot() {
+        let mut q = ImQueue::new();
+        for i in 0..IM_QUEUE_SLOTS as u8 {
+            assert_eq!(q.push(5, 0x68, &[i], 0), QueuePush::Queued);
+        }
+        q.push_copy(5, 0x68, &[0xFF], 1, 0);
+        assert_eq!(q.copies().count(), 0);
+        let held: Vec<u8> = std::iter::from_fn(|| q.pop_peer(5))
+            .map(|s| s.data()[0])
+            .collect();
+        assert!(held.into_iter().eq(0..IM_QUEUE_SLOTS as u8));
+    }
+
+    #[test]
+    fn a_copy_is_resent_dropped_or_kept_as_judged() {
+        let mut q = ImQueue::new();
+        for idx in 1..=3 {
+            q.push_copy(5, 0x68, &[idx as u8], idx, 100);
+        }
+        q.settle_copies(|peer, idx, at_ms| {
+            assert_eq!((peer, at_ms), (5, 100));
+            match idx {
+                1 => Some(true),
+                2 => Some(false),
+                _ => None,
+            }
+        });
+        let again = q.pop_peer(5).unwrap();
+        assert_eq!((again.data(), again.resend), (&[1][..], true));
+        assert!(q.pop_peer(5).is_none());
+        assert_eq!(q.copies().count(), 1);
+        assert_eq!(q.len(), 1);
     }
 
     #[test]

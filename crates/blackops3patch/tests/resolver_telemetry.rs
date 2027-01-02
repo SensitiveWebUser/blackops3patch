@@ -4,8 +4,8 @@
 use core::fmt::Arguments;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use blackops3patch::game::sys_error_format::RESOLVER_TELEMETRY;
-use blackops3patch::protections::Telemetry as _;
+use blackops3patch::game::sys_error_format::{RESOLVER_TELEMETRY, SysErrorFormatClass};
+use blackops3patch::protections::{Evidence, Telemetry as _, registry, sanitized};
 use logging::Level;
 
 struct Reached(AtomicU32);
@@ -36,6 +36,11 @@ fn resolver_telemetry_counts_but_never_logs() {
     logging::info!("the log works");
     assert_eq!(REACHED.0.load(Relaxed), 1);
     assert!(RESOLVER_TELEMETRY.may_log());
+    let found = Some(Evidence::of(SysErrorFormatClass::ErrorTextAsFormat));
+    assert!(sanitized(&registry::STEAM_030, found, &RESOLVER_TELEMETRY));
+    assert_eq!(registry::STEAM_030.fired(), 1);
     RESOLVER_TELEMETRY.log(Level::Error, format_args!("dropped"));
+    RESOLVER_TELEMETRY.verdict("STEAM-030", "guards", format_args!("dropped"));
+    RESOLVER_TELEMETRY.event("STEAM-030", format_args!("dropped"));
     assert_eq!(REACHED.0.load(Relaxed), 1);
 }
