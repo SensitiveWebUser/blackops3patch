@@ -23,10 +23,8 @@ impl Protection for MigrateStart {
 
     // NET-056: Host migration started towards someone not in the lobby.
     fn inspect(i: &CarriedXuidInput) -> Option<Evidence<MigrateStartClass>> {
-        (i.parse_ok && i.carried_xuid != 0 && !i.carried_is_member).then_some(Evidence {
-            class: MigrateStartClass::NotAMember,
-            value: None,
-        })
+        (i.parse_ok && i.carried_xuid != 0 && !i.carried_is_member)
+            .then_some(Evidence::of(MigrateStartClass::NotAMember))
     }
 }
 
@@ -51,9 +49,8 @@ mod tests {
     #[test]
     fn a_new_host_outside_the_lobby_is_flagged() {
         for target in [A, B, 1, u64::MAX] {
-            let ev = MigrateStart::inspect(&input(target, false)).unwrap();
-            assert_eq!(ev.class, MigrateStartClass::NotAMember);
-            assert_eq!(ev.value, None);
+            let got = MigrateStart::inspect(&input(target, false));
+            assert_eq!(got, Some(Evidence::of(MigrateStartClass::NotAMember)));
         }
     }
 
@@ -81,10 +78,5 @@ mod tests {
                 .iter()
                 .any(|l| l.contains("NET-056") && l.contains(MigrateStartClass::NotAMember.name()))
         );
-    }
-
-    #[test]
-    fn net_056_switch_matches_id() {
-        assert_eq!(MigrateStart::switch().id(), MigrateStart::ID);
     }
 }

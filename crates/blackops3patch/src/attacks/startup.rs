@@ -4,14 +4,12 @@
 use core::cell::RefCell;
 use core::fmt;
 
-use contracts::conf::{Conf, PASSWORD_MAX};
+use contracts::conf::{Conf, Eol, PASSWORD_MAX, PLAYERNAME_MAX, until_nul};
 use contracts::protect::{Mode, Overrides};
 use logging::Level;
 use netauth_engine::prs::Configure;
 
-use crate::settings::{
-    NAME_CAP, Settings, SettingsEffects, name_bytes, set_network_password, set_player_name,
-};
+use crate::settings::{NAME_CAP, Settings, SettingsEffects, set_network_password, set_player_name};
 
 #[derive(Default)]
 struct Effects {
@@ -34,8 +32,8 @@ impl SettingsEffects for Effects {
         self.lines.borrow_mut().push(line.to_string());
     }
     fn apply_protections(&self, _: &Overrides) {}
-    fn configure_prs(&self, pass: Option<&[u8]>, _: u64) -> Configure {
-        *self.password.borrow_mut() = pass.unwrap_or_default().to_vec();
+    fn configure_prs(&self, pass: &[u8], _: u64) -> Configure {
+        *self.password.borrow_mut() = pass.to_vec();
         Configure::Unchanged
     }
     fn set_dedicated_allowed(&self, _: bool) {}
@@ -57,7 +55,9 @@ fn cfg_001_005_over_long_values_are_cut_and_never_logged() {
     ]
     .concat();
     let c = conf(&long);
-    assert!(c.playername.len() <= NAME_CAP, "{}", c.playername.len());
+    assert_eq!(c.playername, [b'n'; PLAYERNAME_MAX]);
+    let cut = [&b"networkpassword="[..], &[b'p'; PASSWORD_MAX]].concat();
+    assert!(c.to_bytes(Eol::Lf).split(|b| *b == b'\n').any(|l| l == cut));
     let (s, fx) = (Settings::new(), Effects::default());
     let secret = [&b"hunter2"[..], &[b'x'; 5_000]].concat();
     set_network_password(&s, &secret, &fx);
@@ -71,9 +71,9 @@ fn cfg_001_005_over_long_values_are_cut_and_never_logged() {
 fn cfg_002_only_a_clear_off_turns_friends_only_off() {
     for typo in ["", "o", "flase", "- 0", "0x0", "2", "\u{7f}"] {
         let c = conf(format!("isfriendsonly={typo}\n").as_bytes());
-        assert_ne!(c.isfriendsonly, 0, "{typo:?}");
+        assert!(c.isfriendsonly, "{typo:?}");
     }
-    assert_eq!(conf(b"isfriendsonly=0\n").isfriendsonly, 0);
+    assert!(!conf(b"isfriendsonly=0\n").isfriendsonly);
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn cfg_004_hostile_names_never_reach_the_game() {
         let s = Settings::new();
         set_player_name(&s, b"Ann", &fx);
         set_player_name(&s, name, &fx);
-        name_bytes(&s.name.load()).to_vec()
+        until_nul(&s.name.load()).to_vec()
     };
     assert_eq!(after(b"Bob"), b"Bob");
     assert_eq!(
@@ -153,7 +153,7 @@ fn cfg_017_only_a_provably_local_folder_gets_the_network_rule() {
 
 #[test]
 fn exc_021_020_a_hostile_crash_entry_stays_small_and_on_its_own_lines() {
-    use crate::exceptions::crash::{CrashHeader, LineOut, render_script_fatal};
+    use crate::exceptions::crash::{CrashHeader, LineOut, render_panic_entry, render_script_fatal};
     struct Out(Vec<u8>);
     impl LineOut for Out {
         fn write(&mut self, bytes: &[u8]) {
@@ -174,6 +174,20 @@ fn exc_021_020_a_hostile_crash_entry_stays_small_and_on_its_own_lines() {
     let hostile = entry(&b"a\r\n=== fake entry ===\x1b[2J\0".repeat(1_000));
     assert_eq!(lines(&hostile), lines(&normal), "a message adds no line");
     assert!(hostile.len() < 4_096, "{} bytes", hostile.len());
+    assert!(!hostile.contains(&0x1B) && !hostile.contains(&0));
+
+    let panic = |message: &str| {
+        let mut out = Out(Vec::new());
+        render_panic_entry(&mut out, &header, "f.rs", 1, format_args!("{message}"));
+        out.0
+    };
+    let hostile = panic(&"a\r\nCrash log v2 0 (x)\x1b[2J\0".repeat(1_000));
+    assert_eq!(
+        lines(&hostile),
+        lines(&panic("boom")),
+        "a panic adds no line"
+    );
+    assert!(hostile.len() <= 512, "{} bytes", hostile.len());
     assert!(!hostile.contains(&0x1B) && !hostile.contains(&0));
 }
 

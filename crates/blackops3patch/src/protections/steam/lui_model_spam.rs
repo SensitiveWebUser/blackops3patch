@@ -43,19 +43,13 @@ impl Protection for LuiModelSpam {
 
     // STEAM-019: Host menu events with an impossible argument count.
     fn inspect(i: &LuiNotifyInput) -> Option<Evidence<LuiModelSpamClass>> {
-        let class = shape_class(i)?;
-        Some(Evidence { class, value: None })
+        (!arg_count_ok(i.argc, i.count, i.len)).then_some(Evidence::of(LuiModelSpamClass::ArgCount))
     }
-}
-
-pub(super) fn shape_class(i: &LuiNotifyInput) -> Option<LuiModelSpamClass> {
-    (!arg_count_ok(i.argc, i.count, i.len)).then_some(LuiModelSpamClass::ArgCount)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::protections::InputClass;
     use proptest::prelude::*;
 
     pub(crate) fn input(argc: i32, count: i32, len: usize, within_rate: bool) -> LuiNotifyInput {
@@ -97,15 +91,9 @@ pub(crate) mod tests {
     fn steam_019_passes_what_the_game_sends() {
         assert_eq!(sent(7, &[]), None);
         assert_eq!(sent(7, &[1]), None);
+        assert_eq!(sent(9, &[42, 0]), None);
         assert_eq!(sent(255, &[-2_147_483_648, 4, 99, 0]), None);
         assert_eq!(sent(3, &[1; 125]), None);
-    }
-
-    #[test]
-    fn steam_019_passes_spaced_and_empty_string_arguments() {
-        let spaced_string_index = 42;
-        let empty_string_index = 0;
-        assert_eq!(sent(9, &[spaced_string_index, empty_string_index]), None);
     }
 
     #[test]
@@ -158,25 +146,37 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn steam_019_class_names_are_fixed() {
-        assert_eq!(LuiModelSpamClass::ArgCount.name(), "lui-notify-arg-count");
-    }
-
-    #[test]
-    fn steam_019_switch_matches_id() {
-        assert_eq!(LuiModelSpam::switch().id(), LuiModelSpam::ID);
-    }
-
     proptest! {
         #[test]
-        fn steam_019_inspect_never_panics(
-            argc in any::<i32>(),
-            count in any::<i32>(),
-            len in any::<usize>(),
+        fn steam_019_flags_iff_the_sender_cannot_build_the_shape(
+            (argc, count) in (
+                prop_oneof![
+                    -2..2i32,
+                    LUI_NOTIFY_MAX_COUNT - 2..LUI_NOTIFY_MAX_COUNT + 3,
+                    0..LUI_NOTIFY_MAX_COUNT,
+                    any::<i32>(),
+                ],
+                prop_oneof![Just(None), (-2..2i32).prop_map(Some)],
+                prop_oneof![0..8i32, 0..LUI_NOTIFY_MAX_COUNT, any::<i32>()],
+            ).prop_map(|(count, near, far)| {
+                let full = count.saturating_add(LUI_NOTIFY_FIXED_TOKENS);
+                (near.map_or(far, |d| full.saturating_add(d)), count)
+            }),
+            len in prop_oneof![
+                0..LUI_NOTIFY_WIRE_MAX,
+                LUI_NOTIFY_WIRE_MAX - 3..LUI_NOTIFY_WIRE_MAX + 3,
+                any::<usize>(),
+            ],
             r in any::<bool>(),
         ) {
-            let _ = LuiModelSpam::inspect(&input(argc, count, len, r));
+            let missing = i64::from(count) + i64::from(LUI_NOTIFY_FIXED_TOKENS) - i64::from(argc);
+            let cut_short = len == LUI_NOTIFY_WIRE_MAX || len == LUI_NOTIFY_WIRE_MAX - 1;
+            let sendable = (0..=LUI_NOTIFY_MAX_COUNT).contains(&count)
+                && argc >= LUI_NOTIFY_FIXED_TOKENS
+                && len <= LUI_NOTIFY_WIRE_MAX
+                && (missing == 0 || (missing > 0 && cut_short));
+            let want = (!sendable).then_some(LuiModelSpamClass::ArgCount);
+            prop_assert_eq!(class(input(argc, count, len, r)), want);
         }
     }
 }

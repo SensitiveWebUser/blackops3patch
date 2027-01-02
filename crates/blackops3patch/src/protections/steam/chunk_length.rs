@@ -3,7 +3,7 @@
 
 use game_data::layout::fastfile_chunk::{BUFFER, RING};
 
-use crate::protections::{Decision, Evidence, Protection, Switch, Telemetry, check, registry};
+use crate::protections::{Evidence, Protection, Switch, Telemetry, registry, sanitized};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Chunk {
@@ -69,7 +69,13 @@ input_class! {
 
 #[inline]
 pub fn chunk_length(i: &Chunk, t: &impl Telemetry) -> Option<Chunk> {
-    (check::<ChunkLength>(&registry::STEAM_039, i, t) == Decision::Block).then(|| i.cut())
+    chunk_length_with(ChunkLength::switch(), i, t)
+}
+
+#[inline]
+fn chunk_length_with(sw: &Switch, i: &Chunk, t: &impl Telemetry) -> Option<Chunk> {
+    let misfit = ChunkLength::inspect(i);
+    (sanitized(sw, misfit, t) && misfit.is_some()).then(|| i.cut())
 }
 
 pub struct ChunkLength;
@@ -97,15 +103,15 @@ impl Protection for ChunkLength {
         } else {
             return None;
         };
-        Some(Evidence { class, value: None })
+        Some(Evidence::of(class))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::recording::Recording;
-    use crate::protections::{Lock, Mode};
+    use crate::protections::Mode;
+    use crate::protections::recording::{Recording, switch};
     use proptest::prelude::*;
 
     const BASE: usize = 0x10_0000;
@@ -224,15 +230,20 @@ mod tests {
     }
 
     #[test]
-    fn steam_039_switch_matches_id_and_is_locked_on() {
-        let sw = ChunkLength::switch();
-        assert_eq!(sw.id(), ChunkLength::ID);
-        assert_eq!(sw.mode(), Mode::Enforce);
-        assert!(!Lock::Enforce.allows(Mode::Off));
-        assert!(matches!(
-            sw.set(Mode::Off),
-            crate::protections::SetOutcome::Refused { .. }
-        ));
+    fn steam_039_says_it_repaired_a_chunk_only_when_it_cut_it() {
+        let (bad, cut) = (chunk(0, i32::MAX, 1), chunk(0, BUFFER, 1));
+        for (mode, want, said) in [
+            (Mode::Off, None, None),
+            (Mode::Observe, None, Some("observe: would sanitize")),
+            (Mode::Enforce, Some(cut), Some("enforce: sanitized")),
+        ] {
+            let (sw, t) = (switch("STEAM-039", mode), Recording::new());
+            assert_eq!(chunk_length_with(&sw, &cut, &t), None, "{mode:?}");
+            assert_eq!(chunk_length_with(&sw, &bad, &t), want, "{mode:?}");
+            let line =
+                said.map(|s| format!("protect: STEAM-039 {s} class=chunk-stored-length (fired 1)"));
+            assert_eq!(t.lines(), Vec::from_iter(line));
+        }
     }
 
     proptest! {

@@ -10,30 +10,11 @@
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 
-pub use contracts::protect::Mode;
-use contracts::protect::Overrides;
+pub use contracts::protect::{Lock, Mode, Stage};
+use contracts::protect::{Overrides, effective};
 use logging::Level;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Stage {
-    Stable,
-    Beta,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Lock {
-    Enforce,
-    Free,
-}
-
-impl Lock {
-    pub const fn allows(self, m: Mode) -> bool {
-        match self {
-            Lock::Enforce => matches!(m, Mode::Enforce),
-            Lock::Free => true,
-        }
-    }
-}
+use crate::journal;
 
 #[derive(Debug)]
 pub struct Switch {
@@ -47,13 +28,7 @@ pub struct Switch {
     unlogged: AtomicU32,
     hook_skipped: AtomicBool,
     activity: Option<&'static activity::Activity>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SetOutcome {
-    Unchanged,
-    Changed { from: Mode, to: Mode },
-    Refused { wanted: Mode, kept: Mode },
+    guards: &'static str,
 }
 
 impl Switch {
@@ -73,6 +48,7 @@ impl Switch {
             unlogged: AtomicU32::new(0),
             hook_skipped: AtomicBool::new(false),
             activity: None,
+            guards: "Bad input",
         }
     }
 
@@ -81,6 +57,11 @@ impl Switch {
             activity: Some(a),
             ..self
         }
+    }
+
+    /// What it protects against, in the words of its manifest.
+    pub const fn guarding(self, guards: &'static str) -> Switch {
+        Switch { guards, ..self }
     }
 
     #[cfg(test)]
@@ -92,15 +73,11 @@ impl Switch {
         self.hook_skipped.store(true, Relaxed);
     }
 
-    pub fn clear_hook_skipped(&self) {
-        self.hook_skipped.store(false, Relaxed);
-    }
-
     pub fn hook_skipped(&self) -> bool {
         self.hook_skipped.load(Relaxed)
     }
 
-    /// A [`Lock::Enforce`] switch never reads its atomic, so no stored byte can weaken it.
+    /// Always `Enforce` for a [`Lock::Enforce`] switch, whose stored byte must not be read.
     #[inline]
     pub fn mode(&self) -> Mode {
         match self.lock {
@@ -109,19 +86,13 @@ impl Switch {
         }
     }
 
-    pub fn set(&self, to: Mode) -> SetOutcome {
+    /// The old and new mode, or `None` when nothing changed or the lock refuses it.
+    pub fn set(&self, to: Mode) -> Option<(Mode, Mode)> {
         if !self.lock.allows(to) {
-            return SetOutcome::Refused {
-                wanted: to,
-                kept: self.mode(),
-            };
+            return None;
         }
         let from = Mode::from_u8(self.mode.swap(to as u8, Relaxed));
-        if from == to {
-            SetOutcome::Unchanged
-        } else {
-            SetOutcome::Changed { from, to }
-        }
+        (from != to).then_some((from, to))
     }
 
     pub fn fired(&self) -> u32 {
@@ -152,16 +123,14 @@ pub trait InputClass: Copy + 'static {
 
 macro_rules! input_class {
     (
-        $(#[$meta:meta])*
         $vis:vis enum $class:ident {
-            $($(#[$variant_meta:meta])* $variant:ident => $name:literal,)+
+            $($variant:ident $(= $code:expr)? => $name:expr,)+
         }
     ) => {
-        $(#[$meta])*
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         #[repr(u8)]
         $vis enum $class {
-            $($(#[$variant_meta])* $variant,)+
+            $($variant $(= $code)?,)+
         }
 
         impl $crate::protections::InputClass for $class {
@@ -182,10 +151,26 @@ macro_rules! input_class {
 }
 pub(crate) use input_class;
 
+/// Functions that name a class by its code, which is its place in the list.
+macro_rules! class_names {
+    ($($vis:vis fn $name:ident => [$($class:literal),+ $(,)?];)+) => {
+        $($vis fn $name(code: u8) -> Option<&'static str> {
+            $crate::protections::activity::named(&[$($class),+], code)
+        })+
+    };
+}
+pub(crate) use class_names;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Evidence<C: InputClass> {
     pub class: C,
     pub value: Option<u32>,
+}
+
+impl<C: InputClass> Evidence<C> {
+    pub const fn of(class: C) -> Self {
+        Evidence { class, value: None }
+    }
 }
 
 pub trait Protection: 'static {
@@ -217,6 +202,15 @@ impl Decision {
             Decision::Block => Decision::Block,
         }
     }
+
+    /// Runs the game's own function unless this is a Block.
+    #[inline]
+    pub fn then(self, original: impl FnOnce()) -> Self {
+        if self == Decision::Continue {
+            original();
+        }
+        self
+    }
 }
 
 pub trait Telemetry {
@@ -229,7 +223,7 @@ pub trait Telemetry {
     fn may_remember(&self) -> bool {
         false
     }
-    fn verdict(&self, _tag: &'static str, _id: &'static str, args: fmt::Arguments<'_>) {
+    fn verdict(&self, _tag: &'static str, _guards: &'static str, args: fmt::Arguments<'_>) {
         self.log(Level::Info, format_args!("protect: {args}"));
     }
     fn event(&self, tag: &'static str, args: fmt::Arguments<'_>) {
@@ -238,13 +232,13 @@ pub trait Telemetry {
     fn line_budget(&self) -> &activity::LineBudget {
         &activity::EACH_BUDGET
     }
+    fn add_to_total(&self) {
+        activity::add_to_total();
+    }
 }
 
 #[cfg(windows)]
 pub struct LiveTelemetry;
-
-#[cfg(test)]
-const LIVE_LOG_MODULE: &str = module_path!();
 
 #[cfg(windows)]
 impl Telemetry for LiveTelemetry {
@@ -260,26 +254,11 @@ impl Telemetry for LiveTelemetry {
     fn may_remember(&self) -> bool {
         true
     }
-    fn verdict(&self, tag: &'static str, id: &'static str, args: fmt::Arguments<'_>) {
-        logging::detail_event(tag, format_args!("{} - {args}", plain::guards(id)));
+    fn verdict(&self, tag: &'static str, guards: &'static str, args: fmt::Arguments<'_>) {
+        logging::detail_event(tag, format_args!("{guards} - {args}"));
     }
     fn event(&self, tag: &'static str, args: fmt::Arguments<'_>) {
         logging::detail_event(tag, args);
-    }
-}
-
-/// Counts like [`LiveTelemetry`], for a caller that writes its own line.
-#[cfg(windows)]
-pub struct CountsWithoutLines;
-
-#[cfg(windows)]
-impl Telemetry for CountsWithoutLines {
-    fn now_ms(&self) -> u64 {
-        crate::net::live::now_ms()
-    }
-    fn log(&self, _level: Level, _args: fmt::Arguments<'_>) {}
-    fn may_log(&self) -> bool {
-        logging::enabled()
     }
 }
 
@@ -313,9 +292,14 @@ pub const LOG_PERIOD_MS: u64 = 5_000;
 
 pub const SUMMARY_PERIOD_MS: u64 = 60_000;
 
+/// Starts the next period if the last one is over; of two racing threads only one wins.
 #[inline]
-pub fn log_due(now_ms: u64, next_log_ms: u64) -> bool {
-    now_ms >= next_log_ms
+pub fn claim_period(next_ms: &AtomicU64, now_ms: u64, period_ms: u64) -> bool {
+    let next = next_ms.load(Relaxed);
+    now_ms >= next
+        && next_ms
+            .compare_exchange(next, now_ms.saturating_add(period_ms), Relaxed, Relaxed)
+            .is_ok()
 }
 
 #[inline]
@@ -377,13 +361,27 @@ pub fn record<P: Protection>(sw: &Switch, input: &P::Input<'_>, t: &impl Telemet
             if let Some(a) = sw.activity {
                 a.recorded(ev.class.code(), t);
             }
-            report(sw, mode, ev, Some(P::value_name), t, "recorded");
+            report(sw, mode, ev, Some(P::value_name), t, Outcome::Recorded);
         }
     }
 }
 
-/// For input the check could not run on: fails closed under enforce, so skipping the check is
-/// never a way around it.
+#[inline]
+pub fn gate<P: Protection>(input: &P::Input<'_>, t: &impl Telemetry) -> Decision {
+    check::<P>(P::switch(), input, t)
+}
+
+#[inline]
+pub fn gate_each<P: Protection>(input: &P::Input<'_>, what: &str, t: &impl Telemetry) -> Decision {
+    check_each::<P>(P::switch(), input, what, t)
+}
+
+#[inline]
+pub fn gate_record<P: Protection>(input: &P::Input<'_>, t: &impl Telemetry) {
+    record::<P>(P::switch(), input, t);
+}
+
+/// For input the check could not run on: fails closed under enforce.
 #[cold]
 #[inline(never)]
 pub fn uninspectable<C: InputClass>(sw: &Switch, ev: Evidence<C>, t: &impl Telemetry) -> Decision {
@@ -402,19 +400,55 @@ fn fired<C: InputClass>(
     value_name: Option<ValueName>,
     t: &impl Telemetry,
 ) -> (Decision, activity::Verdict) {
-    let (decision, verdict) = match mode {
-        Mode::Enforce => (Decision::Block, "blocked"),
-        Mode::Observe | Mode::Off => (Decision::Continue, "would block"),
-    };
-    let v = match decision {
-        Decision::Block => activity::Verdict::Acted(ev.class.code()),
-        Decision::Continue => activity::Verdict::Would(ev.class.code()),
+    let code = ev.class.code();
+    let (decision, v, outcome) = match mode {
+        Mode::Enforce => (
+            Decision::Block,
+            activity::Verdict::Acted(code),
+            Outcome::Blocked,
+        ),
+        Mode::Observe | Mode::Off => (
+            Decision::Continue,
+            activity::Verdict::Would(code),
+            Outcome::WouldBlock,
+        ),
     };
     if let Some(a) = sw.activity {
         a.count(v, t);
     }
-    report(sw, mode, ev, value_name, t, verdict);
+    report(sw, mode, ev, value_name, t, outcome);
     (decision, v)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Outcome {
+    Blocked,
+    WouldBlock,
+    Sanitized,
+    WouldSanitize,
+    Recorded,
+}
+
+impl Outcome {
+    const fn word(self) -> &'static str {
+        match self {
+            Outcome::Blocked => "blocked",
+            Outcome::WouldBlock => "would block",
+            Outcome::Sanitized => "sanitized",
+            Outcome::WouldSanitize => "would sanitize",
+            Outcome::Recorded => "recorded",
+        }
+    }
+
+    const fn tag(self) -> &'static str {
+        match self {
+            Outcome::Blocked => journal::BLOCKED,
+            Outcome::WouldBlock => journal::WOULD_BLOCK,
+            Outcome::Sanitized => journal::FIXED,
+            Outcome::WouldSanitize => journal::WOULD_FIX,
+            Outcome::Recorded => journal::SEEN,
+        }
+    }
 }
 
 #[cold]
@@ -425,7 +459,7 @@ fn report<C: InputClass>(
     ev: Evidence<C>,
     value_name: Option<ValueName>,
     t: &impl Telemetry,
-    verdict: &str,
+    outcome: Outcome,
 ) {
     let fired = match sw.fired.try_update(Relaxed, Relaxed, |n| n.checked_add(1)) {
         Ok(prev) => prev.saturating_add(1),
@@ -434,27 +468,19 @@ fn report<C: InputClass>(
     if !t.may_log() && !t.may_remember() {
         return;
     }
-    let now = t.now_ms();
-    let next = sw.next_log_ms.load(Relaxed);
-    let won = log_due(now, next)
-        && sw
-            .next_log_ms
-            .compare_exchange(next, now.saturating_add(LOG_PERIOD_MS), Relaxed, Relaxed)
-            .is_ok();
-    if !won {
-        let _ = sw
-            .unlogged
-            .try_update(Relaxed, Relaxed, |n| n.checked_add(1));
+    if !claim_period(&sw.next_log_ms, t.now_ms(), LOG_PERIOD_MS) {
+        activity::bump(&sw.unlogged);
         return;
     }
     let unlogged = sw.unlogged.swap(0, Relaxed);
     t.verdict(
-        tag_of(verdict),
-        sw.id,
+        outcome.tag(),
+        sw.guards,
         format_args!(
-            "{} {}: {verdict} class={}{} {}",
+            "{} {}: {} class={}{} {}",
             sw.id,
             mode.as_str(),
+            outcome.word(),
             ev.class.name(),
             ValueSuffix(ev.value, value_name),
             Counts { fired, unlogged },
@@ -462,19 +488,8 @@ fn report<C: InputClass>(
     );
 }
 
-fn tag_of(verdict: &str) -> &'static str {
-    use crate::journal as tags;
-    match verdict {
-        "blocked" => tags::BLOCKED,
-        "sanitized" => tags::FIXED,
-        "would block" => tags::WOULD_BLOCK,
-        "would sanitize" => tags::WOULD_FIX,
-        _ => tags::SEEN,
-    }
-}
-
-/// Whether to apply a sanitizing bound (true only under enforce). A sanitizer that closes a
-/// memory-safety bug must use [`Lock::Enforce`], or Off/Observe would let the overrun happen.
+/// Whether to apply a sanitizing bound: true only under enforce. A sanitizer that closes a
+/// memory-safety bug must use a [`Lock::Enforce`] switch.
 #[must_use]
 #[inline]
 pub fn sanitized<C: InputClass>(
@@ -482,21 +497,11 @@ pub fn sanitized<C: InputClass>(
     altered: Option<Evidence<C>>,
     t: &impl Telemetry,
 ) -> bool {
-    sanitized_verdict(sw, altered, t).0
-}
-
-#[must_use]
-#[inline]
-pub fn sanitized_verdict<C: InputClass>(
-    sw: &Switch,
-    altered: Option<Evidence<C>>,
-    t: &impl Telemetry,
-) -> (bool, Option<activity::Verdict>) {
     let mode = sw.mode();
-    let (apply, verdict) = match mode {
-        Mode::Off => return (false, None),
-        Mode::Observe => (false, "would sanitize"),
-        Mode::Enforce => (true, "sanitized"),
+    let (apply, outcome) = match mode {
+        Mode::Off => return false,
+        Mode::Observe => (false, Outcome::WouldSanitize),
+        Mode::Enforce => (true, Outcome::Sanitized),
     };
     let v = match altered {
         Some(ev) if apply => activity::Verdict::Acted(ev.class.code()),
@@ -507,9 +512,9 @@ pub fn sanitized_verdict<C: InputClass>(
         a.count(v, t);
     }
     if let Some(ev) = altered {
-        report(sw, mode, ev, None, t, verdict);
+        report(sw, mode, ev, None, t, outcome);
     }
-    (apply, Some(v))
+    apply
 }
 
 type ValueName = fn(u32) -> Option<&'static str>;
@@ -543,57 +548,23 @@ impl fmt::Display for Counts {
     }
 }
 
-/// Default, then `protection.beta` (beta only), then the per-id line; returns the mode and the
-/// last refused step. A default the lock forbids fails closed to Enforce.
-pub fn effective(
-    stage: Stage,
-    default: Mode,
-    lock: Lock,
-    beta: Option<Mode>,
-    by_id: Option<Mode>,
-) -> (Mode, Option<Mode>) {
-    let beta = match stage {
-        Stage::Beta => beta,
-        Stage::Stable => None,
-    };
-    let mut mode = if lock.allows(default) {
-        default
-    } else {
-        Mode::Enforce
-    };
-    let mut refused = None;
-    for step in [beta, by_id].into_iter().flatten() {
-        if lock.allows(step) {
-            mode = step;
-            refused = None;
-        } else {
-            refused = Some(step);
-        }
-    }
-    (mode, refused)
-}
-
 pub fn apply_overrides(reg: &[&Switch], o: &Overrides, t: &impl Telemetry) {
     for sw in reg {
-        let by_id = o
-            .by_id
-            .iter()
-            .find(|(id, _)| id.eq_str(sw.id()))
-            .map(|&(_, m)| m);
-        let bad_id = o.bad_values.iter().any(|id| id.eq_str(sw.id()));
-        let bad_beta = o.beta_bad && o.beta.is_none() && sw.stage() == Stage::Beta;
-        let (mut mode, refused) =
-            effective(sw.stage(), sw.default_mode(), sw.lock(), o.beta, by_id);
-        if by_id.is_none() && (bad_id || bad_beta) && sw.mode() == Mode::Enforce {
-            mode = Mode::Enforce;
-        }
+        let (mode, refused) = effective(
+            sw.id(),
+            sw.stage(),
+            sw.default_mode(),
+            sw.lock(),
+            sw.mode(),
+            o,
+        );
         if let Some(wanted) = refused {
-            log_refused(sw, by_id.is_some(), wanted, t);
+            log_refused(sw, o.mode_of(sw.id()).is_some(), wanted, t);
         }
-        if let SetOutcome::Changed { from, to } = sw.set(mode) {
+        if let Some((from, to)) = sw.set(mode) {
             log_changed(sw, from, to, t);
         }
-        if bad_id {
+        if o.has_bad_value(sw.id()) {
             t.log(
                 Level::Info,
                 format_args!(
@@ -698,7 +669,7 @@ pub fn modes_line(reg: &[&Switch], out: &mut impl fmt::Write) -> fmt::Result {
 pub mod activity;
 pub mod carried_ids;
 pub mod net;
-mod plain;
+pub mod once;
 #[cfg(test)]
 pub mod recording;
 pub mod registry;

@@ -2,17 +2,16 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use core::fmt;
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::AtomicU64;
 
 use logging::Level;
 
 use super::sites::CarriedXuidInput;
-use super::{LOG_PERIOD_MS, Telemetry};
-use crate::net::info::is_individual_xuid;
+use super::{LOG_PERIOD_MS, Telemetry, claim_period};
+use crate::net::steam_id::is_individual_xuid;
 
 impl CarriedXuidInput {
-    /// `true` means flag. A split-screen guest's id is no individual account and cannot be tied to
-    /// its owner, so any guest's passes.
+    /// Whether the message names another player's account. A split-screen guest's ID always passes.
     pub const fn names_another(&self) -> bool {
         self.parse_ok
             && is_individual_xuid(self.carried_xuid)
@@ -93,16 +92,36 @@ impl IdLines {
         } else {
             &self.differ_next_ms
         };
-        let now = t.now_ms();
-        let next = slot.load(Relaxed);
-        if now < next
-            || slot
-                .compare_exchange(next, now.saturating_add(LOG_PERIOD_MS), Relaxed, Relaxed)
-                .is_err()
-        {
-            return;
+        if claim_period(slot, t.now_ms(), LOG_PERIOD_MS) {
+            t.log(Level::Info, format_args!("protect: {id} ids: {ids}"));
         }
-        t.log(Level::Info, format_args!("protect: {id} ids: {ids}"));
+    }
+}
+
+#[cfg(test)]
+pub mod testkit {
+    use super::CarriedXuidInput;
+    use crate::protections::{Evidence, Protection};
+
+    pub fn flags_only_another<P>(class: P::Class)
+    where
+        P: for<'a> Protection<Input<'a> = CarriedXuidInput>,
+        P::Class: PartialEq + core::fmt::Debug,
+    {
+        const OWN: u64 = 0x0110_0000_0000_0001;
+        const ANOTHER: u64 = 0x0110_0000_0000_0002;
+        const GUEST: u64 = 0x9C3E_5A71_D204_8B6F;
+        let verdict = |carried_xuid| {
+            P::inspect(&CarriedXuidInput {
+                parse_ok: true,
+                carried_xuid,
+                sender: OWN,
+                carried_is_member: true,
+            })
+        };
+        assert_eq!(verdict(OWN), None, "the sender's own id");
+        assert_eq!(verdict(GUEST), None, "a guest's id");
+        assert_eq!(verdict(ANOTHER), Some(Evidence::of(class)));
     }
 }
 

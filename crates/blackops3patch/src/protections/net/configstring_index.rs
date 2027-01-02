@@ -28,17 +28,14 @@ impl Protection for ConfigStringIndex {
 
     // NET-046: A host writing past the config-string arrays.
     fn inspect(index: &i32) -> Option<Evidence<ConfigStringIndexClass>> {
-        (!store_index_in_range(*index)).then_some(Evidence {
-            class: ConfigStringIndexClass::IndexOutOfRange,
-            value: None,
-        })
+        (!store_index_in_range(*index))
+            .then_some(Evidence::of(ConfigStringIndexClass::IndexOutOfRange))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
     use proptest::prelude::*;
 
     #[test]
@@ -70,33 +67,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn class_name_is_configstring_index_oob() {
-        assert_eq!(
-            ConfigStringIndexClass::IndexOutOfRange.name(),
-            "configstring-index-oob"
-        );
-    }
-
-    #[test]
-    fn net_046_is_locked_to_enforce() {
-        use crate::protections::{Lock, Mode, Stage};
-        let sw = ConfigStringIndex::switch();
-        assert_eq!(
-            (sw.stage(), sw.mode(), sw.lock()),
-            (Stage::Stable, Mode::Enforce, Lock::Enforce)
-        );
-    }
-
-    #[test]
-    fn net_046_switch_matches_id() {
-        assert_eq!(ConfigStringIndex::switch().id(), ConfigStringIndex::ID);
-    }
-
     proptest! {
         #[test]
-        fn net_046_inspect_never_panics(index in any::<i32>()) {
-            let _ = ConfigStringIndex::inspect(&index);
+        fn net_046_flags_iff_out_of_range(
+            index in prop_oneof![
+                -2..2i32,
+                MAX_CONFIGSTRINGS - 2..MAX_CONFIGSTRINGS + 2,
+                0..MAX_CONFIGSTRINGS,
+                any::<i32>(),
+            ],
+        ) {
+            prop_assert_eq!(
+                ConfigStringIndex::inspect(&index).is_some(),
+                !(0..MAX_CONFIGSTRINGS).contains(&index)
+            );
         }
     }
 }

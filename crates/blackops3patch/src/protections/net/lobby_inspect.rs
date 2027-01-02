@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use crate::net::info::Packager;
+use crate::net::packager::{Packager, walk};
+use crate::protections::once::LOBBY_MESSAGE;
 use crate::protections::sites::LobbyMsgInput;
 use crate::protections::{Decision, Evidence, InputClass, Switch, Telemetry, registry};
-
-pub use game_data::netproto::msg_type::{
-    HOST_HEARTBEAT as MESSAGE_TYPE_HOST_HEARTBEAT, JOIN_PARTY as MESSAGE_TYPE_JOIN_PARTY,
-    LOBBY_STATE as MESSAGE_TYPE_LOBBY_STATE, LOBBY_STATE_GAME as MESSAGE_TYPE_LOBBY_STATE_GAME,
-};
+use game_data::layout::Field;
+use game_data::netproto::msg_type;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InspectFail {
@@ -25,10 +23,7 @@ pub enum InspectFail {
     ClientVoteCount,
 }
 
-pub(super) fn first_element(
-    p: &mut (impl Packager + ?Sized),
-    has_entries: bool,
-) -> Result<bool, InspectFail> {
+fn first_element(p: &mut (impl Packager + ?Sized), has_entries: bool) -> Result<bool, InspectFail> {
     let more = p.element(has_entries);
     match (more, has_entries) {
         (true, false) => Err(InspectFail::ElementWithoutMembers),
@@ -50,13 +45,34 @@ pub(super) fn next_element(
     }
 }
 
+/// Walks one row of `rows` for each of `count` elements, the first at `at`, and refuses a list
+/// whose element tags disagree with `count`.
+pub(super) fn counted_list(
+    p: &mut (impl Packager + ?Sized),
+    count: usize,
+    at: usize,
+    stride: usize,
+    rows: &[Field],
+) -> Result<(), InspectFail> {
+    let mut more = first_element(p, count > 0)?;
+    let mut slot = 0usize;
+    while more {
+        if !walk(p, at.wrapping_add(slot.wrapping_mul(stride)), rows) {
+            return Err(InspectFail::BadMember);
+        }
+        slot = slot.wrapping_add(1);
+        more = next_element(p, slot < count, true)?;
+    }
+    Ok(())
+}
+
 pub fn inspect_with(p: &mut (impl Packager + ?Sized), msg_type: i32) -> Option<InspectFail> {
     match msg_type {
-        MESSAGE_TYPE_JOIN_PARTY => super::join_party::package_inspect(p),
-        MESSAGE_TYPE_LOBBY_STATE | MESSAGE_TYPE_LOBBY_STATE_GAME => {
+        msg_type::JOIN_PARTY => super::join_party::package_inspect(p),
+        msg_type::LOBBY_STATE | msg_type::LOBBY_STATE_GAME => {
             super::lobby_state::package_inspect(p, msg_type)
         }
-        MESSAGE_TYPE_HOST_HEARTBEAT => super::heartbeat_nominees::package_inspect(p),
+        msg_type::HOST_HEARTBEAT => super::heartbeat_nominees::package_inspect(p),
         _ => None,
     }
 }
@@ -66,9 +82,11 @@ pub struct InspectorUnavailable;
 
 pub const UNAVAILABLE_CODE: u8 = 14;
 
+pub const UNAVAILABLE_NAME: &str = "inspector-unavailable";
+
 impl InputClass for InspectorUnavailable {
     fn name(self) -> &'static str {
-        "inspector-unavailable"
+        UNAVAILABLE_NAME
     }
     fn code(self) -> u8 {
         UNAVAILABLE_CODE
@@ -77,25 +95,21 @@ impl InputClass for InspectorUnavailable {
 
 pub fn owner(msg_type: i32) -> Option<&'static Switch> {
     match msg_type {
-        MESSAGE_TYPE_JOIN_PARTY => Some(&registry::NET_036),
-        MESSAGE_TYPE_LOBBY_STATE => Some(&registry::NET_037),
-        MESSAGE_TYPE_LOBBY_STATE_GAME => Some(&registry::NET_038),
-        MESSAGE_TYPE_HOST_HEARTBEAT => Some(&registry::NET_039),
+        msg_type::JOIN_PARTY => Some(&registry::NET_036),
+        msg_type::LOBBY_STATE => Some(&registry::NET_037),
+        msg_type::LOBBY_STATE_GAME => Some(&registry::NET_038),
+        msg_type::HOST_HEARTBEAT => Some(&registry::NET_039),
         _ => None,
     }
 }
 
-/// An uninspectable message of an inspected type is refused through its owner's switch, so an
-/// unavailable buffer is no way around the inspection.
+/// Refuses an inspected type whose inspector could not run, through its owner's switch.
 pub fn uninspected(msg_type: i32, t: &impl Telemetry) -> Decision {
     match owner(msg_type) {
         Some(sw) => crate::protections::uninspectable(
             sw,
-            Evidence {
-                class: InspectorUnavailable,
-                value: None,
-            },
-            t,
+            Evidence::of(InspectorUnavailable),
+            &LOBBY_MESSAGE.of(t),
         ),
         None => Decision::Continue,
     }
@@ -113,20 +127,21 @@ pub fn inspect_input(input: &LobbyMsgInput<'_>, own: i32) -> Option<InspectFail>
 
 #[cfg(test)]
 pub mod scripted {
+    use core::cell::RefCell;
     use core::ffi::CStr;
     use std::collections::VecDeque;
 
-    use crate::net::info::Packager;
+    use crate::net::packager::Packager;
+    use crate::protections::sites::LobbyMsgInput;
 
     pub struct ScriptedPackager {
         results: VecDeque<bool>,
-        ints: Vec<(usize, i32)>,
-        xuids: Vec<(usize, u64)>,
+        values: Vec<(usize, Vec<u8>)>,
         int_stream: VecDeque<i32>,
         cleared: usize,
         out: Vec<u8>,
         pub array_start_result: bool,
-        pub follow_elements: bool,
+        pub follow_elements: usize,
         pub log: Vec<String>,
     }
 
@@ -134,22 +149,21 @@ pub mod scripted {
         pub fn new(results: &[bool]) -> Self {
             Self {
                 results: results.iter().copied().collect(),
-                ints: Vec::new(),
-                xuids: Vec::new(),
+                values: Vec::new(),
                 int_stream: VecDeque::new(),
                 cleared: usize::MAX,
                 out: vec![0; game_data::layout::LOBBY_STATE_GAME_SIZE],
                 array_start_result: true,
-                follow_elements: false,
+                follow_elements: 0,
                 log: Vec::new(),
             }
         }
         pub fn with_int(mut self, off: usize, value: i32) -> Self {
-            self.ints.push((off, value));
+            self.values.push((off, value.to_le_bytes().to_vec()));
             self
         }
         pub fn with_xuid(mut self, off: usize, value: u64) -> Self {
-            self.xuids.push((off, value));
+            self.values.push((off, value.to_le_bytes().to_vec()));
             self
         }
         pub fn with_int_stream(mut self, values: &[i32]) -> Self {
@@ -160,39 +174,73 @@ pub mod scripted {
             self.cleared = crate::net::scratch::struct_for(msg_type).map_or(0, |(_, zero)| zero);
             self
         }
+        /// What `judge` says about a message of `msg_type`, and the calls it made to read it.
+        pub fn asked<R>(
+            self,
+            msg_type: i32,
+            judge: impl FnOnce(&LobbyMsgInput<'_>) -> R,
+        ) -> (R, Vec<String>) {
+            let cell = RefCell::new(self);
+            let answer = judge(&LobbyMsgInput {
+                msg_type,
+                packager: &cell,
+            });
+            (answer, cell.into_inner().log)
+        }
         fn next(&mut self, kind: &str, key: &CStr, off: usize) -> bool {
             self.log
                 .push(format!("{kind} {} {off:#x}", key.to_string_lossy()));
             self.results.pop_front().unwrap_or(false)
         }
+        fn put(&mut self, o: usize, bytes: &[u8]) {
+            if let Some(slot) = self.out.get_mut(o..o + bytes.len()) {
+                slot.copy_from_slice(bytes);
+            }
+        }
+        /// Answers a read and writes the value held for its offset.
+        fn field(&mut self, kind: &str, k: &CStr, o: usize) -> bool {
+            let ok = self.next(kind, k, o);
+            let held = self.values.iter().find(|(at, _)| ok && *at == o);
+            if let Some((_, v)) = held.cloned() {
+                self.put(o, &v);
+            }
+            ok
+        }
+    }
+
+    /// Where the field of a logged call ends, or `None` for a call that reads no field.
+    pub fn field_end(line: &str) -> Option<usize> {
+        let mut it = line.split(' ');
+        let kind = it.next()?;
+        let off = usize::from_str_radix(it.nth(1)?.strip_prefix("0x")?, 16).ok()?;
+        let width = match kind {
+            "int" | "uint" | "float" => 4,
+            "uchar" | "bool" => 1,
+            "short" => 2,
+            "u64" | "xuid" => 8,
+            "mutable" => 0x410,
+            k => {
+                let (_, n) = k.split_once("/0x")?;
+                usize::from_str_radix(n, 16).ok()?
+            }
+        };
+        Some(off + width)
     }
 
     impl Packager for ScriptedPackager {
         fn uint(&mut self, k: &CStr, o: usize) -> bool {
-            let ok = self.next("uint", k, o);
-            if ok
-                && let Some(&(_, v)) = self.ints.iter().find(|(at, _)| *at == o)
-                && let Some(slot) = self.out.get_mut(o..o + 4)
-            {
-                slot.copy_from_slice(&v.to_le_bytes());
-            }
-            ok
+            self.field("uint", k, o)
         }
         fn int(&mut self, k: &CStr, o: usize) -> bool {
-            let ok = self.next("int", k, o);
-            if !ok {
-                return false;
-            }
-            let v = match self.ints.iter().find(|(at, _)| *at == o) {
-                Some(&(_, v)) => Some(v),
-                None => self.int_stream.pop_front(),
-            };
-            if let Some(v) = v
-                && let Some(slot) = self.out.get_mut(o..o + 4)
+            let held = self.values.iter().any(|(at, _)| *at == o);
+            let ok = self.field("int", k, o);
+            if ok
+                && !held
+                && let Some(v) = self.int_stream.pop_front()
             {
-                slot.copy_from_slice(&v.to_le_bytes());
+                self.put(o, &v.to_le_bytes());
             }
-            true
+            ok
         }
         fn uchar(&mut self, k: &CStr, o: usize) -> bool {
             self.next("uchar", k, o)
@@ -210,14 +258,7 @@ pub mod scripted {
             self.next("float", k, o)
         }
         fn xuid(&mut self, k: &CStr, o: usize) -> bool {
-            let ok = self.next("xuid", k, o);
-            if ok
-                && let Some(&(_, v)) = self.xuids.iter().find(|(at, _)| *at == o)
-                && let Some(slot) = self.out.get_mut(o..o + 8)
-            {
-                slot.copy_from_slice(&v.to_le_bytes());
-            }
-            ok
+            self.field("xuid", k, o)
         }
         fn string(&mut self, k: &CStr, o: usize, m: i32) -> bool {
             self.next(&format!("string/{m:#x}"), k, o)
@@ -234,11 +275,14 @@ pub mod scripted {
         }
         fn element(&mut self, e: bool) -> bool {
             self.log.push(format!("element {e}"));
-            match self.results.pop_front() {
-                Some(agree) if self.follow_elements => agree == e,
-                Some(r) => r,
-                None => false,
+            let Some(answer) = self.results.pop_front() else {
+                return false;
+            };
+            if self.follow_elements == 0 {
+                return answer;
             }
+            self.follow_elements -= 1;
+            answer == e
         }
         fn byte(&self, o: usize) -> u8 {
             assert!(
@@ -256,15 +300,16 @@ pub mod scripted {
     use crate::protections::net::{heartbeat_nominees, join_party, lobby_state};
     use game_data::layout::{host_heartbeat as hb, join_party as jp, lobby_state as ls};
 
+    /// A message whose reader succeeds everywhere, with every count at zero.
+    pub fn well_formed() -> ScriptedPackager {
+        let mut p = ScriptedPackager::new(&[true; 512]);
+        p.follow_elements = usize::MAX;
+        p
+    }
+
     pub fn hostile_join_party() -> ScriptedPackager {
         ScriptedPackager::new(&[true; join_party::HEADER_CALLS])
             .with_int(jp::MEMBER_COUNT, jp::MAX_MEMBERS + 1)
-    }
-
-    pub fn empty_join_party() -> ScriptedPackager {
-        let mut r = vec![true; join_party::HEADER_CALLS];
-        r.extend([false, true]);
-        ScriptedPackager::new(&r).with_int(jp::MEMBER_COUNT, 0)
     }
 
     pub fn hostile_lobby_state() -> ScriptedPackager {
@@ -285,10 +330,10 @@ mod tests {
     use proptest::prelude::*;
 
     const INSPECTED: [i32; 4] = [
-        MESSAGE_TYPE_JOIN_PARTY,
-        MESSAGE_TYPE_LOBBY_STATE,
-        MESSAGE_TYPE_LOBBY_STATE_GAME,
-        MESSAGE_TYPE_HOST_HEARTBEAT,
+        msg_type::JOIN_PARTY,
+        msg_type::LOBBY_STATE,
+        msg_type::LOBBY_STATE_GAME,
+        msg_type::HOST_HEARTBEAT,
     ];
 
     #[test]
@@ -298,16 +343,10 @@ mod tests {
                 if ty == own {
                     continue;
                 }
-                let p = RefCell::new(ScriptedPackager::new(&[false; 4]));
-                let input = LobbyMsgInput {
-                    msg_type: ty,
-                    packager: &p,
-                };
-                assert_eq!(inspect_input(&input, own), None, "{own}/{ty}");
-                assert!(
-                    p.borrow().log.is_empty(),
-                    "{own}/{ty}: the packager was called"
-                );
+                let p = ScriptedPackager::new(&[false; 4]);
+                let (got, log) = p.asked(ty, |i| inspect_input(i, own));
+                assert_eq!(got, None, "{own}/{ty}");
+                assert!(log.is_empty(), "{own}/{ty}: the packager was called");
             }
         }
     }
@@ -341,7 +380,7 @@ mod tests {
             msg_type: 0x11,
             packager: &p,
         };
-        assert_eq!(inspect_input(&input, MESSAGE_TYPE_JOIN_PARTY), None);
+        assert_eq!(inspect_input(&input, msg_type::JOIN_PARTY), None);
         assert_eq!(
             super::super::join_party::JoinPartyClass::from(InspectFail::Unavailable).name(),
             "inspector-unavailable"
@@ -368,33 +407,10 @@ mod tests {
     }
 
     #[test]
-    fn lobby_state_types_are_dispatched() {
-        for ty in [MESSAGE_TYPE_LOBBY_STATE, MESSAGE_TYPE_LOBBY_STATE_GAME] {
-            let mut p = ScriptedPackager::new(&[false]);
-            assert_eq!(
-                inspect_with(&mut p, ty),
-                Some(InspectFail::BadPacket),
-                "{ty}"
-            );
-            assert_eq!(p.log.first().map(String::as_str), Some("int statenum 0x0"));
-        }
-    }
-
-    #[test]
-    fn host_heartbeat_type_is_dispatched() {
-        let mut p = ScriptedPackager::new(&[true; 3]);
-        assert_eq!(inspect_with(&mut p, MESSAGE_TYPE_HOST_HEARTBEAT), None);
-        assert_eq!(
-            p.log.first().map(String::as_str),
-            Some("int heartbeatnum 0x0")
-        );
-    }
-
-    #[test]
     #[should_panic(expected = "at or past the 0x72dc bytes the shell clears")]
     fn a_read_back_past_the_cleared_extent_fails() {
-        use crate::net::info::Packager;
-        let p = ScriptedPackager::new(&[]).cleared_for(MESSAGE_TYPE_LOBBY_STATE_GAME);
+        use crate::net::packager::Packager;
+        let p = ScriptedPackager::new(&[]).cleared_for(msg_type::LOBBY_STATE_GAME);
         let _ = p.i32_at(game_data::layout::LOBBY_STATE_GAME_BLOB - 3);
     }
 
@@ -415,7 +431,7 @@ mod tests {
             let mut p = ScriptedPackager::new(&results)
                 .with_int_stream(&ints)
                 .cleared_for(ty);
-            p.follow_elements = true;
+            p.follow_elements = usize::MAX;
             let _ = inspect_with(&mut p, ty);
         }
     }

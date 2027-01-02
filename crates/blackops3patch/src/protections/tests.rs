@@ -35,10 +35,7 @@ impl Protection for Probe {
     fn inspect(input: &[u8]) -> Option<Evidence<ProbeClass>> {
         INSPECTED.with(|n| n.set(n.get() + 1));
         match input {
-            [1] => Some(Evidence {
-                class: ProbeClass,
-                value: None,
-            }),
+            [1] => Some(Evidence::of(ProbeClass)),
             [2] => Some(Evidence {
                 class: ProbeClass,
                 value: Some(19),
@@ -58,61 +55,6 @@ fn probe(mode: Mode) -> Switch {
     let sw = Switch::new("PRB-001", Stage::Beta, Mode::Observe, Lock::Free);
     let _ = sw.set(mode);
     sw
-}
-
-#[test]
-fn effective_table() {
-    use Lock::{Enforce as LE, Free};
-    use Mode::{Enforce, Observe, Off};
-    use Stage::{Beta, Stable};
-    let modes = [None, Some(Off), Some(Observe), Some(Enforce)];
-    for stage in [Stable, Beta] {
-        for default in [Off, Observe, Enforce] {
-            for lock in [LE, Free] {
-                for beta in modes {
-                    for by_id in modes {
-                        let allows = |m: Mode| match lock {
-                            LE => m == Enforce,
-                            Free => true,
-                        };
-                        let mut want = (default, None);
-                        let seen = if stage == Beta { beta } else { None };
-                        for step in [seen, by_id].into_iter().flatten() {
-                            want = if allows(step) {
-                                (step, None)
-                            } else {
-                                (want.0, Some(step))
-                            };
-                        }
-                        if !allows(want.0) {
-                            want.0 = Enforce;
-                        }
-                        assert_eq!(
-                            effective(stage, default, lock, beta, by_id),
-                            want,
-                            "{stage:?} {default:?} {lock:?} {beta:?} {by_id:?}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-    assert_eq!(
-        effective(Beta, Observe, Free, Some(Enforce), None),
-        (Enforce, None)
-    );
-    assert_eq!(
-        effective(Stable, Enforce, LE, None, Some(Off)),
-        (Enforce, Some(Off))
-    );
-    assert_eq!(
-        effective(Stable, Enforce, Free, Some(Off), None),
-        (Enforce, None)
-    );
-    assert_eq!(
-        effective(Beta, Observe, Free, Some(Enforce), Some(Off)),
-        (Off, None)
-    );
 }
 
 #[test]
@@ -214,10 +156,7 @@ fn sanitize_locked_switch_always_applies() {
     assert!(sanitized(&sw, probe_evidence(), &t));
 }
 
-const UNINSPECTED: Evidence<ProbeClass> = Evidence {
-    class: ProbeClass,
-    value: None,
-};
+const UNINSPECTED: Evidence<ProbeClass> = Evidence::of(ProbeClass);
 
 #[test]
 fn uninspectable_enforce_blocks() {
@@ -311,37 +250,45 @@ fn a_full_receive_call_of_peer_auth_fires_logs_once() {
 }
 
 #[test]
-fn log_due_boundaries() {
-    assert!(log_due(0, 0));
-    assert!(!log_due(4_999, 5_000));
-    assert!(log_due(5_000, 5_000));
-    assert!(log_due(u64::MAX, u64::MAX));
+fn a_period_is_claimed_once() {
+    let next = AtomicU64::new(0);
+    let claim = |now| claim_period(&next, now, LOG_PERIOD_MS);
+    assert!(claim(0));
+    assert!(!claim(0));
+    assert!(!claim(LOG_PERIOD_MS - 1));
+    assert!(claim(LOG_PERIOD_MS));
+    assert!(!claim(LOG_PERIOD_MS));
+    assert!(claim(u64::MAX - 1));
+    assert_eq!(next.load(Relaxed), u64::MAX, "saturates");
+    assert!(!claim(u64::MAX - 1));
+    assert!(claim(u64::MAX));
+}
+
+#[test]
+fn outcome_words_and_tags_are_pinned() {
+    for (outcome, word, tag) in [
+        (Outcome::Blocked, "blocked", "BLOCKED"),
+        (Outcome::WouldBlock, "would block", "WOULD BLOCK"),
+        (Outcome::Sanitized, "sanitized", "FIXED"),
+        (Outcome::WouldSanitize, "would sanitize", "WOULD FIX"),
+        (Outcome::Recorded, "recorded", "SEEN"),
+    ] {
+        assert_eq!((outcome.word(), outcome.tag()), (word, tag));
+    }
 }
 
 #[test]
 fn locked_switch_ignores_set() {
     let sw = Switch::new("NET-001", Stage::Stable, Mode::Enforce, Lock::Enforce);
-    assert_eq!(
-        sw.set(Mode::Off),
-        SetOutcome::Refused {
-            wanted: Mode::Off,
-            kept: Mode::Enforce
-        }
-    );
+    assert_eq!(sw.set(Mode::Off), None);
     assert_eq!(sw.mode(), Mode::Enforce);
-    assert_eq!(sw.set(Mode::Enforce), SetOutcome::Unchanged);
+    assert_eq!(sw.set(Mode::Enforce), None);
     sw.mode.store(Mode::Off as u8, Relaxed);
     assert_eq!(sw.mode(), Mode::Enforce);
 
     let free = Switch::new("NET-003", Stage::Beta, Mode::Observe, Lock::Free);
-    assert_eq!(free.set(Mode::Observe), SetOutcome::Unchanged);
-    assert_eq!(
-        free.set(Mode::Off),
-        SetOutcome::Changed {
-            from: Mode::Observe,
-            to: Mode::Off
-        }
-    );
+    assert_eq!(free.set(Mode::Observe), None);
+    assert_eq!(free.set(Mode::Off), Some((Mode::Observe, Mode::Off)));
     assert_eq!(free.mode(), Mode::Off);
 }
 
@@ -364,6 +311,31 @@ fn count_only_never_logs() {
     let _ = check::<Probe>(&sw, &[1], &quiet);
     assert!(quiet.lines().is_empty());
     assert_eq!(sw.fired(), 5);
+}
+
+#[test]
+fn a_verdict_is_kept_for_a_crash_entry_while_the_log_is_off() {
+    let sw = probe(Mode::Enforce);
+    let t = Recording::quiet();
+    t.may_remember.set(true);
+    for now in [0, LOG_PERIOD_MS - 1] {
+        t.now.set(now);
+        assert_eq!(check::<Probe>(&sw, &[1], &t), Decision::Block);
+    }
+    assert_eq!(
+        t.lines(),
+        ["protect: PRB-001 enforce: blocked class=probe (fired 1)"]
+    );
+}
+
+#[test]
+fn a_gate_runs_under_the_protections_own_switch() {
+    let before = PROBE_SWITCH.fired();
+    let t = Recording::new();
+    assert_eq!(gate::<Probe>(&[1], &t), Decision::Continue);
+    assert_eq!(gate_each::<Probe>(&[1], "probe", &t), Decision::Continue);
+    gate_record::<Probe>(&[1], &t);
+    assert_eq!(PROBE_SWITCH.fired(), before + 3);
 }
 
 #[test]
@@ -634,7 +606,7 @@ fn check_counts_pass_and_block_through_switch_activity() {
     assert_eq!(check::<Probe>(&sw, &[0], &t), Decision::Continue);
     assert_eq!(check::<Probe>(&sw, &[1], &t), Decision::Block);
     let s = REC.take();
-    assert_eq!((s.checked, s.passed, s.acted), (2, 1, 1));
+    assert_eq!((s.checked(), s.passed, s.acted), (2, 1, 1));
     assert_eq!(s.reasons[usize::from(ProbeClass.code())], 1);
     let _ = sw.set(Mode::Off);
     let _ = check::<Probe>(&sw, &[0], &t);
@@ -650,7 +622,7 @@ fn observe_fire_counts_would_not_acted() {
     assert_eq!(check::<Probe>(&sw, &[1], &t), Decision::Continue);
     assert_eq!(uninspectable(&sw, UNINSPECTED, &t), Decision::Continue);
     let s = REC.take();
-    assert_eq!((s.checked, s.acted, s.would), (2, 0, 2));
+    assert_eq!((s.checked(), s.acted, s.would), (2, 0, 2));
     assert_eq!(s.reasons[usize::from(ProbeClass.code())], 2);
 }
 
@@ -664,13 +636,5 @@ fn sanitize_counts_would_under_observe_and_acted_under_enforce() {
     assert!(sanitized(&sw, probe_evidence(), &t));
     assert!(sanitized::<ProbeClass>(&sw, None, &t));
     let s = REC.take();
-    assert_eq!((s.checked, s.passed, s.acted, s.would), (3, 1, 1, 1));
-}
-
-#[test]
-fn summary_lines_are_logged_under_the_module_the_installer_reads() {
-    assert_eq!(
-        logging::short_module(LIVE_LOG_MODULE),
-        contracts::protect::SUMMARY_MODULE
-    );
+    assert_eq!((s.checked(), s.passed, s.acted, s.would), (3, 1, 1, 1));
 }

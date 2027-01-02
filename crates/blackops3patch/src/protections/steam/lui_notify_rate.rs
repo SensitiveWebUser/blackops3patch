@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use super::lui_model_spam::{LUI_NOTIFY_MAX_COUNT, arg_count_ok};
+use super::lui_model_spam::arg_count_ok;
 use crate::protections::sites::LuiNotifyInput;
 use crate::protections::{Evidence, Protection, Switch, registry};
 
@@ -12,15 +12,11 @@ pub const LUI_NOTIFY_PER_SEC: u64 = 32_768;
 const MILLI: u64 = 1000;
 
 pub const fn lui_notify_cost(count: i32) -> u64 {
-    let n = if count < 0 || count > LUI_NOTIFY_MAX_COUNT {
-        LUI_NOTIFY_MAX_COUNT
-    } else {
-        count
-    };
-    (n as u64).saturating_add(1)
+    (count as u64).saturating_add(1)
 }
 
-/// A bad shape costs nothing: the shape check drops it first.
+/// Whether the bucket can pay for the event. A bad shape passes at no cost: the shape check must
+/// drop it.
 pub fn admit(bucket: &mut TokenBucket, now_ms: u64, argc: i32, count: i32, len: usize) -> bool {
     if !arg_count_ok(argc, count, len) {
         return true;
@@ -87,44 +83,21 @@ impl Protection for LuiNotifyRate {
 
     // STEAM-034: Floods of host menu events.
     fn inspect(i: &LuiNotifyInput) -> Option<Evidence<LuiNotifyRateClass>> {
-        let class = rate_class(i)?;
-        Some(Evidence { class, value: None })
+        (!i.within_rate).then_some(Evidence::of(LuiNotifyRateClass::Rate))
     }
-}
-
-fn rate_class(i: &LuiNotifyInput) -> Option<LuiNotifyRateClass> {
-    (!i.within_rate).then_some(LuiNotifyRateClass::Rate)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::lui_model_spam::tests::{input, received, sender_wire};
-    use super::super::lui_model_spam::{LUI_NOTIFY_FIXED_TOKENS, LUI_NOTIFY_WIRE_MAX, shape_class};
+    use super::super::lui_model_spam::{
+        LUI_NOTIFY_FIXED_TOKENS, LUI_NOTIFY_MAX_COUNT, LUI_NOTIFY_WIRE_MAX,
+    };
     use super::*;
-    use crate::protections::InputClass;
     use proptest::prelude::*;
 
     fn class(i: LuiNotifyInput) -> Option<LuiNotifyRateClass> {
         LuiNotifyRate::inspect(&i).map(|e| e.class)
-    }
-
-    #[test]
-    fn steam_034_flags_only_what_the_bucket_refused() {
-        assert_eq!(
-            class(received("D 5 2 1 2", 2, false)),
-            Some(LuiNotifyRateClass::Rate)
-        );
-        assert_eq!(class(received("D 5 2 1 2", 2, true)), None);
-    }
-
-    #[test]
-    fn steam_034_is_judged_apart_from_the_shape() {
-        let bad_shape = received("D 5 2 1 2 3 4", 2, true);
-        assert!(shape_class(&bad_shape).is_some());
-        assert_eq!(rate_class(&bad_shape), None);
-        let over_rate = received("D 5 2 1 2", 2, false);
-        assert_eq!(shape_class(&over_rate), None);
-        assert_eq!(rate_class(&over_rate), Some(LuiNotifyRateClass::Rate));
     }
 
     #[test]
@@ -136,8 +109,9 @@ mod tests {
             lui_notify_cost(LUI_NOTIFY_MAX_COUNT),
             LUI_NOTIFY_MAX_COUNT as u64 + 1
         );
-        assert_eq!(lui_notify_cost(-1), LUI_NOTIFY_MAX_COUNT as u64 + 1);
-        assert_eq!(lui_notify_cost(i32::MAX), LUI_NOTIFY_MAX_COUNT as u64 + 1);
+        for bad in [-1, i32::MIN, i32::MAX] {
+            assert!(!TokenBucket::new().take(0, lui_notify_cost(bad)), "{bad}");
+        }
     }
 
     fn admit_sent(b: &mut TokenBucket, now: u64, event: i32, args: &[i32]) -> bool {
@@ -250,25 +224,16 @@ mod tests {
         assert!(b.take(10_001, 32));
     }
 
-    #[test]
-    fn steam_034_class_names_are_fixed() {
-        assert_eq!(LuiNotifyRateClass::Rate.name(), "lui-notify-rate");
-    }
-
-    #[test]
-    fn steam_034_switch_matches_id() {
-        assert_eq!(LuiNotifyRate::switch().id(), LuiNotifyRate::ID);
-    }
-
     proptest! {
         #[test]
-        fn steam_034_inspect_never_panics(
+        fn steam_034_flags_iff_the_bucket_refused_whatever_the_shape(
             argc in any::<i32>(),
             count in any::<i32>(),
             len in any::<usize>(),
             r in any::<bool>(),
         ) {
-            let _ = LuiNotifyRate::inspect(&input(argc, count, len, r));
+            let want = (!r).then_some(LuiNotifyRateClass::Rate);
+            prop_assert_eq!(class(input(argc, count, len, r)), want);
         }
 
         #[test]

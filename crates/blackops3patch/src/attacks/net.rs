@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
 use core::ffi::CStr;
 use std::ffi::CString;
 
 use proptest::prelude::*;
 
-use super::fixtures::{self, Client, HOST, Lobby, MEMBER, Msg, Session};
+use super::fixtures::{
+    self, HOST, MEMBER, SERVER, STRANGER, enforcing, lobby_reading, p2p, p2p_from,
+};
 use crate::net::admission::testkit::FakePeers;
-use crate::net::admission::{LOBBY_MESSAGE, PeerClass, Peers, admitted};
+use crate::net::admission::{PeerClass, Peers, admitted};
 use crate::net::info::{InfoGame, gate_info_messages};
+use crate::net::instant::testkit::Model;
 use crate::net::msg::{LobbyMsgBuf, is_read_package};
 use crate::net::p2p::{IM_CBUF_A, IM_DW_CONNECTED, IM_JOIN_REQUEST, IM_LOBBY_MESSAGE, P2pVerdict};
+use crate::net::same_text;
 use crate::protections::net::client_reliable_ack::RELIABLE_WINDOW;
 use crate::protections::net::lobby_inspect::scripted::ScriptedPackager;
-use crate::protections::sites::{self, LobbyMsgInput};
-use crate::protections::{CountOnly, Decision};
-use game_data::layout::netadr;
-
-fn ieq(a: &CStr, b: &CStr) -> bool {
-    crate::net::ascii_stricmp_eq(a.to_bytes(), b.to_bytes())
-}
+use crate::protections::registry::{NET_042, NET_050, NET_052};
+use crate::protections::sites;
+use crate::protections::{CountOnly, Decision, Switch};
 
 struct Peer {
     prep: Option<i32>,
@@ -36,7 +36,7 @@ impl InfoGame for Peer {
         let Some(t) = self.prep else {
             return false;
         };
-        *lm = Lobby::reading(t, Msg::default()).buf();
+        *lm = lobby_reading(t);
         true
     }
     fn info_response_safe(&mut self, _: &mut LobbyMsgBuf) -> (i32, [u64; 2]) {
@@ -55,24 +55,8 @@ impl Peers for Peer {
     }
 }
 
-const STRANGER: i64 = 0x0110_0001_0000_0009;
-
 fn dispatch_info(prep: Option<i32>, safe: i32, friend: bool) -> (i64, bool, usize) {
-    use crate::net::instant::{ImReader, dispatch_instant};
-    struct Reader<'a>(&'a [u8], usize);
-    impl ImReader for Reader<'_> {
-        fn read_byte(&mut self) -> u8 {
-            let b = self.0.get(self.1).copied().unwrap_or(0);
-            self.1 += 1;
-            b
-        }
-        fn unread(&self) -> u32 {
-            (self.0.len() - self.1) as u32
-        }
-        fn read_data(&mut self, out: &mut [u8]) {
-            out.copy_from_slice(&self.0[self.1..self.1 + out.len()]);
-        }
-    }
+    use crate::net::instant::dispatch_instant;
     let mut payload = vec![b'1', IM_LOBBY_MESSAGE];
     payload.extend((0u8..0x40).map(|i| i.wrapping_mul(37)));
     let mut g = Peer {
@@ -85,8 +69,8 @@ fn dispatch_info(prep: Option<i32>, safe: i32, friend: bool) -> (i64, bool, usiz
     let r = dispatch_instant(
         &payload,
         0,
-        &mut Reader(&payload, 0),
-        |body| gate_info_messages(STRANGER, body, &mut g, &CountOnly),
+        &mut Model::new(&payload),
+        |body| gate_info_messages(STRANGER.cast_signed(), body, &mut g, &CountOnly),
         |_, _| {
             handled.set(true);
             1
@@ -119,17 +103,6 @@ fn net_016_a_body_the_reader_refuses_never_reaches_handle_im() {
     assert_eq!(dispatch_info(Some(0x10), 0, false), (1, true, 1));
 }
 
-fn p2p(record: &[u8], msg_size: u32, friend: bool) -> P2pVerdict {
-    crate::net::p2p::classify_and_report_p2p(
-        record,
-        msg_size,
-        true,
-        || friend,
-        |i| sites::read_p2p_packet(i, &CountOnly),
-        &CountOnly,
-    )
-}
-
 #[test]
 fn net_011_p2p_command_and_join_records_are_dropped() {
     for t in [IM_JOIN_REQUEST, IM_CBUF_A, IM_DW_CONNECTED] {
@@ -141,8 +114,14 @@ fn net_011_p2p_command_and_join_records_are_dropped() {
         }
     }
     let short = fixtures::p2p_record(0x10, &[]);
-    assert_eq!(p2p(&short[..5], 0x400, true), P2pVerdict::Drop);
-    assert_eq!(p2p(&short, 5, true), P2pVerdict::Drop);
+    assert_eq!(
+        p2p(&short[..fixtures::P2P_TYPE_OFFSET], 0x400, true),
+        P2pVerdict::Drop
+    );
+    assert_eq!(
+        p2p(&short, fixtures::P2P_TYPE_OFFSET as u32, true),
+        P2pVerdict::Drop
+    );
     assert_eq!(p2p(&[], u32::MAX, true), P2pVerdict::Drop);
     assert_eq!(p2p(&short, short.len() as u32, true), P2pVerdict::Pass);
 }
@@ -156,21 +135,11 @@ fn net_012_lobby_message_from_a_stranger_is_dropped() {
 
 #[test]
 fn net_012_lobby_message_from_an_unbound_game_server_is_dropped() {
-    const SERVER: u64 = 0x0130_0001_0000_0001;
     let r = fixtures::p2p_record(IM_LOBBY_MESSAGE, &[0; 32]);
     let from_server = |bound: bool| {
-        crate::net::p2p::classify_and_report_p2p(
-            &r,
-            r.len() as u32,
-            true,
-            || {
-                let mut p = FakePeers::holding(&[PeerClass::Friend, PeerClass::Asked]);
-                p.held.extend(bound.then_some(PeerClass::BoundServer));
-                admitted(SERVER, LOBBY_MESSAGE, &mut p).is_some()
-            },
-            |_| crate::protections::Decision::Continue,
-            &crate::protections::CountOnly,
-        )
+        let mut held = vec![PeerClass::Friend, PeerClass::Asked];
+        held.extend(bound.then_some(PeerClass::BoundServer));
+        p2p_from(SERVER, &r, r.len() as u32, &held)
     };
     assert_eq!(from_server(false), P2pVerdict::Drop);
     assert_eq!(from_server(true), P2pVerdict::Pass);
@@ -180,15 +149,15 @@ proptest! {
     #[test]
     fn net_011_any_record_is_classified_without_panicking(
         bytes in prop::collection::vec(any::<u8>(), 0..64),
-        msg_size in any::<u32>(),
+        msg_size in prop_oneof![0u32..16, any::<u32>()],
         friend in any::<bool>(),
     ) {
         let v = p2p(&bytes, msg_size, friend);
-        if bytes.len() <= fixtures::P2P_TYPE_OFFSET || msg_size <= 5 {
+        if bytes.len() <= fixtures::P2P_TYPE_OFFSET || msg_size as usize <= fixtures::P2P_TYPE_OFFSET {
             prop_assert_eq!(v, P2pVerdict::Drop);
         }
         if let Some(&t) = bytes.get(fixtures::P2P_TYPE_OFFSET)
-            && msg_size > 5
+            && msg_size as usize > fixtures::P2P_TYPE_OFFSET
             && [IM_JOIN_REQUEST, IM_CBUF_A, IM_DW_CONNECTED].contains(&t)
         {
             prop_assert_eq!(v, P2pVerdict::Drop);
@@ -196,11 +165,17 @@ proptest! {
     }
 }
 
-fn element(lm: &Lobby, original: impl FnOnce() -> i32) -> i32 {
-    let b = lm.buf();
+/// Runs `attack` through a site that only observes: it must go on, and the site must notice it.
+fn only_observed(sw: &Switch, attack: impl FnOnce() -> bool) {
+    let fired = sw.fired();
+    assert!(attack(), "{}: observed by default", sw.id());
+    assert!(sw.fired() > fired, "{}: not seen", sw.id());
+}
+
+fn element(package_type: i32, overflowed: u32, original: impl FnOnce() -> i32) -> i32 {
     crate::net::package::package_element_filter(
-        is_read_package(b.package_type()),
-        lm.msg.overflowed != 0,
+        is_read_package(package_type),
+        overflowed != 0,
         original,
         |i| sites::package_element(i, &CountOnly),
     )
@@ -208,44 +183,26 @@ fn element(lm: &Lobby, original: impl FnOnce() -> i32) -> i32 {
 
 #[test]
 fn net_035_overflowed_read_gets_the_readers_failure() {
+    use game_data::layout::{PACKAGE_TYPE_READ, PACKAGE_TYPE_WRITE};
     for flag in [1, 0x31, 0x100, u32::MAX] {
-        let lm = Lobby::reading(
-            0x10,
-            Msg {
-                overflowed: flag,
-                ..Msg::read_only(0, 16)
-            },
-        );
-        assert_eq!(element(&lm, || unreachable!("game reader ran")), 0);
+        let got = element(PACKAGE_TYPE_READ, flag, || unreachable!("game reader ran"));
+        assert_eq!(got, 0);
     }
-    let writing = Lobby {
-        package_type: game_data::layout::PACKAGE_TYPE_WRITE,
-        ..Lobby::reading(
-            0x10,
-            Msg {
-                overflowed: 1,
-                ..Msg::default()
-            },
-        )
-    };
-    assert_eq!(element(&writing, || 1), 1);
+    assert_eq!(element(PACKAGE_TYPE_WRITE, 1, || 1), 1);
 }
 
 fn prep_read(msg_type: i32) -> Decision {
-    let p = RefCell::new(ScriptedPackager::new(&[]).cleared_for(msg_type));
-    sites::prep_read_msg(
-        &LobbyMsgInput {
-            msg_type,
-            packager: &p,
-        },
-        &CountOnly,
-    )
+    let p = ScriptedPackager::new(&[]).cleared_for(msg_type);
+    p.asked(msg_type, |i| sites::prep_read_msg(i, &CountOnly)).0
 }
 
 #[test]
 fn net_040_out_of_range_message_types_are_refused() {
     for t in [-1, i32::MIN, 0x21, 0x25, 0x100, i32::MAX] {
         assert_eq!(prep_read(t), Decision::Block, "type {t:#x}");
+    }
+    for t in [0, 0x20] {
+        assert_eq!(prep_read(t), Decision::Continue, "type {t:#x}");
     }
 }
 
@@ -263,7 +220,6 @@ fn int_field(key: &str, val: i32) -> bool {
         val,
         &k,
         true,
-        ieq,
         |i| sites::package_field(i, &CountOnly),
         &CountOnly,
     )
@@ -275,7 +231,6 @@ fn uint_field(key: &str, val: u32, datamask_state: i32) -> bool {
         val,
         &k,
         true,
-        ieq,
         || datamask_state,
         |i| sites::package_field(i, &CountOnly),
         &CountOnly,
@@ -323,27 +278,26 @@ fn net_007_datamask_lies_fail_the_read() {
 
 #[test]
 fn net_008_nat_type_is_clamped_in_place() {
-    for v in [5u8, 0x7F, 0xFF] {
+    for (v, want) in [(5u8, 4), (0x7F, 4), (0xFF, 4), (4, 4), (1, 1)] {
         let mut val = v;
         let ok = crate::net::package::package_filter_uchar(
             &mut val,
             c"nattype",
             true,
-            ieq,
             |i| sites::package_field(i, &CountOnly),
             &CountOnly,
         );
         assert!(ok);
-        assert_eq!(val, 4);
+        assert_eq!(val, want, "{v}");
     }
 }
 
-fn host_disconnect(session: &Session, sender: u64, carried: u64) -> (Decision, bool) {
+fn host_disconnect(session_host: u64, sender: u64, carried: u64) -> (Decision, bool) {
     let ran = Cell::new(false);
     let d = crate::net::host_disconnect::host_disconnect_filter(
         sender,
         || Some((0, carried)),
-        |_| session.host(),
+        |_| session_host,
         |i| sites::host_disconnect(i, &CountOnly),
         || ran.set(true),
     );
@@ -352,11 +306,16 @@ fn host_disconnect(session: &Session, sender: u64, carried: u64) -> (Decision, b
 
 #[test]
 fn net_041_member_spoofing_the_host_is_refused() {
-    let adr = fixtures::netadr([10, 0, 0, 1], 3074, netadr::TYPE_IP);
-    let s = Session::new(HOST, adr, &[HOST, MEMBER]);
-    assert_eq!(host_disconnect(&s, MEMBER, HOST), (Decision::Block, false));
-    assert_eq!(host_disconnect(&s, 0, HOST), (Decision::Block, false));
-    assert_eq!(host_disconnect(&s, HOST, HOST), (Decision::Continue, true));
+    for sender in [MEMBER, 0] {
+        assert_eq!(
+            host_disconnect(HOST, sender, HOST),
+            (Decision::Block, false)
+        );
+    }
+    assert_eq!(
+        host_disconnect(HOST, HOST, HOST),
+        (Decision::Continue, true)
+    );
 }
 
 proptest! {
@@ -365,18 +324,17 @@ proptest! {
         host in 1u64.., sender in any::<u64>(),
     ) {
         prop_assume!(sender != host);
-        let s = Session::new(host, [0; netadr::SIZE], &[host]);
-        prop_assert_eq!(host_disconnect(&s, sender, host), (Decision::Block, false));
+        prop_assert_eq!(host_disconnect(host, sender, host), (Decision::Block, false));
     }
 }
 
-fn reliable_ack(c: &Client) -> (Decision, Option<i32>, bool, bool) {
+fn reliable_ack(sequence: i32, acknowledge: i32) -> (Decision, Option<i32>, bool, bool) {
     let clamped = Cell::new(None);
     let (dropped, ran) = (Cell::new(false), Cell::new(false));
     let d = crate::net::reliable_ack::reliable_ack_filter(
         sites::ReliableAckInput {
-            sequence: c.sequence(),
-            acknowledge: c.acknowledge(),
+            sequence,
+            acknowledge,
         },
         |i| sites::client_reliable_ack(i, &CountOnly),
         |s| clamped.set(Some(s)),
@@ -391,22 +349,22 @@ proptest! {
     fn net_044_ack_ahead_of_the_sequence_drops_the_client(
         seq in any::<i32>(), ahead in 1i32..=i32::MAX,
     ) {
-        let c = Client::new(seq, seq.wrapping_add(ahead));
-        prop_assert_eq!(reliable_ack(&c), (Decision::Block, Some(seq), true, false));
+        let got = reliable_ack(seq, seq.wrapping_add(ahead));
+        prop_assert_eq!(got, (Decision::Block, Some(seq), true, false));
     }
 
     #[test]
     fn net_044_ack_inside_the_window_runs_the_handler(
         seq in any::<i32>(), behind in 0..RELIABLE_WINDOW,
     ) {
-        let c = Client::new(seq, seq.wrapping_sub(behind));
-        prop_assert_eq!(reliable_ack(&c), (Decision::Continue, None, false, true));
+        let got = reliable_ack(seq, seq.wrapping_sub(behind));
+        prop_assert_eq!(got, (Decision::Continue, None, false, true));
     }
 }
 
 fn oob(cmd: &[u8], mode: Option<&CStr>) -> bool {
     let c = CString::new(cmd).unwrap();
-    crate::net::connectionless::connectionless_allowed(&c, mode, ieq, |i| {
+    crate::net::connectionless::connectionless_allowed(&c, mode, same_text, |i| {
         sites::connectionless_cmd(i, &CountOnly)
     })
 }
@@ -453,7 +411,7 @@ fn net_022_preload_config_strings_are_scrubbed_in_any_case() {
         let stored = Cell::new(None);
         let _ = get_config_string(
             i,
-            false,
+            || false,
             |_| s.to_vec(),
             |r: &Vec<u8>| mspreload_match(r),
             |at| stored.set(Some(at)),
@@ -468,77 +426,76 @@ fn net_022_preload_config_strings_are_scrubbed_in_any_case() {
 proptest! {
     #[test]
     fn net_026_any_presence_count_fits_the_party(word in any::<i32>()) {
-        use crate::net::presence::{clamp_presence, presence_serialize};
+        use crate::net::presence::{PresenceAction, presence_action};
         use game_data::layout::presence::PARTY_SLOTS;
-        let w = presence_serialize(word, |i| sites::presence_serialize(i, &CountOnly));
-        prop_assert_eq!(w, Some(clamp_presence(word)));
-        let w = clamp_presence(word);
+        let gate = |i: &_| sites::presence_serialize(i, &CountOnly);
+        let PresenceAction::Serialize { write_back } = presence_action(Some(word), gate, &CountOnly)
+        else {
+            panic!("dropped");
+        };
+        let w = write_back.unwrap_or(word);
         prop_assert!(((w >> 2) & 0x1F) < PARTY_SLOTS, "count + 1 slots fit");
         prop_assert_eq!(w & !0x7C, word & !0x7C);
     }
 }
 
-struct Checksum;
-
-impl crate::net::GameNet for Checksum {
-    fn sys_checksum(&self, body: &[u8]) -> u16 {
-        body.iter()
-            .fold(7, |a, b| a.wrapping_mul(31).wrapping_add(u16::from(*b)))
-    }
-}
-
 #[test]
 fn net_003_a_packet_with_a_bad_checksum_has_no_length() {
-    use crate::net::GameNet;
     use crate::net::checksum::verify_packet_checksum;
+    let checksum = |body: &[u8]| {
+        body.iter()
+            .fold(7u16, |a, b| a.wrapping_mul(31).wrapping_add(u16::from(*b)))
+    };
     let body = [1u8, 2, 3, 4];
     let mut packet = body.to_vec();
-    packet.extend(Checksum.sys_checksum(&body).to_le_bytes());
-    assert_eq!(verify_packet_checksum(&packet, &Checksum), 4);
+    packet.extend(checksum(&body).to_le_bytes());
+    let verify = |p: &[u8]| verify_packet_checksum(p, |b| Some(checksum(b)));
+    assert_eq!(verify(&packet), 4);
     for i in 0..packet.len() {
         let mut bad = packet.clone();
         bad[i] ^= 0x10;
-        assert_eq!(verify_packet_checksum(&bad, &Checksum), -1, "byte {i}");
+        assert_eq!(verify(&bad), -1, "byte {i}");
     }
     for short in [&[][..], &[0]] {
-        assert_eq!(verify_packet_checksum(short, &Checksum), -1);
+        assert_eq!(verify(short), -1);
     }
 }
 
 #[test]
 fn net_009_010_message_printers_and_names_never_follow_the_peer() {
-    use crate::net::print::{hk_get_msg_type_name, hk_print_debug_message, hk_print_message};
+    use crate::net::print::{
+        GET_MSG_TYPE_NAME, PRINT_DEBUG_MESSAGE, PRINT_MESSAGE, hk_get_msg_type_name,
+        hk_print_debug_message, hk_print_message,
+    };
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static PRINTED: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "system" fn print() {
+        PRINTED.fetch_add(1, Relaxed);
+    }
+    unsafe extern "system" fn print_debug() -> i32 {
+        PRINTED.fetch_add(1, Relaxed);
+        1
+    }
+    unsafe extern "system" fn table(_: i32) -> *const core::ffi::c_char {
+        c"reached".as_ptr()
+    }
+    let _originals = (
+        PRINT_MESSAGE.stand_in(print),
+        PRINT_DEBUG_MESSAGE.stand_in(print_debug),
+        GET_MSG_TYPE_NAME.stand_in(table),
+    );
     // SAFETY: neither replacement reads anything.
     unsafe {
         hk_print_message();
         assert_eq!(hk_print_debug_message(), 0);
     }
-    for index in [i32::MIN, -2, 0x21, 0x7FFF_FFFF] {
-        // SAFETY: an index outside the table is answered with a static string.
-        let name = unsafe { CStr::from_ptr(hk_get_msg_type_name(index)) };
-        assert_eq!(name, c"invalid", "{index}");
-    }
-    assert!(!crate::net::print::msg_type_name_is_invalid(0x20));
-}
-
-struct Bytes<'a>(&'a [u8]);
-
-impl crate::net::instant::ImReader for Bytes<'_> {
-    fn read_byte(&mut self) -> u8 {
-        let Some((first, rest)) = self.0.split_first() else {
-            return 0;
-        };
-        self.0 = rest;
-        *first
-    }
-    fn unread(&self) -> u32 {
-        self.0.len() as u32
-    }
-    fn read_data(&mut self, out: &mut [u8]) {
-        let (now, rest) = self.0.split_at(out.len());
-        out.copy_from_slice(now);
-        self.0 = rest;
-    }
+    assert_eq!(PRINTED.load(Relaxed), 0, "the game's printer was reached");
+    let names = [i32::MIN, -2, 0x21, 0x7FFF_FFFF, 0x20].map(|index| {
+        // SAFETY: the fake reads nothing, and every answer is a static string.
+        unsafe { CStr::from_ptr(hk_get_msg_type_name(index)) }
+    });
+    let refused = c"invalid";
+    assert_eq!(names, [refused, refused, refused, refused, c"reached"]);
 }
 
 fn instant(message: &[u8]) -> bool {
@@ -546,7 +503,7 @@ fn instant(message: &[u8]) -> bool {
     let _ = crate::net::instant::dispatch_instant(
         message,
         0,
-        &mut Bytes(message),
+        &mut Model::new(message),
         |_| false,
         |_, _| {
             handled.set(true);
@@ -593,7 +550,7 @@ fn net_020_a_strangers_invite_is_dropped() {
     use crate::net::invites::invite_allowed;
     let from = |held: &[PeerClass]| {
         invite_allowed(true, || {
-            admitted(STRANGER as u64, INVITE, &mut FakePeers::holding(held)).is_some()
+            admitted(STRANGER, INVITE, &mut FakePeers::holding(held)).is_some()
         })
     };
     assert!(from(&[PeerClass::Friend]));
@@ -607,7 +564,6 @@ fn net_020_a_strangers_invite_is_dropped() {
 
 struct Menu {
     args: [&'static str; 4],
-    host: bool,
     ran: Vec<String>,
 }
 
@@ -638,10 +594,10 @@ impl crate::net::menu::MenuGame for Menu {
         Some(c"mp")
     }
     fn stricmp_eq(&self, a: &CStr, b: &CStr) -> bool {
-        ieq(a, b)
+        same_text(a, b)
     }
     fn is_host(&self) -> bool {
-        self.host
+        true
     }
     fn run_script(&mut self, response: &CStr, menu: &CStr) {
         self.ran.push(format!("{response:?} {menu:?}"));
@@ -657,7 +613,6 @@ fn net_023_024_025_hostile_menu_responses() {
     let run = |v, args: [&'static str; 4], client| {
         let mut g = Menu {
             args,
-            host: true,
             ran: Vec::new(),
         };
         let a = menu_response_decision(
@@ -667,24 +622,33 @@ fn net_023_024_025_hostile_menu_responses() {
             |i| sites::menu_response(i, &CountOnly),
             &CountOnly,
         );
-        (a, g.ran.len())
+        (a, g.ran)
     };
     assert_eq!(
         run(Variant::Plain, ["mr", "77", "5", "ok"], 3),
-        (MenuAction::Script, 1)
+        (MenuAction::Script, vec![r#""ok" "menu""#.to_owned()])
     );
     for id in ["76", "", "-1", "99999999999"] {
         assert_eq!(
             run(Variant::Plain, ["mr", id, "5", "ok"], 3),
-            (MenuAction::Ignored, 0),
+            (MenuAction::Ignored, vec![]),
             "server ID {id:?}"
         );
     }
     for index in ["64", "-1", "2147483648", "-99999999999"] {
-        let _ = run(Variant::Plain, ["mr", "77", index, "ok"], 3);
-        let _ = run(Variant::Cached, ["mr", "77", "5", index], 3);
+        assert_eq!(
+            run(Variant::Plain, ["mr", "77", index, "ok"], 3),
+            (MenuAction::Script, vec![r#""ok" """#.to_owned()]),
+            "menu index {index}"
+        );
     }
-    let _ = run(Variant::Cached, ["mr", "77", "5", "256"], 3);
+    for index in ["256", "-1", "2147483648", "-99999999999"] {
+        assert_eq!(
+            run(Variant::Cached, ["mr", "77", "5", index], 3),
+            (MenuAction::Script, vec![r#""bad" "menu""#.to_owned()]),
+            "event index {index}"
+        );
+    }
     for command in ["endgame", "ENDROUND", "killserverpc", "restart_level_zm"] {
         let member = run(Variant::Plain, ["mr", "77", "5", command], 3);
         assert_eq!(member.0, MenuAction::TempBan(3), "{command}");
@@ -696,43 +660,39 @@ fn net_023_024_025_hostile_menu_responses() {
 #[test]
 fn net_027_the_game_server_endpoint_is_never_started() {
     use crate::net::presence::{LIVE_STEAM_INIT_SERVER, hk_live_steam_init_server};
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static STARTED: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "system" fn init_server() {
+        STARTED.fetch_add(1, Relaxed);
+    }
+    let _original = LIVE_STEAM_INIT_SERVER.stand_in(init_server);
     // SAFETY: the replacement reads nothing.
     unsafe { hk_live_steam_init_server() };
-    assert!(LIVE_STEAM_INIT_SERVER.original().is_none());
+    assert_eq!(
+        STARTED.load(Relaxed),
+        0,
+        "the game's own server was started"
+    );
 }
 
 #[test]
 fn net_036_037_038_039_hostile_lobby_messages_never_reach_the_reader() {
     use crate::protections::net::lobby_inspect::scripted::{
-        hostile_heartbeat, hostile_join_party, hostile_lobby_state,
+        hostile_heartbeat, hostile_join_party, hostile_lobby_state, well_formed,
     };
     use game_data::netproto::msg_type::{
         HOST_HEARTBEAT, JOIN_PARTY, LOBBY_STATE, LOBBY_STATE_GAME,
     };
     let read = |msg_type, p: ScriptedPackager| {
-        let p = RefCell::new(p);
-        crate::net::prefix::prep_read_msg(
+        crate::net::prep_msg::prep_read_msg(
             || true,
             || {
-                Lobby::reading(msg_type, Msg::default()).bytes()[..0x44]
+                lobby_reading(msg_type).0[..game_data::layout::LOBBY_MSG_PAYLOAD_EXTENT]
                     .try_into()
                     .unwrap()
             },
-            |ty, _| {
-                sites::prep_read_msg(
-                    &LobbyMsgInput {
-                        msg_type: ty,
-                        packager: &p,
-                    },
-                    &CountOnly,
-                )
-            },
+            |ty, _| p.asked(ty, |i| sites::prep_read_msg(i, &CountOnly)).0,
         )
-    };
-    let normal = || {
-        let mut p = ScriptedPackager::new(&[true; 512]);
-        p.follow_elements = true;
-        p
     };
     for (ty, hostile) in [
         (JOIN_PARTY, hostile_join_party as fn() -> ScriptedPackager),
@@ -741,12 +701,7 @@ fn net_036_037_038_039_hostile_lobby_messages_never_reach_the_reader() {
         (HOST_HEARTBEAT, hostile_heartbeat),
     ] {
         assert!(!read(ty, hostile()), "hostile {ty:#x}");
-        let good = if ty == HOST_HEARTBEAT {
-            ScriptedPackager::new(&[true; 3])
-        } else {
-            normal()
-        };
-        assert!(read(ty, good), "normal {ty:#x}");
+        assert!(read(ty, well_formed()), "normal {ty:#x}");
     }
 }
 
@@ -759,13 +714,7 @@ fn net_046_a_config_string_past_the_arrays_never_reaches_its_index() {
         let _ = store_config_string_filter(
             index,
             c"text".as_ptr(),
-            |i| {
-                crate::protections::check::<ConfigStringIndex>(
-                    &crate::protections::registry::NET_046,
-                    i,
-                    &CountOnly,
-                )
-            },
+            |i| crate::protections::gate::<ConfigStringIndex>(i, &CountOnly),
             |i, _| {
                 at.set(Some(i));
                 core::ptr::null()
@@ -779,16 +728,10 @@ fn net_046_a_config_string_past_the_arrays_never_reaches_its_index() {
     }
 }
 
-fn enforcing<P: crate::protections::Protection>(i: &P::Input<'_>) -> Decision {
-    use crate::protections::{Lock, Mode, Stage, Switch, check};
-    let sw = Switch::new(P::ID, Stage::Beta, Mode::Enforce, Lock::Free);
-    check::<P>(&sw, i, &CountOnly)
-}
-
 #[test]
 fn net_047_a_server_cannot_change_a_saved_setting() {
     use crate::net::dvar_write::{dvar_write_filter, origin_of};
-    use crate::protections::net::server_dvar::{DvarFlags, ServerDvar, Target};
+    use crate::protections::net::server_dvar::{ServerDvar, Target};
     const BUFFER: usize = 0x10_0000;
     let wrote = |name: usize, saved| {
         let ran = Cell::new(false);
@@ -796,7 +739,7 @@ fn net_047_a_server_cannot_change_a_saved_setting() {
             origin_of(name as *const _, 0, |_| BUFFER),
             || {
                 Some(Target {
-                    flags: DvarFlags::Known(0),
+                    flags: Some(0),
                     saved,
                 })
             },
@@ -842,7 +785,7 @@ fn net_048_051_054_055_056_nobody_acts_for_another_player() {
         assert!(ran(gate, MEMBER, None, false), "left to the game's reader");
     }
     let gate = enforcing::<MigrateStart>;
-    assert!(!ran(gate, MEMBER, Some(STRANGER as u64), false));
+    assert!(!ran(gate, MEMBER, Some(STRANGER), false));
     assert!(ran(gate, MEMBER, Some(HOST), true));
     assert!(ran(gate, MEMBER, Some(0), false), "nobody named");
 }
@@ -853,31 +796,33 @@ fn net_050_052_leader_and_host_messages_from_someone_else() {
     use crate::net::reliable_data::reliable_data_filter;
     use crate::protections::net::content_relay::ContentRelay;
     use crate::protections::net::reliable_data::{DISCONNECT_BIT, ReliableData};
-    let relayed = |sender| {
+    let relayed = |sender, gate: fn(&sites::ContentRelayInput) -> Decision| {
         let ran = Cell::new(false);
-        let _ = content_relay_filter(
-            sender,
-            || Some(1),
-            |_| HOST,
-            enforcing::<ContentRelay>,
-            || ran.set(true),
-        );
+        let _ = content_relay_filter(sender, || Some(1), |_| HOST, gate, || ran.set(true));
         ran.get()
     };
-    assert!(relayed(HOST) && !relayed(MEMBER));
-    let removed = |sender| {
+    let enforced = enforcing::<ContentRelay>;
+    assert!(relayed(HOST, enforced) && !relayed(MEMBER, enforced));
+    only_observed(&NET_052, || {
+        relayed(MEMBER, |i| sites::content_relay(i, &CountOnly))
+    });
+    let removed = |sender, gate: fn(&sites::ReliableDataInput) -> Decision| {
         let ran = Cell::new(false);
         let _ = reliable_data_filter(
             sender,
             || Some((DISCONNECT_BIT, 0)),
             |_| HOST,
-            enforcing::<ReliableData>,
+            gate,
             false,
             || ran.set(true),
         );
         ran.get()
     };
-    assert!(removed(HOST) && !removed(MEMBER));
+    let enforced = enforcing::<ReliableData>;
+    assert!(removed(HOST, enforced) && !removed(MEMBER, enforced));
+    only_observed(&NET_050, || {
+        removed(MEMBER, |i| sites::reliable_data(i, &CountOnly))
+    });
 }
 
 #[test]
@@ -917,20 +862,62 @@ fn net_049_053_malformed_voice_is_never_decoded() {
 }
 
 #[test]
+fn net_045_a_server_command_inside_another_message_never_reaches_the_server() {
+    use crate::net::auth::{AuthMode, fragment};
+    use game_data::layout::MsgT;
+    let delivered = |text: &[u8]| {
+        let mut buf = [0u8; 64];
+        let (mut sent, refused) = (false, Cell::new(false));
+        let mut m = MsgT {
+            data: buf.as_mut_ptr() as usize,
+            maxsize: 64,
+            ..MsgT::default()
+        };
+        let r = fragment::assemble_hook(
+            AuthMode::Ready,
+            1,
+            Some(&mut m),
+            |m| {
+                if std::mem::replace(&mut sent, true) {
+                    return 0;
+                }
+                // SAFETY: the detour hands the original a live message over its larger scratch.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(text.as_ptr(), (*m).data as *mut u8, text.len());
+                    (*m).cursize = text.len() as u32;
+                }
+                1
+            },
+            // SAFETY: the message describes `buf`, which outlives the call.
+            |m| Some(unsafe { core::slice::from_raw_parts_mut(m.data as *mut u8, 64) }),
+            || None,
+            || None,
+            || refused.set(true),
+        );
+        assert_eq!(r == 0, refused.get());
+        r != 0
+    };
+    for cmd in ["steamauth\n", "connect x", "cfl 1", "LM", "anything"] {
+        assert!(!delivered(&[b"\xFF\xFF\xFF\xFF", cmd.as_bytes()].concat()));
+    }
+    assert!(delivered(b"\x03\x09\0\0\0 input"));
+}
+
+#[test]
 fn net_057_a_stranger_gets_no_connection() {
     use crate::net::admission::accept_session;
+    use crate::net::auth::AuthMode;
     let connects = |id: u64, held: &[PeerClass]| {
         let mut p = FakePeers::holding(held);
-        accept_session(id, true, &mut p, |i| {
+        accept_session(id, AuthMode::Ready, &mut p, |i| {
             sites::accept_p2p_session(i, &CountOnly)
         })
         .0
     };
-    let stranger = STRANGER as u64;
-    assert!(!connects(stranger, &[]));
-    assert!(!connects(0x0130_0001_0000_0001, &[PeerClass::Friend]));
+    assert!(!connects(STRANGER, &[]));
+    assert!(!connects(SERVER, &[PeerClass::Friend]));
     for class in [PeerClass::Friend, PeerClass::Member, PeerClass::Vouched] {
-        assert!(connects(stranger, &[class]), "{class:?}");
+        assert!(connects(STRANGER, &[class]), "{class:?}");
     }
 }
 
@@ -939,16 +926,9 @@ fn net_042_rare_message_types_stop_only_when_enforced() {
     use crate::protections::net::unvalidated_lobby_types::UnvalidatedLobbyTypes;
     use game_data::netproto::msg_type::{MODIFIED_STATS, SERVERLIST_INFO, VOICE_PACKET};
     for msg_type in [MODIFIED_STATS, SERVERLIST_INFO, VOICE_PACKET] {
-        let p = RefCell::new(ScriptedPackager::new(&[]));
-        let i = LobbyMsgInput {
-            msg_type,
-            packager: &p,
-        };
-        assert_eq!(enforcing::<UnvalidatedLobbyTypes>(&i), Decision::Block);
-        assert_eq!(
-            prep_read(msg_type),
-            Decision::Continue,
-            "observed by default"
-        );
+        let p = ScriptedPackager::new(&[]);
+        let (enforced, _) = p.asked(msg_type, enforcing::<UnvalidatedLobbyTypes>);
+        assert_eq!(enforced, Decision::Block);
+        only_observed(&NET_042, || prep_read(msg_type) == Decision::Continue);
     }
 }

@@ -5,23 +5,8 @@ use contracts::mods_answers::Answer;
 
 use crate::protections::sites::NativeLoadInput;
 use crate::protections::{
-    Decision, Evidence, Mode, Protection, Switch, Telemetry, registry, uninspectable,
+    Decision, Evidence, Protection, Switch, Telemetry, registry, uninspectable,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Action {
-    Pass,
-    Refuse,
-    Ask,
-}
-
-pub fn decide(answer: Option<Answer>, mode: Mode) -> Action {
-    match (mode, answer) {
-        (Mode::Off | Mode::Observe, _) | (Mode::Enforce, Some(Answer::Allow)) => Action::Pass,
-        (Mode::Enforce, Some(Answer::Deny)) => Action::Refuse,
-        (Mode::Enforce, None) => Action::Ask,
-    }
-}
 
 input_class! {
     pub enum NativeLoadClass {
@@ -31,16 +16,9 @@ input_class! {
     }
 }
 
-/// Refuses a `require` candidate unasked: a Yes could not load it, so a box would only stall.
+/// The verdict for a library that cannot be opened, or not pinned to the file that was checked.
 pub fn unidentified(sw: &Switch, t: &impl Telemetry) -> Decision {
-    uninspectable(
-        sw,
-        Evidence {
-            class: NativeLoadClass::Unidentified,
-            value: None,
-        },
-        t,
-    )
+    uninspectable(sw, Evidence::of(NativeLoadClass::Unidentified), t)
 }
 
 pub struct NativeLoad;
@@ -61,40 +39,23 @@ impl Protection for NativeLoad {
             Some(Answer::Deny) => NativeLoadClass::Denied,
             None => NativeLoadClass::Unapproved,
         };
-        Some(Evidence { class, value: None })
+        Some(Evidence::of(class))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::{Decision, InputClass, Lock, Stage, check};
+    use crate::protections::recording::{Recording, switch};
+    use crate::protections::{Mode, check};
 
     const ANSWERS: [Option<Answer>; 3] = [None, Some(Answer::Allow), Some(Answer::Deny)];
-
-    #[test]
-    fn decide_table() {
-        let table = [
-            (Mode::Off, None, Action::Pass),
-            (Mode::Off, Some(Answer::Allow), Action::Pass),
-            (Mode::Off, Some(Answer::Deny), Action::Pass),
-            (Mode::Observe, None, Action::Pass),
-            (Mode::Observe, Some(Answer::Allow), Action::Pass),
-            (Mode::Observe, Some(Answer::Deny), Action::Pass),
-            (Mode::Enforce, None, Action::Ask),
-            (Mode::Enforce, Some(Answer::Allow), Action::Pass),
-            (Mode::Enforce, Some(Answer::Deny), Action::Refuse),
-        ];
-        for (mode, answer, want) in table {
-            assert_eq!(decide(answer, mode), want, "{mode:?} {answer:?}");
-        }
-    }
 
     #[test]
     fn the_gate_blocks_exactly_what_enforce_refuses() {
         let t = crate::protections::CountOnly;
         for mode in [Mode::Off, Mode::Observe, Mode::Enforce] {
-            let sw = Switch::new("STEAM-027", Stage::Beta, mode, Lock::Free);
+            let sw = switch("STEAM-027", mode);
             for answer in ANSWERS {
                 let d = check::<NativeLoad>(&sw, &NativeLoadInput { answer }, &t);
                 let blocked = mode == Mode::Enforce && answer != Some(Answer::Allow);
@@ -112,25 +73,10 @@ mod tests {
     }
 
     #[test]
-    fn class_names_are_fixed() {
-        assert_eq!(NativeLoadClass::Unapproved.name(), "native-load-unapproved");
-        assert_eq!(NativeLoadClass::Denied.name(), "native-load-denied");
-        assert_eq!(
-            NativeLoadClass::Unidentified.name(),
-            "native-load-unidentified"
-        );
-    }
-
-    #[test]
-    fn steam_027_switch_matches_id() {
-        assert_eq!(NativeLoad::switch().id(), NativeLoad::ID);
-    }
-
-    #[test]
     fn an_unidentified_candidate_is_refused_and_logged_with_its_class() {
-        let t = crate::protections::recording::Recording::new();
+        let t = Recording::new();
         t.now.set(1);
-        let sw = Switch::new("STEAM-027", Stage::Beta, Mode::Enforce, Lock::Free);
+        let sw = switch("STEAM-027", Mode::Enforce);
         assert_eq!(unidentified(&sw, &t), Decision::Block);
         t.now.set(2);
         assert_eq!(unidentified(&sw, &t), Decision::Block);
@@ -143,9 +89,9 @@ mod tests {
 
     #[test]
     fn observe_logs_would_block_with_the_class_only() {
-        let t = crate::protections::recording::Recording::new();
+        let t = Recording::new();
         t.now.set(1);
-        let sw = Switch::new("STEAM-027", Stage::Beta, Mode::Observe, Lock::Free);
+        let sw = switch("STEAM-027", Mode::Observe);
         let d = check::<NativeLoad>(&sw, &NativeLoadInput { answer: None }, &t);
         assert_eq!(d, Decision::Continue);
         assert_eq!(

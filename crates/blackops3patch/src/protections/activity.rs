@@ -10,10 +10,10 @@ use super::InputClass;
 use super::LOG_PERIOD_MS;
 use super::SUMMARY_PERIOD_MS;
 use super::Telemetry;
+use super::claim_period;
 
 static ACTED: AtomicU64 = AtomicU64::new(0);
 
-/// These switch a feature of the game off, or set a lobby up, each time the game itself asks.
 const ROUTINE: [&str; 3] = ["NET-027", "STEAM-005", "STEAM-024"];
 
 /// How often the patch blocked, fixed or recovered from bad input while the log was on.
@@ -21,7 +21,10 @@ pub fn acted_total() -> u64 {
     ACTED.load(Relaxed)
 }
 
-/// How long a stable check that only ever passes may go without a line.
+pub(super) fn add_to_total() {
+    let _ = ACTED.fetch_add(1, Relaxed);
+}
+
 pub const QUIET_PERIOD_MS: u64 = SUMMARY_PERIOD_MS.saturating_mul(10);
 
 pub const REASONS_MAX: usize = 16;
@@ -55,7 +58,6 @@ pub struct Activity {
     id: &'static str,
     kind: ActKind,
     class_name: fn(u8) -> Option<&'static str>,
-    checked: AtomicU32,
     passed: AtomicU32,
     acted: AtomicU32,
     would: AtomicU32,
@@ -86,7 +88,6 @@ pub enum Verdict {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Snapshot {
-    pub checked: u32,
     pub passed: u32,
     pub acted: u32,
     pub would: u32,
@@ -97,11 +98,13 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn is_empty(&self) -> bool {
-        self.checked == 0
-            && self.passed == 0
-            && self.acted == 0
-            && self.would == 0
-            && self.recorded == 0
+        self.checked() == 0
+    }
+
+    pub fn checked(&self) -> u32 {
+        [self.acted, self.would, self.recorded]
+            .into_iter()
+            .fold(self.passed, u32::saturating_add)
     }
 
     pub fn shape(&self) -> u32 {
@@ -127,9 +130,9 @@ impl Snapshot {
     }
 }
 
-/// Saturates instead of wrapping, so a flooded counter never reads as quiet.
+/// Stops at the maximum instead of wrapping to 0.
 #[inline]
-fn bump(c: &AtomicU32) {
+pub fn bump(c: &AtomicU32) {
     let _ = c.try_update(Relaxed, Relaxed, |n| n.checked_add(1));
 }
 
@@ -143,7 +146,6 @@ impl Activity {
             id,
             kind,
             class_name,
-            checked: AtomicU32::new(0),
             passed: AtomicU32::new(0),
             acted: AtomicU32::new(0),
             would: AtomicU32::new(0),
@@ -200,6 +202,15 @@ impl Activity {
         }
     }
 
+    /// Counts a verdict that another record has already added to the total.
+    #[inline]
+    pub fn count_again(&self, v: Verdict, t: &impl Telemetry) {
+        match v {
+            Verdict::Acted(code) => self.flagged(&self.acted, code, self.blocks(code), t),
+            Verdict::Passed | Verdict::Would(_) => self.count(v, t),
+        }
+    }
+
     pub fn each(&self, what: &str, v: Verdict, t: &impl Telemetry) {
         self.count(v, t);
         each_line(self, what, v, t);
@@ -211,13 +222,12 @@ impl Activity {
             return;
         }
         bump(&self.passed);
-        bump(&self.checked);
     }
 
     #[inline]
     pub fn acted(&self, code: u8, t: &impl Telemetry) {
         if t.may_log() && !ROUTINE.contains(&self.id) {
-            let _ = ACTED.fetch_add(1, Relaxed);
+            t.add_to_total();
         }
         self.flagged(&self.acted, code, self.blocks(code), t);
     }
@@ -245,41 +255,25 @@ impl Activity {
         if let Some(r) = self.reasons.get(slot) {
             bump(r);
         }
-        bump(&self.checked);
+    }
+
+    fn read(&self, get: impl Fn(&AtomicU32) -> u32) -> Snapshot {
+        Snapshot {
+            passed: get(&self.passed),
+            acted: get(&self.acted),
+            would: get(&self.would),
+            recorded: get(&self.recorded),
+            blocked: get(&self.blocked),
+            reasons: self.reasons.each_ref().map(get),
+        }
     }
 
     fn peek(&self) -> Snapshot {
-        let mut s = Snapshot {
-            checked: self.checked.load(Relaxed),
-            passed: self.passed.load(Relaxed),
-            acted: self.acted.load(Relaxed),
-            would: self.would.load(Relaxed),
-            recorded: self.recorded.load(Relaxed),
-            blocked: self.blocked.load(Relaxed),
-            ..Snapshot::default()
-        };
-        for (out, r) in s.reasons.iter_mut().zip(&self.reasons) {
-            *out = r.load(Relaxed);
-        }
-        s
+        self.read(|c| c.load(Relaxed))
     }
 
-    /// Reads and resets. Parts are swapped before `checked` (the reverse of bumping), so a racing
-    /// check is never lost, only split across windows.
     pub fn take(&self) -> Snapshot {
-        let mut s = Snapshot {
-            passed: self.passed.swap(0, Relaxed),
-            acted: self.acted.swap(0, Relaxed),
-            would: self.would.swap(0, Relaxed),
-            recorded: self.recorded.swap(0, Relaxed),
-            blocked: self.blocked.swap(0, Relaxed),
-            ..Snapshot::default()
-        };
-        for (out, r) in s.reasons.iter_mut().zip(&self.reasons) {
-            *out = r.swap(0, Relaxed);
-        }
-        s.checked = self.checked.swap(0, Relaxed);
-        s
+        self.read(|c| c.swap(0, Relaxed))
     }
 }
 
@@ -316,6 +310,32 @@ pub fn no_class(_code: u8) -> Option<&'static str> {
 
 const LISTED_MAX: usize = 5;
 
+pub const SINCE_TOGGLE: &str = " (counting since logging was turned on)";
+
+/// A time window in whole seconds, at least 1.
+pub fn window_secs(window_ms: u64) -> u64 {
+    window_ms.saturating_add(500).saturating_div(1000).max(1)
+}
+
+/// Writes `a x3, b x2, +1 more`: the counts that are not 0, in order, naming at most `max`.
+pub fn write_counts(
+    out: &mut String,
+    parts: impl Iterator<Item = (&'static str, u32)>,
+    max: usize,
+) {
+    let mut more = 0usize;
+    for (i, (name, n)) in parts.filter(|(_, n)| *n != 0).enumerate() {
+        if i >= max {
+            more = more.saturating_add(1);
+            continue;
+        }
+        let _ = write!(out, "{}{name} x{n}", if i == 0 { "" } else { ", " });
+    }
+    if more != 0 {
+        let _ = write!(out, ", +{more} more");
+    }
+}
+
 pub fn render_summary(
     a: &Activity,
     s: &Snapshot,
@@ -326,14 +346,13 @@ pub fn render_summary(
     if s.is_empty() {
         return false;
     }
-    let secs = window_ms.saturating_add(500).saturating_div(1000).max(1);
-    let checked = [s.acted, s.would, s.recorded]
-        .into_iter()
-        .fold(s.passed, u32::saturating_add);
+    let secs = window_secs(window_ms);
     let _ = write!(
         out,
-        "protect: {} last {secs}s: checked {checked}, passed {}",
-        a.id, s.passed
+        "protect: {} last {secs}s: checked {}, passed {}",
+        a.id,
+        s.checked(),
+        s.passed
     );
     let blocked = s.blocked.min(s.acted);
     let own = s.acted.saturating_sub(blocked);
@@ -376,32 +395,51 @@ pub fn render_summary(
     }
     let entries = entries.get_mut(..len).unwrap_or_default();
     entries.sort_by_key(|e| core::cmp::Reverse(e.1));
-    for (i, (name, n)) in entries.iter().take(LISTED_MAX).enumerate() {
-        out.push_str(if i == 0 { " (" } else { ", " });
-        let _ = write!(out, "{name} x{n}");
-    }
-    let more = entries.len().saturating_sub(LISTED_MAX);
-    if more != 0 {
-        let _ = write!(out, ", +{more} more");
-    }
     if !entries.is_empty() {
+        out.push_str(" (");
+        write_counts(out, entries.iter().copied(), LISTED_MAX);
         out.push(')');
     }
     if since_toggle {
-        out.push_str(" (counting since logging was turned on)");
+        out.push_str(SINCE_TOGGLE);
     }
     true
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Turn {
+    Unchanged,
+    FirstOn,
+    BackOn,
 }
 
 const SEEN_NONE: u8 = 0;
 const SEEN_OFF: u8 = 1;
 const SEEN_ON: u8 = 2;
 
+#[derive(Default)]
+pub struct LogSeen(AtomicU8);
+
+impl LogSeen {
+    pub const fn new() -> LogSeen {
+        LogSeen(AtomicU8::new(SEEN_NONE))
+    }
+
+    /// `BackOn` only if logging was seen off before; on at the first call is `FirstOn`.
+    pub fn turned(&self, on: bool) -> Turn {
+        let now = if on { SEEN_ON } else { SEEN_OFF };
+        match (on, self.0.swap(now, Relaxed)) {
+            (false, _) | (true, SEEN_ON) => Turn::Unchanged,
+            (true, SEEN_OFF) => Turn::BackOn,
+            (true, _) => Turn::FirstOn,
+        }
+    }
+}
+
 struct Writer {
-    last_emit_ms: AtomicU64,
+    next_emit_ms: AtomicU64,
     last_full_ms: AtomicU64,
-    seen: AtomicU8,
-    /// Whether this check may go quiet while it only passes.
+    seen: LogSeen,
     quiet: fn(&str) -> bool,
     release: AtomicBool,
     last_release_ms: AtomicU64,
@@ -410,9 +448,9 @@ struct Writer {
 impl Writer {
     const fn new(quiet: fn(&str) -> bool) -> Writer {
         Writer {
-            last_emit_ms: AtomicU64::new(0),
+            next_emit_ms: AtomicU64::new(0),
             last_full_ms: AtomicU64::new(0),
-            seen: AtomicU8::new(SEEN_NONE),
+            seen: LogSeen::new(),
             quiet,
             release: AtomicBool::new(false),
             last_release_ms: AtomicU64::new(0),
@@ -421,17 +459,19 @@ impl Writer {
 
     fn track(&self, table: &[&Activity], t: &impl Telemetry, now_ms: u64) -> bool {
         let on = t.may_log();
-        let prev = self.seen.swap(if on { SEEN_ON } else { SEEN_OFF }, Relaxed);
-        if on && prev != SEEN_ON {
-            let shown = if prev == SEEN_OFF { TOGGLED } else { 0 };
+        let turn = self.seen.turned(on);
+        if turn != Turn::Unchanged {
+            let back_on = turn == Turn::BackOn;
+            let shown = if back_on { TOGGLED } else { 0 };
             for a in table {
-                if prev == SEEN_OFF {
+                if back_on {
                     let _ = a.take();
                 }
                 a.since_ms.store(now_ms, Relaxed);
                 a.shown.store(shown, Relaxed);
             }
-            self.last_emit_ms.store(now_ms, Relaxed);
+            self.next_emit_ms
+                .store(now_ms.saturating_add(LOG_PERIOD_MS), Relaxed);
             self.last_full_ms.store(now_ms, Relaxed);
             self.last_release_ms.store(now_ms, Relaxed);
         }
@@ -471,15 +511,7 @@ impl Writer {
         if !self.track(table, t, now_ms) {
             return;
         }
-        let last = self.last_emit_ms.load(Relaxed);
-        if now_ms.saturating_sub(last) < LOG_PERIOD_MS {
-            return;
-        }
-        if self
-            .last_emit_ms
-            .compare_exchange(last, now_ms, Relaxed, Relaxed)
-            .is_err()
-        {
+        if !claim_period(&self.next_emit_ms, now_ms, LOG_PERIOD_MS) {
             return;
         }
         let full = now_ms.saturating_sub(self.last_full_ms.load(Relaxed)) >= SUMMARY_PERIOD_MS;
@@ -488,19 +520,8 @@ impl Writer {
         }
         self.write(table, t, now_ms, full);
     }
-
-    #[cfg(test)]
-    fn flush(&self, table: &[&Activity], t: &impl Telemetry, now_ms: u64) {
-        if !self.track(table, t, now_ms) {
-            return;
-        }
-        self.last_emit_ms.store(now_ms, Relaxed);
-        self.last_full_ms.store(now_ms, Relaxed);
-        self.write(table, t, now_ms, true);
-    }
 }
 
-/// Betas keep their counts coming: the installer and testers read them.
 fn stable(id: &str) -> bool {
     !super::registry::REGISTRY
         .iter()
@@ -558,20 +579,7 @@ pub fn each_line(a: &Activity, what: &str, v: Verdict, t: &impl Telemetry) {
         return;
     }
     let now = t.now_ms();
-    let next = a.next_line_ms.load(Relaxed);
-    if now < next
-        || a.next_line_ms
-            .compare_exchange(
-                next,
-                now.saturating_add(EACH_LINE_PERIOD_MS),
-                Relaxed,
-                Relaxed,
-            )
-            .is_err()
-    {
-        return;
-    }
-    if !t.line_budget().take(now) {
+    if !claim_period(&a.next_line_ms, now, EACH_LINE_PERIOD_MS) || !t.line_budget().take(now) {
         return;
     }
     let (verb, code) = match v {
@@ -597,375 +605,142 @@ pub fn each_line(a: &Activity, what: &str, v: Verdict, t: &impl Telemetry) {
     }
 }
 
-pub static NET_034: Activity = Activity::new(
-    "NET-034",
-    ActKind::Gate,
-    class_name::<super::net::member_count::MemberCountClass>,
-);
-pub static NET_035: Activity = Activity::new(
-    "NET-035",
-    ActKind::Gate,
-    class_name::<super::net::element_overflow::ElementOverflowClass>,
-);
-pub static NET_036: Activity = Activity::new(
-    "NET-036",
-    ActKind::Gate,
-    class_name::<super::net::join_party::JoinPartyClass>,
-);
-pub static NET_037: Activity = Activity::new(
-    "NET-037",
-    ActKind::Gate,
-    class_name::<super::net::lobby_state::LobbyStateClass>,
-);
-pub static NET_038: Activity = Activity::new(
-    "NET-038",
-    ActKind::Gate,
-    class_name::<super::net::lobby_state::LobbyStateClass>,
-);
-pub static NET_039: Activity = Activity::new(
-    "NET-039",
-    ActKind::Gate,
-    class_name::<super::net::heartbeat_nominees::HeartbeatNomineesClass>,
-);
-pub static NET_040: Activity = Activity::new(
-    "NET-040",
-    ActKind::Gate,
-    class_name::<super::net::msg_type_range::MsgTypeRangeClass>,
-);
-pub static NET_041: Activity = Activity::new(
-    "NET-041",
-    ActKind::Gate,
-    class_name::<super::net::host_disconnect_sender::HostDisconnectSenderClass>,
-);
-pub static NET_048: Activity = Activity::new(
-    "NET-048",
-    ActKind::Gate,
-    class_name::<super::net::client_disconnect::ClientDisconnectClass>,
-);
-pub static NET_049: Activity = Activity::new(
-    "NET-049",
-    ActKind::Gate,
-    class_name::<super::net::voice_subpacket::VoiceSubpacketClass>,
-);
-pub static NET_050: Activity = Activity::new(
-    "NET-050",
-    ActKind::Gate,
-    class_name::<super::net::reliable_data::ReliableDataClass>,
-);
-pub static NET_051: Activity = Activity::new(
-    "NET-051",
-    ActKind::Gate,
-    class_name::<super::net::peer_info::PeerInfoClass>,
-);
-pub static NET_052: Activity = Activity::new(
-    "NET-052",
-    ActKind::Gate,
-    class_name::<super::net::content_relay::ContentRelayClass>,
-);
-pub static NET_053: Activity = Activity::new(
-    "NET-053",
-    ActKind::Gate,
-    class_name::<super::net::voice_subpacket_walk::VoiceSubpacketWalkClass>,
-);
-pub static NET_054: Activity = Activity::new(
-    "NET-054",
-    ActKind::Gate,
-    class_name::<super::net::agreement_response::AgreementResponseClass>,
-);
-pub static NET_055: Activity = Activity::new(
-    "NET-055",
-    ActKind::Gate,
-    class_name::<super::net::migrate_test::MigrateTestClass>,
-);
-pub static NET_056: Activity = Activity::new(
-    "NET-056",
-    ActKind::Gate,
-    class_name::<super::net::migrate_start::MigrateStartClass>,
-);
-pub static NET_042: Activity = Activity::new(
-    "NET-042",
-    ActKind::Gate,
-    class_name::<super::net::unvalidated_lobby_types::UnvalidatedLobbyTypesClass>,
-);
-pub static NET_043: Activity = Activity::new(
-    "NET-043",
-    ActKind::Gate,
-    class_name::<super::net::null_session_lobby_type::NullSessionLobbyTypeClass>,
-);
-pub static STEAM_018: Activity = Activity::new(
-    "STEAM-018",
-    ActKind::Sanitize,
-    class_name::<crate::game::server_command_text::ServercmdTextClass>,
-);
-pub static STEAM_019: Activity = Activity::new(
-    "STEAM-019",
-    ActKind::Gate,
-    class_name::<super::steam::lui_model_spam::LuiModelSpamClass>,
-);
-pub static STEAM_034: Activity = Activity::new(
-    "STEAM-034",
-    ActKind::Gate,
-    class_name::<super::steam::lui_notify_rate::LuiNotifyRateClass>,
-);
-pub static STEAM_020: Activity = Activity::new(
-    "STEAM-020",
-    ActKind::Gate,
-    class_name::<super::steam::remote_video_url::RemoteVideoUrlClass>,
-);
-pub static STEAM_021: Activity = Activity::new(
-    "STEAM-021",
-    ActKind::Sanitize,
-    class_name::<super::steam::demo_xanim_cap::DemoXanimCapClass>,
-);
-pub static NET_044: Activity = Activity::new(
-    "NET-044",
-    ActKind::Gate,
-    class_name::<super::net::client_reliable_ack::ClientReliableAckClass>,
-);
-pub static STEAM_030: Activity = Activity::new(
-    "STEAM-030",
-    ActKind::Sanitize,
-    class_name::<crate::game::sys_error_format::SysErrorFormatClass>,
-);
-pub static STEAM_024: Activity = Activity::new("STEAM-024", ActKind::Gate, |c| {
-    named(&["debugger-server-disabled"], c)
-});
-pub static STEAM_025: Activity = Activity::new(
-    "STEAM-025",
-    ActKind::Gate,
-    class_name::<super::steam::paragon_icon_index::ParagonIconIndexClass>,
-);
-pub static STEAM_027: Activity = Activity::new(
-    "STEAM-027",
-    ActKind::Gate,
-    class_name::<super::steam::native_load::NativeLoadClass>,
-);
-pub static STEAM_031: Activity = Activity::new(
-    "STEAM-031",
-    ActKind::Gate,
-    class_name::<super::steam::require_path::RequirePathClass>,
-);
-pub static STEAM_032: Activity = Activity::new(
-    "STEAM-032",
-    ActKind::Gate,
-    class_name::<super::steam::gs_p2p_oversize::GsP2pClass>,
-);
-pub static NET_045: Activity = Activity::new(
-    "NET-045",
-    ActKind::Drop,
-    class_name::<netauth_engine::class::PeerAuthClass>,
-);
-pub static NET_046: Activity = Activity::new(
-    "NET-046",
-    ActKind::Gate,
-    class_name::<super::net::configstring_index::ConfigStringIndexClass>,
-);
-pub static NET_047: Activity = Activity::new(
-    "NET-047",
-    ActKind::Gate,
-    class_name::<super::net::server_dvar::ServerDvarClass>,
-);
-pub static STEAM_033: Activity = Activity::new(
-    "STEAM-033",
-    ActKind::Gate,
-    class_name::<crate::lua::open_url::OpenUrlClass>,
-);
-pub static STEAM_035: Activity = Activity::new(
-    "STEAM-035",
-    ActKind::Record,
-    class_name::<super::steam::io_open::IoOpenClass>,
-);
-pub static STEAM_036: Activity = Activity::new(
-    "STEAM-036",
-    ActKind::Gate,
-    class_name::<super::steam::io_popen::IoPopenClass>,
-);
-pub static STEAM_037: Activity = Activity::new(
-    "STEAM-037",
-    ActKind::Record,
-    class_name::<super::steam::asset_stream::AssetStreamClass>,
-);
-pub static STEAM_038: Activity = Activity::new(
-    "STEAM-038",
-    ActKind::Gate,
-    class_name::<super::steam::own_files::OwnFilesClass>,
-);
-pub static STEAM_039: Activity = Activity::new(
-    "STEAM-039",
-    ActKind::Sanitize,
-    class_name::<super::steam::chunk_length::ChunkLengthClass>,
-);
-pub static STEAM_040: Activity = Activity::new(
-    "STEAM-040",
-    ActKind::Record,
-    class_name::<super::steam::asset_pointer::AssetPointerClass>,
-);
-pub static STEAM_041: Activity = Activity::new(
-    "STEAM-041",
-    ActKind::Sanitize,
-    class_name::<crate::game::misc_hooks::WrappedTextClass>,
-);
-pub static NET_057: Activity = Activity::new(
-    "NET-057",
-    ActKind::Gate,
-    class_name::<super::net::connection_gate::ConnectionClass>,
-);
-pub static STEAM_042: Activity = Activity::new(
-    "STEAM-042",
-    ActKind::Gate,
-    class_name::<super::steam::ticket_record::TicketRecordClass>,
-);
+super::class_names! {
+    fn debug_server_class => ["debugger-server-disabled"];
+    fn game_server_class => ["game-server-disabled"];
+}
 
-pub static CFG_011: Activity = Activity::new(
-    "CFG-011",
-    ActKind::Gate,
-    crate::lua::mod_name::mod_name_class,
-);
-pub static CFG_015: Activity = Activity::new(
-    "CFG-015",
-    ActKind::Gate,
-    crate::game::campaign_fixes::gsc_class,
-);
-pub static EXC_001: Activity = Activity::new("EXC-001", ActKind::Recover, no_class);
-pub static EXC_002: Activity = Activity::new("EXC-002", ActKind::Recover, no_class);
-pub static EXC_003: Activity = Activity::new("EXC-003", ActKind::Recover, no_class);
-pub static EXC_004: Activity = Activity::new("EXC-004", ActKind::Recover, no_class);
-pub static EXC_005: Activity = Activity::new("EXC-005", ActKind::Recover, no_class);
-pub static EXC_006: Activity = Activity::new("EXC-006", ActKind::Recover, no_class);
-pub static EXC_007: Activity = Activity::new("EXC-007", ActKind::Recover, no_class);
-pub static EXC_008: Activity = Activity::new("EXC-008", ActKind::Recover, no_class);
-pub static EXC_009: Activity = Activity::new("EXC-009", ActKind::Recover, no_class);
-pub static EXC_010: Activity = Activity::new("EXC-010", ActKind::Recover, no_class);
-pub static EXC_011: Activity = Activity::new("EXC-011", ActKind::Recover, no_class);
-pub static EXC_012: Activity = Activity::new("EXC-012", ActKind::Recover, no_class);
-pub static EXC_013: Activity = Activity::new("EXC-013", ActKind::Recover, no_class);
-pub static EXC_014: Activity = Activity::new("EXC-014", ActKind::Recover, no_class);
-pub static EXC_015: Activity = Activity::new("EXC-015", ActKind::Recover, no_class);
-pub static EXC_016: Activity = Activity::new("EXC-016", ActKind::Recover, no_class);
-pub static EXC_017: Activity = Activity::new("EXC-017", ActKind::Recover, no_class);
-pub static EXC_018: Activity = Activity::new("EXC-018", ActKind::Recover, no_class);
-pub static EXC_020: Activity = Activity::new("EXC-020", ActKind::Recover, no_class);
-pub static NET_003: Activity = Activity::new(
-    "NET-003",
-    ActKind::Drop,
-    crate::net::checksum::checksum_class,
-);
-pub static NET_005: Activity =
-    Activity::new("NET-005", ActKind::Gate, crate::net::package::package_class);
-pub static NET_006: Activity =
-    Activity::new("NET-006", ActKind::Gate, crate::net::package::package_class);
-pub static NET_007: Activity =
-    Activity::new("NET-007", ActKind::Gate, crate::net::package::package_class);
-pub static NET_008: Activity = Activity::new(
-    "NET-008",
-    ActKind::Sanitize,
-    crate::net::package::package_class,
-);
-pub static NET_009: Activity = Activity::new("NET-009", ActKind::Gate, no_class);
-pub static NET_010: Activity = Activity::new("NET-010", ActKind::Sanitize, no_class);
-pub static NET_011: Activity = Activity::new("NET-011", ActKind::Drop, crate::net::p2p::p2p_class);
-pub static NET_012: Activity = Activity::new("NET-012", ActKind::Drop, crate::net::p2p::p2p_class);
-pub static NET_013: Activity = Activity::new("NET-013", ActKind::Drop, no_class);
-pub static NET_015: Activity =
-    Activity::new("NET-015", ActKind::Drop, crate::net::instant::im_class);
-pub static NET_016: Activity = Activity::new("NET-016", ActKind::Drop, no_class);
-pub static NET_017: Activity = Activity::new("NET-017", ActKind::Drop, no_class);
-pub static NET_018: Activity = Activity::new(
-    "NET-018",
-    ActKind::Drop,
-    crate::net::info::info_response_class,
-);
-pub static NET_019: Activity = Activity::new("NET-019", ActKind::Gate, no_class);
-pub static NET_020: Activity = Activity::new("NET-020", ActKind::Gate, no_class);
-pub static NET_021: Activity = Activity::new(
-    "NET-021",
-    ActKind::Gate,
-    crate::net::connectionless::connectionless_class,
-);
-pub static NET_022: Activity = Activity::new("NET-022", ActKind::Sanitize, no_class);
-pub static NET_023: Activity = Activity::new(
-    "NET-023",
-    ActKind::Sanitize,
-    crate::net::menu::menu_args_class,
-)
-.with_blocks(crate::net::menu::MENU_ARGS_BLOCKS);
-pub static NET_024: Activity = Activity::new(
-    "NET-024",
-    ActKind::Sanitize,
-    crate::net::menu::menu_event_class,
-);
-pub static NET_025: Activity =
-    Activity::new("NET-025", ActKind::Gate, crate::net::menu::menu_ban_class);
-pub static NET_026: Activity = Activity::new("NET-026", ActKind::Sanitize, no_class);
-pub static NET_027: Activity = Activity::new("NET-027", ActKind::Gate, |c| {
-    named(&["game-server-disabled"], c)
-});
-pub static STEAM_002: Activity =
-    Activity::new("STEAM-002", ActKind::Drop, crate::net::p2p::p2p_class);
-pub static STEAM_004: Activity =
-    Activity::new("STEAM-004", ActKind::Gate, crate::steam::chat::chat_class);
-pub static STEAM_005: Activity = Activity::new(
-    "STEAM-005",
-    ActKind::Sanitize,
-    crate::steam::replace::lobby_type_class,
-);
-pub static STEAM_007: Activity = Activity::new(
-    "STEAM-007",
-    ActKind::Sanitize,
-    crate::game::misc_hooks::directive_class,
-);
-pub static STEAM_008: Activity = Activity::new(
-    "STEAM-008",
-    ActKind::Sanitize,
-    crate::game::misc_hooks::model_string_class,
-);
-pub static STEAM_009: Activity = Activity::new(
-    "STEAM-009",
-    ActKind::Gate,
-    crate::game::misc_hooks::model_path_class,
-);
-pub static STEAM_010: Activity = Activity::new(
-    "STEAM-010",
-    ActKind::Gate,
-    crate::game::misc_hooks::allocate_node_class,
-);
-pub static STEAM_011: Activity = Activity::new("STEAM-011", ActKind::Gate, no_class);
-pub static STEAM_012: Activity = Activity::new("STEAM-012", ActKind::Gate, no_class);
-pub static STEAM_013: Activity = Activity::new("STEAM-013", ActKind::Gate, no_class);
-pub static STEAM_014: Activity = Activity::new("STEAM-014", ActKind::Gate, no_class);
-pub static STEAM_015: Activity = Activity::new("STEAM-015", ActKind::Gate, no_class);
-pub static STEAM_016: Activity = Activity::new(
-    "STEAM-016",
-    ActKind::Sanitize,
-    crate::game::misc_hooks::system_info_class,
-);
+macro_rules! records {
+    ($($name:ident = $id:literal, $kind:ident, $class:expr $(, blocks $codes:expr)?;)*) => {
+        $(
+            pub static $name: Activity =
+                Activity::new($id, ActKind::$kind, $class)$(.with_blocks($codes))?;
+        )*
 
-pub static TABLE: &[&Activity] = &[
-    &NET_034, &NET_035, &NET_036, &NET_037, &NET_038, &NET_039, &NET_040, &NET_041, &NET_042,
-    &NET_043, &STEAM_018, &STEAM_019, &STEAM_020, &STEAM_021, &NET_044, &STEAM_030, &STEAM_024,
-    &STEAM_025, &STEAM_027, &STEAM_031, &STEAM_032, &NET_045, &NET_046, &NET_047, &STEAM_033,
-    &STEAM_034, &NET_048, &NET_049, &NET_050, &NET_051, &NET_052, &NET_053, &NET_054, &NET_055,
-    &NET_056, &STEAM_035, &STEAM_036, &STEAM_037, &STEAM_038, &STEAM_039, &STEAM_040, &STEAM_041,
-    &NET_057, &STEAM_042, &CFG_011, &CFG_015, &EXC_001, &EXC_002, &EXC_003, &EXC_004, &EXC_005,
-    &EXC_006, &EXC_007, &EXC_008, &EXC_009, &EXC_010, &EXC_011, &EXC_012, &EXC_013, &EXC_014,
-    &EXC_015, &EXC_016, &EXC_017, &EXC_018, &EXC_020, &NET_003, &NET_005, &NET_006, &NET_007,
-    &NET_008, &NET_009, &NET_010, &NET_011, &NET_012, &NET_013, &NET_015, &NET_016, &NET_017,
-    &NET_018, &NET_019, &NET_020, &NET_021, &NET_022, &NET_023, &NET_024, &NET_025, &NET_026,
-    &NET_027, &STEAM_002, &STEAM_004, &STEAM_005, &STEAM_007, &STEAM_008, &STEAM_009, &STEAM_010,
-    &STEAM_011, &STEAM_012, &STEAM_013, &STEAM_014, &STEAM_015, &STEAM_016,
-];
+        pub static TABLE: &[&Activity] = &[$(&$name),*];
+    };
+}
+
+records! {
+    NET_034 = "NET-034", Gate, class_name::<super::net::member_count::MemberCountClass>;
+    NET_035 = "NET-035", Gate, class_name::<super::net::element_overflow::ElementOverflowClass>;
+    NET_036 = "NET-036", Gate, class_name::<super::net::join_party::JoinPartyClass>;
+    NET_037 = "NET-037", Gate, class_name::<super::net::lobby_state::LobbyStateClass>;
+    NET_038 = "NET-038", Gate, class_name::<super::net::lobby_state::LobbyStateClass>;
+    NET_039 = "NET-039", Gate, class_name::<super::net::heartbeat_nominees::HeartbeatNomineesClass>;
+    NET_040 = "NET-040", Gate, class_name::<super::net::msg_type_range::MsgTypeRangeClass>;
+    NET_041 = "NET-041", Gate,
+        class_name::<super::net::host_disconnect_sender::HostDisconnectSenderClass>;
+    NET_042 = "NET-042", Gate,
+        class_name::<super::net::unvalidated_lobby_types::UnvalidatedLobbyTypesClass>;
+    NET_043 = "NET-043", Gate,
+        class_name::<super::net::null_session_lobby_type::NullSessionLobbyTypeClass>;
+    STEAM_018 = "STEAM-018", Sanitize,
+        class_name::<crate::game::server_command_text::ServercmdTextClass>;
+    STEAM_019 = "STEAM-019", Gate, class_name::<super::steam::lui_model_spam::LuiModelSpamClass>;
+    STEAM_020 = "STEAM-020", Gate,
+        class_name::<super::steam::remote_video_url::RemoteVideoUrlClass>;
+    STEAM_021 = "STEAM-021", Sanitize,
+        class_name::<super::steam::demo_xanim_cap::DemoXanimCapClass>;
+    NET_044 = "NET-044", Gate,
+        class_name::<super::net::client_reliable_ack::ClientReliableAckClass>;
+    STEAM_030 = "STEAM-030", Sanitize,
+        class_name::<crate::game::sys_error_format::SysErrorFormatClass>;
+    STEAM_024 = "STEAM-024", Gate, debug_server_class;
+    STEAM_025 = "STEAM-025", Gate,
+        class_name::<super::steam::paragon_icon_index::ParagonIconIndexClass>;
+    STEAM_027 = "STEAM-027", Gate, class_name::<super::steam::native_load::NativeLoadClass>;
+    STEAM_031 = "STEAM-031", Gate, class_name::<super::steam::require_path::RequirePathClass>;
+    STEAM_032 = "STEAM-032", Gate, class_name::<super::steam::gs_p2p_oversize::GsP2pClass>;
+    NET_045 = "NET-045", Drop, class_name::<netauth_engine::class::PeerAuthClass>;
+    NET_046 = "NET-046", Gate, class_name::<super::net::configstring_index::ConfigStringIndexClass>;
+    NET_047 = "NET-047", Gate, class_name::<super::net::server_dvar::ServerDvarClass>;
+    STEAM_033 = "STEAM-033", Gate, class_name::<crate::lua::open_url::OpenUrlClass>;
+    STEAM_034 = "STEAM-034", Gate, class_name::<super::steam::lui_notify_rate::LuiNotifyRateClass>;
+    NET_048 = "NET-048", Gate, class_name::<super::net::client_disconnect::ClientDisconnectClass>;
+    NET_049 = "NET-049", Gate, class_name::<super::net::voice_subpacket::VoiceSubpacketClass>;
+    NET_050 = "NET-050", Gate, class_name::<super::net::reliable_data::ReliableDataClass>;
+    NET_051 = "NET-051", Gate, class_name::<super::net::peer_info::PeerInfoClass>;
+    NET_052 = "NET-052", Gate, class_name::<super::net::content_relay::ContentRelayClass>;
+    NET_053 = "NET-053", Gate,
+        class_name::<super::net::voice_subpacket_walk::VoiceSubpacketWalkClass>;
+    NET_054 = "NET-054", Gate, class_name::<super::net::agreement_response::AgreementResponseClass>;
+    NET_055 = "NET-055", Gate, class_name::<super::net::migrate_test::MigrateTestClass>;
+    NET_056 = "NET-056", Gate, class_name::<super::net::migrate_start::MigrateStartClass>;
+    STEAM_035 = "STEAM-035", Record, class_name::<super::steam::io_open::IoOpenClass>;
+    STEAM_036 = "STEAM-036", Gate, class_name::<super::steam::io_popen::IoPopenClass>;
+    STEAM_037 = "STEAM-037", Record, class_name::<super::steam::asset_stream::AssetStreamClass>;
+    STEAM_038 = "STEAM-038", Gate, class_name::<super::steam::own_files::OwnFilesClass>;
+    STEAM_039 = "STEAM-039", Sanitize, class_name::<super::steam::chunk_length::ChunkLengthClass>;
+    STEAM_040 = "STEAM-040", Record, class_name::<super::steam::asset_pointer::AssetPointerClass>;
+    STEAM_041 = "STEAM-041", Sanitize, class_name::<crate::game::misc_hooks::WrappedTextClass>;
+    NET_057 = "NET-057", Gate, class_name::<super::net::connection_gate::ConnectionClass>;
+    STEAM_042 = "STEAM-042", Gate, class_name::<super::steam::ticket_record::TicketRecordClass>;
+    CFG_011 = "CFG-011", Gate, class_name::<crate::lua::mod_name::ModNameClass>;
+    CFG_015 = "CFG-015", Gate, crate::game::campaign_fixes::gsc_class;
+    EXC_001 = "EXC-001", Recover, no_class;
+    EXC_002 = "EXC-002", Recover, no_class;
+    EXC_003 = "EXC-003", Recover, no_class;
+    EXC_004 = "EXC-004", Recover, no_class;
+    EXC_005 = "EXC-005", Recover, no_class;
+    EXC_006 = "EXC-006", Recover, no_class;
+    EXC_007 = "EXC-007", Recover, no_class;
+    EXC_008 = "EXC-008", Recover, no_class;
+    EXC_009 = "EXC-009", Recover, no_class;
+    EXC_010 = "EXC-010", Recover, no_class;
+    EXC_011 = "EXC-011", Recover, no_class;
+    EXC_012 = "EXC-012", Recover, no_class;
+    EXC_013 = "EXC-013", Recover, no_class;
+    EXC_014 = "EXC-014", Recover, no_class;
+    EXC_015 = "EXC-015", Recover, no_class;
+    EXC_016 = "EXC-016", Recover, no_class;
+    EXC_017 = "EXC-017", Recover, no_class;
+    EXC_018 = "EXC-018", Recover, no_class;
+    EXC_020 = "EXC-020", Recover, no_class;
+    NET_003 = "NET-003", Drop, crate::net::checksum::checksum_class;
+    NET_005 = "NET-005", Gate, crate::net::package::package_class;
+    NET_006 = "NET-006", Gate, crate::net::package::package_class;
+    NET_007 = "NET-007", Gate, crate::net::package::package_class;
+    NET_008 = "NET-008", Sanitize, crate::net::package::package_class;
+    NET_009 = "NET-009", Gate, no_class;
+    NET_010 = "NET-010", Sanitize, no_class;
+    NET_011 = "NET-011", Drop, crate::net::p2p::p2p_class;
+    NET_012 = "NET-012", Drop, crate::net::p2p::p2p_class;
+    NET_013 = "NET-013", Drop, no_class;
+    NET_015 = "NET-015", Drop, crate::net::instant::im_class;
+    NET_016 = "NET-016", Drop, no_class;
+    NET_017 = "NET-017", Drop, no_class;
+    NET_018 = "NET-018", Drop, crate::net::info_response::info_response_class;
+    NET_019 = "NET-019", Gate, no_class;
+    NET_020 = "NET-020", Gate, no_class;
+    NET_021 = "NET-021", Gate, crate::net::connectionless::connectionless_class;
+    NET_022 = "NET-022", Sanitize, no_class;
+    NET_023 = "NET-023", Sanitize,
+        crate::net::menu::menu_args_class, blocks crate::net::menu::MENU_ARGS_BLOCKS;
+    NET_024 = "NET-024", Sanitize, crate::net::menu::menu_event_class;
+    NET_025 = "NET-025", Gate, crate::net::menu::menu_ban_class;
+    NET_026 = "NET-026", Sanitize, no_class;
+    NET_027 = "NET-027", Gate, game_server_class;
+    STEAM_002 = "STEAM-002", Drop, crate::net::p2p::p2p_class;
+    STEAM_004 = "STEAM-004", Gate, crate::steam::chat::chat_class;
+    STEAM_005 = "STEAM-005", Sanitize, crate::steam::replace::lobby_type_class;
+    STEAM_007 = "STEAM-007", Sanitize, crate::game::misc_hooks::directive_class;
+    STEAM_008 = "STEAM-008", Sanitize, crate::game::misc_hooks::model_string_class;
+    STEAM_009 = "STEAM-009", Gate, crate::game::misc_hooks::model_path_class;
+    STEAM_010 = "STEAM-010", Gate, crate::game::misc_hooks::allocate_node_class;
+    STEAM_011 = "STEAM-011", Gate, no_class;
+    STEAM_012 = "STEAM-012", Gate, no_class;
+    STEAM_013 = "STEAM-013", Gate, no_class;
+    STEAM_014 = "STEAM-014", Gate, no_class;
+    STEAM_015 = "STEAM-015", Gate, no_class;
+    STEAM_016 = "STEAM-016", Sanitize, crate::game::misc_hooks::system_info_class;
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use crate::protections::recording::Recording;
-
-    fn fake(may_log: bool) -> Recording {
-        let t = Recording::new();
-        t.may_log.set(may_log);
-        t
-    }
+    use crate::protections::recording::{Recording, summary_of};
 
     fn codes_fit<C: ClassTable>() {
         for (i, c) in C::VARIANTS.iter().enumerate() {
@@ -976,48 +751,17 @@ mod tests {
             }
         }
     }
+
     #[test]
-    fn class_codes_fit() {
-        macro_rules! codes_fit_all {
-            ($($t:ty),* $(,)?) => { $( codes_fit::<$t>(); )* };
-        }
-        use crate::protections::{net, steam};
-        codes_fit_all!(
-            crate::game::misc_hooks::WrappedTextClass,
-            crate::game::server_command_text::ServercmdTextClass,
-            crate::game::sys_error_format::SysErrorFormatClass,
-            net::client_reliable_ack::ClientReliableAckClass,
-            net::connection_gate::ConnectionClass,
-            net::element_overflow::ElementOverflowClass,
-            net::heartbeat_nominees::HeartbeatNomineesClass,
-            net::host_disconnect_sender::HostDisconnectSenderClass,
-            net::join_party::JoinPartyClass,
-            net::unvalidated_lobby_types::UnvalidatedLobbyTypesClass,
-            net::lobby_state::LobbyStateClass,
-            net::member_count::MemberCountClass,
-            net::msg_type_range::MsgTypeRangeClass,
-            net::null_session_lobby_type::NullSessionLobbyTypeClass,
-            netauth_engine::class::PeerAuthClass,
-            steam::asset_pointer::AssetPointerClass,
-            steam::asset_stream::AssetStreamClass,
-            steam::chunk_length::ChunkLengthClass,
-            steam::demo_xanim_cap::DemoXanimCapClass,
-            steam::gs_p2p_oversize::GsP2pClass,
-            steam::io_open::IoOpenClass,
-            steam::io_popen::IoPopenClass,
-            steam::lui_model_spam::LuiModelSpamClass,
-            steam::lui_notify_rate::LuiNotifyRateClass,
-            steam::native_load::NativeLoadClass,
-            steam::own_files::OwnFilesClass,
-            steam::paragon_icon_index::ParagonIconIndexClass,
-            steam::remote_video_url::RemoteVideoUrlClass,
-            steam::require_path::RequirePathClass,
-            steam::ticket_record::TicketRecordClass,
-            net::configstring_index::ConfigStringIndexClass,
-            net::server_dvar::ServerDvarClass,
-            crate::lua::open_url::OpenUrlClass,
-            net::reliable_data::ReliableDataClass,
-        );
+    fn only_logging_seen_off_before_counts_as_back_on() {
+        let started_on = LogSeen::new();
+        assert_eq!(started_on.turned(true), Turn::FirstOn);
+        assert_eq!(started_on.turned(true), Turn::Unchanged);
+        assert_eq!(started_on.turned(false), Turn::Unchanged);
+        assert_eq!(started_on.turned(true), Turn::BackOn);
+        let started_off = LogSeen::new();
+        assert_eq!(started_off.turned(false), Turn::Unchanged);
+        assert_eq!(started_off.turned(true), Turn::BackOn);
     }
 
     #[test]
@@ -1027,6 +771,7 @@ mod tests {
                 let want: &[(u8, &str)] = &[$(($code, $name)),+];
                 let table: Vec<_> = <$t>::VARIANTS.iter().map(|c| (c.code(), c.name())).collect();
                 assert_eq!(table, want, "{}", stringify!($t));
+                codes_fit::<$t>();
                 $( assert_eq!((<$t>::$v.code(), <$t>::$v.name()), ($code, $name)); )+
             )+ };
         }
@@ -1125,6 +870,7 @@ mod tests {
                 HandshakeMalformed = 10 "handshake-malformed",
                 HandshakeConfirm = 11 "handshake-confirm",
                 HandshakeRate = 12 "handshake-rate",
+                FragmentCommand = 13 "fragment-command",
             }
             crate::protections::net::peer_info::PeerInfoClass {
                 WriteOfAnother = 0 "peer-info-write-of-another",
@@ -1297,25 +1043,25 @@ mod tests {
     #[test]
     fn counts_only_while_logging() {
         let a = record(ActKind::Gate);
-        let t = fake(false);
+        let t = Recording::quiet();
         a.passed(&t);
         a.acted(1, &t);
-        assert_eq!(a.take().checked, 0);
+        assert_eq!(a.take().checked(), 0);
         t.may_log.set(true);
         a.passed(&t);
         let s = a.take();
-        assert_eq!((s.checked, s.passed, s.acted), (1, 1, 0));
+        assert_eq!((s.checked(), s.passed, s.acted), (1, 1, 0));
     }
 
     #[test]
     fn acted_counts_reason_and_overflow_slot() {
         let a = record(ActKind::Gate);
-        let t = fake(true);
+        let t = Recording::new();
         a.acted(2, &t);
         a.acted(2, &t);
         a.acted(200, &t);
         let s = a.take();
-        assert_eq!((s.checked, s.passed, s.acted), (3, 0, 3));
+        assert_eq!((s.checked(), s.passed, s.acted), (3, 0, 3));
         assert_eq!(s.reasons[2], 2);
         assert_eq!(s.reasons[REASONS_MAX - 1], 1);
     }
@@ -1323,7 +1069,7 @@ mod tests {
     #[test]
     fn take_resets() {
         let a = record(ActKind::Gate);
-        let t = fake(true);
+        let t = Recording::new();
         a.passed(&t);
         a.acted(1, &t);
         let _ = a.take();
@@ -1346,7 +1092,6 @@ mod tests {
 
     fn five_three_two() -> Snapshot {
         let mut s = Snapshot {
-            checked: 5,
             passed: 3,
             acted: 2,
             ..Snapshot::default()
@@ -1358,10 +1103,8 @@ mod tests {
     #[test]
     fn summary_line_exact() {
         let a = record(ActKind::Gate);
-        let mut out = String::new();
-        assert!(render_summary(&a, &five_three_two(), 5000, false, &mut out));
         assert_eq!(
-            out,
+            summary_of(&a, &five_three_two()),
             "protect: NET-036 last 5s: checked 5, passed 3, blocked 2 (bad-count x2)"
         );
     }
@@ -1371,32 +1114,18 @@ mod tests {
         let mut s = five_three_two();
         s.reasons[REASONS_MAX - 1] = 1;
         s.reasons[7] = 1;
-        let mut out = String::new();
-        assert!(render_summary(
-            &record(ActKind::Sanitize),
-            &s,
-            5000,
-            false,
-            &mut out
-        ));
         assert_eq!(
-            out,
+            summary_of(&record(ActKind::Sanitize), &s),
             "protect: NET-036 last 5s: checked 5, passed 3, sanitized 2 (bad-count x2, other x2)"
         );
-        let mut out = String::new();
         let s = Snapshot {
-            checked: 1,
             passed: 1,
             ..Snapshot::default()
         };
-        assert!(render_summary(
-            &record(ActKind::Drop),
-            &s,
-            5000,
-            false,
-            &mut out
-        ));
-        assert_eq!(out, "protect: NET-036 last 5s: checked 1, passed 1");
+        assert_eq!(
+            summary_of(&record(ActKind::Drop), &s),
+            "protect: NET-036 last 5s: checked 1, passed 1"
+        );
     }
 
     fn lui_names(code: u8) -> Option<&'static str> {
@@ -1409,15 +1138,13 @@ mod tests {
     #[test]
     fn summary_line_exact_observe_only() {
         let a = Activity::new("STEAM-034", ActKind::Gate, lui_names);
-        let t = fake(true);
+        let t = Recording::new();
         a.passed(&t);
         for _ in 0..3 {
             a.would(0, &t);
         }
-        let mut out = String::new();
-        assert!(render_summary(&a, &a.take(), 5000, false, &mut out));
         assert_eq!(
-            out,
+            summary_of(&a, &a.take()),
             "protect: STEAM-034 last 5s: checked 4, passed 1, would block 3 (lui-notify-rate x3)"
         );
     }
@@ -1425,47 +1152,17 @@ mod tests {
     #[test]
     fn summary_both_acted_and_would() {
         let mut s = five_three_two();
-        s.checked = 6;
         s.would = 1;
         s.reasons[1] = 3;
-        let mut out = String::new();
-        assert!(render_summary(
-            &record(ActKind::Sanitize),
-            &s,
-            5000,
-            false,
-            &mut out
-        ));
         assert_eq!(
-            out,
+            summary_of(&record(ActKind::Sanitize), &s),
             "protect: NET-036 last 5s: checked 6, passed 3, sanitized 2, would sanitize 1 (bad-count x3)"
-        );
-    }
-
-    #[test]
-    fn renders_when_only_parts_are_counted() {
-        let s = Snapshot {
-            acted: 1,
-            ..Snapshot::default()
-        };
-        let mut out = String::new();
-        assert!(render_summary(
-            &record(ActKind::Gate),
-            &s,
-            5000,
-            false,
-            &mut out
-        ));
-        assert_eq!(
-            out,
-            "protect: NET-036 last 5s: checked 1, passed 0, blocked 1"
         );
     }
 
     #[test]
     fn worst_case_line_fits() {
         let s = Snapshot {
-            checked: u32::MAX,
             passed: u32::MAX,
             acted: u32::MAX,
             would: u32::MAX,
@@ -1482,7 +1179,7 @@ mod tests {
                 logging::Timestamp::default(),
                 Level::Info,
                 u32::MAX,
-                contracts::protect::SUMMARY_MODULE,
+                "protections",
                 format_args!("{out}"),
             );
             assert!(line.as_str().ends_with(&format!("{out}\r\n")), "{out}");
@@ -1498,17 +1195,14 @@ mod tests {
         };
         let a = Activity::new("TST-001", ActKind::Gate, names);
         let mut s = Snapshot {
-            checked: 45,
             acted: 45,
             ..Snapshot::default()
         };
         for (i, r) in s.reasons.iter_mut().take(9).enumerate() {
             *r = u32::try_from(i).unwrap() + 1;
         }
-        let mut out = String::new();
-        assert!(render_summary(&a, &s, 5000, false, &mut out));
         assert_eq!(
-            out,
+            summary_of(&a, &s),
             "protect: TST-001 last 5s: checked 45, passed 0, blocked 45 \
              (c8 x9, c7 x8, c6 x7, c5 x6, c4 x5, +4 more)"
         );
@@ -1525,8 +1219,7 @@ mod tests {
     #[test]
     fn counters_saturate() {
         let a = record(ActKind::Gate);
-        let t = fake(true);
-        a.checked.store(u32::MAX, Relaxed);
+        let t = Recording::new();
         a.passed.store(u32::MAX, Relaxed);
         a.acted.store(u32::MAX, Relaxed);
         a.would.store(u32::MAX, Relaxed);
@@ -1539,7 +1232,7 @@ mod tests {
         let s = a.take();
         assert_eq!(
             [
-                s.checked,
+                s.checked(),
                 s.passed,
                 s.acted,
                 s.would,
@@ -1551,7 +1244,11 @@ mod tests {
     }
 
     fn writer_fixture() -> (Writer, Activity, Recording) {
-        (Writer::new(|_| false), record(ActKind::Gate), fake(true))
+        (
+            Writer::new(|_| false),
+            record(ActKind::Gate),
+            Recording::new(),
+        )
     }
 
     #[test]
@@ -1687,27 +1384,35 @@ mod tests {
     }
 
     #[test]
+    fn a_check_that_only_passes_is_written_every_ten_minutes() {
+        let (w, a, t) = (
+            Writer::new(|_| true),
+            record(ActKind::Gate),
+            Recording::new(),
+        );
+        let table = [&a];
+        w.emit(&table, &t, 0);
+        a.passed(&t);
+        w.emit(&table, &t, QUIET_PERIOD_MS - LOG_PERIOD_MS);
+        assert!(t.lines().is_empty());
+        w.emit(&table, &t, QUIET_PERIOD_MS);
+        a.passed(&t);
+        w.emit(&table, &t, QUIET_PERIOD_MS + LOG_PERIOD_MS);
+        assert_eq!(
+            t.lines(),
+            ["protect: NET-036 last 600s: checked 1, passed 1"]
+        );
+    }
+
+    #[test]
     fn off_writes_nothing() {
         let (w, a, t) = writer_fixture();
         let table = [&a];
         w.emit(&table, &t, 10_000);
+        a.passed(&t);
         t.may_log.set(false);
         w.emit(&table, &t, 30_000);
-        w.flush(&table, &t, 31_000);
         assert!(t.lines().is_empty());
-    }
-
-    #[test]
-    fn flush_ignores_the_period_and_states_its_window() {
-        let (w, a, t) = writer_fixture();
-        let table = [&a];
-        w.emit(&table, &t, 10_000);
-        a.passed(&t);
-        w.flush(&table, &t, 12_400);
-        assert_eq!(t.lines().len(), 1);
-        assert!(t.lines()[0].contains("last 2s:"), "{}", t.lines()[0]);
-        w.flush(&table, &t, 13_000);
-        assert_eq!(t.lines().len(), 1, "nothing counted since");
     }
 
     #[test]
@@ -1738,7 +1443,7 @@ mod tests {
     #[test]
     fn each_line_only_while_logging() {
         let a = record(ActKind::Gate);
-        let t = fake(false);
+        let t = Recording::quiet();
         each_line(&a, "handshake", Verdict::Passed, &t);
         assert!(t.lines().is_empty());
         t.may_log.set(true);
@@ -1751,7 +1456,7 @@ mod tests {
 
     #[test]
     fn each_line_outcome_words() {
-        let t = fake(true);
+        let t = Recording::new();
         for (kind, v, want) in [
             (ActKind::Gate, Verdict::Acted(1), "blocked (bad-count)"),
             (ActKind::Gate, Verdict::Would(1), "would block (bad-count)"),
@@ -1771,7 +1476,7 @@ mod tests {
     #[test]
     fn each_line_is_rate_limited_per_record_and_still_counted() {
         let a = record(ActKind::Gate);
-        let t = fake(true);
+        let t = Recording::new();
         t.now.set(10_000);
         a.each("join", Verdict::Passed, &t);
         t.now.set(10_999);
@@ -1784,12 +1489,12 @@ mod tests {
         a.each("join", Verdict::Acted(1), &t);
         assert_eq!(t.lines().len(), 3);
         let s = a.take();
-        assert_eq!((s.checked, s.passed, s.acted), (3, 1, 2));
+        assert_eq!((s.checked(), s.passed, s.acted), (3, 1, 2));
     }
 
     #[test]
     fn each_lines_share_one_budget_per_window() {
-        let t = fake(true);
+        let t = Recording::new();
         t.now.set(50_000);
         let ids: Vec<&'static str> = (0..30)
             .map(|i| &*String::leak(format!("TST-{i:03}")))
@@ -1804,7 +1509,12 @@ mod tests {
         assert_eq!(t.lines().len(), EACH_WINDOW_LINES as usize);
         for a in &records {
             let s = a.take();
-            assert_eq!((s.checked, s.acted, s.reasons[1]), (1, 1, 1), "{}", a.id());
+            assert_eq!(
+                (s.checked(), s.acted, s.reasons[1]),
+                (1, 1, 1),
+                "{}",
+                a.id()
+            );
         }
         t.now.set(52_000);
         for a in &records {
@@ -1818,14 +1528,14 @@ mod tests {
         assert_eq!(t.lines().len(), 2 * EACH_WINDOW_LINES as usize);
         for a in &records {
             let s = a.take();
-            assert_eq!((s.checked, s.passed), (2, 2), "{}", a.id());
+            assert_eq!((s.checked(), s.passed), (2, 2), "{}", a.id());
         }
     }
 
     #[test]
     fn blocking_code_of_a_sanitize_record_reads_as_blocked() {
         let a = Activity::new("NET-036", ActKind::Sanitize, names).with_blocks(1 << 2);
-        let t = fake(true);
+        let t = Recording::new();
         a.each("join", Verdict::Acted(2), &t);
         t.now.set(EACH_LINE_PERIOD_MS);
         a.each("join", Verdict::Acted(1), &t);
@@ -1838,11 +1548,9 @@ mod tests {
         );
         a.passed(&t);
         let s = a.take();
-        assert_eq!((s.checked, s.acted, s.blocked), (3, 2, 1));
-        let mut out = String::new();
-        assert!(render_summary(&a, &s, 5000, false, &mut out));
+        assert_eq!((s.checked(), s.acted, s.blocked), (3, 2, 1));
         assert_eq!(
-            out,
+            summary_of(&a, &s),
             "protect: NET-036 last 5s: checked 3, passed 1, sanitized 1, blocked 1 (bad-count x1, other x1)"
         );
     }
@@ -1850,32 +1558,35 @@ mod tests {
     #[test]
     fn count_maps_each_verdict() {
         let a = record(ActKind::Gate);
-        let t = fake(true);
+        let t = Recording::new();
         a.count(Verdict::Passed, &t);
         a.count(Verdict::Acted(1), &t);
         a.count(Verdict::Would(1), &t);
         let s = a.take();
-        assert_eq!((s.checked, s.passed, s.acted, s.would), (3, 1, 1, 1));
+        assert_eq!((s.checked(), s.passed, s.acted, s.would), (3, 1, 1, 1));
         assert_eq!(s.reasons[1], 2);
     }
 
     #[test]
+    fn a_verdict_counted_again_stays_out_of_the_total() {
+        let (first, again) = (record(ActKind::Gate), record(ActKind::Gate));
+        let t = Recording::new();
+        for v in [Verdict::Passed, Verdict::Acted(1), Verdict::Would(1)] {
+            first.count(v, &t);
+            again.count_again(v, &t);
+        }
+        assert_eq!(first.take(), again.take());
+        assert_eq!(t.total(), 1);
+    }
+
+    #[test]
     fn recover_kind_verbs() {
-        let mut out = String::new();
         let s = Snapshot {
-            checked: 1,
             acted: 1,
             ..Snapshot::default()
         };
-        assert!(render_summary(
-            &record(ActKind::Recover),
-            &s,
-            5000,
-            false,
-            &mut out
-        ));
         assert_eq!(
-            out,
+            summary_of(&record(ActKind::Recover), &s),
             "protect: NET-036 last 5s: checked 1, passed 0, recovered 1"
         );
     }
@@ -1885,17 +1596,18 @@ mod tests {
         for id in ROUTINE {
             assert!(TABLE.iter().any(|a| a.id == id), "{id}");
         }
-        let count = |id| {
+        let count = |id, t: &Recording| {
             let a = Activity::new(id, ActKind::Gate, no_class);
-            let t = fake(true);
-            a.acted(0, &t);
+            a.acted(0, t);
             assert_eq!(a.take().acted, 1, "its own summary still has it");
         };
-        let _one = crate::protections::recording::serial();
-        let before = acted_total();
-        ROUTINE.into_iter().for_each(count);
-        count("TST-902");
-        assert!(acted_total() > before);
+        let t = Recording::new();
+        for id in ROUTINE {
+            count(id, &t);
+        }
+        assert_eq!(t.total(), 0);
+        count("TST-902", &t);
+        assert_eq!(t.total(), 1);
     }
 
     #[test]
@@ -1904,7 +1616,7 @@ mod tests {
         static LOUD: Activity = Activity::new("TST-901", ActKind::Gate, no_class);
         let table: [&Activity; 2] = [&QUIET, &LOUD];
         let w = Writer::new(|id| id == "TST-900");
-        let t = fake(true);
+        let t = Recording::new();
         w.emit(&table, &t, 0);
         QUIET.passed(&t);
         LOUD.passed(&t);

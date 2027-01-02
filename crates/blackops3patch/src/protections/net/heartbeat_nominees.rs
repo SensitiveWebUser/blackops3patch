@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use super::lobby_inspect::{self, InspectFail, MESSAGE_TYPE_HOST_HEARTBEAT};
-use crate::net::info::{Packager, walk};
+use super::lobby_inspect::{self, InspectFail};
+use crate::net::packager::{Packager, walk};
 use crate::protections::sites::LobbyMsgInput;
-use crate::protections::{Evidence, InputClass, Protection, Switch, registry};
+use crate::protections::{Evidence, Protection, Switch, registry};
 use game_data::layout::host_heartbeat::{self as hb, MAX_NOMINEES};
+use game_data::netproto::msg_type;
 
 #[cfg(test)]
 pub(super) const HEADER_CALLS: usize = 3;
@@ -33,30 +34,11 @@ pub fn package_inspect(p: &mut (impl Packager + ?Sized)) -> Option<InspectFail> 
     None
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-pub enum HeartbeatNomineesClass {
-    OversizedNominees,
-    Unavailable = lobby_inspect::UNAVAILABLE_CODE,
-}
-
-impl InputClass for HeartbeatNomineesClass {
-    fn name(self) -> &'static str {
-        match self {
-            HeartbeatNomineesClass::OversizedNominees => "heartbeat-oversized-nominees",
-            HeartbeatNomineesClass::Unavailable => lobby_inspect::InspectorUnavailable.name(),
-        }
+input_class! {
+    pub enum HeartbeatNomineesClass {
+        OversizedNominees => "heartbeat-oversized-nominees",
+        Unavailable = lobby_inspect::UNAVAILABLE_CODE => lobby_inspect::UNAVAILABLE_NAME,
     }
-    fn code(self) -> u8 {
-        self as u8
-    }
-}
-
-impl crate::protections::activity::ClassTable for HeartbeatNomineesClass {
-    const VARIANTS: &'static [Self] = &[
-        HeartbeatNomineesClass::OversizedNominees,
-        HeartbeatNomineesClass::Unavailable,
-    ];
 }
 
 pub struct HeartbeatNominees;
@@ -72,15 +54,13 @@ impl Protection for HeartbeatNominees {
 
     // NET-039: Host heartbeats with more than 18 nominees.
     fn inspect(input: &LobbyMsgInput<'_>) -> Option<Evidence<HeartbeatNomineesClass>> {
-        match lobby_inspect::inspect_input(input, MESSAGE_TYPE_HOST_HEARTBEAT) {
-            Some(InspectFail::NomineeOverflow) => Some(Evidence {
-                class: HeartbeatNomineesClass::OversizedNominees,
-                value: None,
-            }),
-            Some(InspectFail::Unavailable) => Some(Evidence {
-                class: HeartbeatNomineesClass::Unavailable,
-                value: None,
-            }),
+        match lobby_inspect::inspect_input(input, msg_type::HOST_HEARTBEAT) {
+            Some(InspectFail::NomineeOverflow) => {
+                Some(Evidence::of(HeartbeatNomineesClass::OversizedNominees))
+            }
+            Some(InspectFail::Unavailable) => {
+                Some(Evidence::of(HeartbeatNomineesClass::Unavailable))
+            }
             _ => None,
         }
     }
@@ -88,9 +68,8 @@ impl Protection for HeartbeatNominees {
 
 #[cfg(test)]
 mod tests {
-    use super::super::lobby_inspect::scripted::ScriptedPackager;
+    use super::super::lobby_inspect::scripted::{ScriptedPackager, field_end};
     use super::*;
-    use core::cell::RefCell;
     use proptest::prelude::*;
 
     fn answers(n: usize) -> Vec<bool> {
@@ -103,17 +82,12 @@ mod tests {
     }
 
     fn run(answers: &[bool]) -> (Option<HeartbeatNomineesClass>, Vec<String>, bool) {
-        let cell =
-            RefCell::new(ScriptedPackager::new(answers).cleared_for(MESSAGE_TYPE_HOST_HEARTBEAT));
-        let input = LobbyMsgInput {
-            msg_type: MESSAGE_TYPE_HOST_HEARTBEAT,
-            packager: &cell,
-        };
-        let got = HeartbeatNominees::inspect(&input).map(|e| {
+        let p = ScriptedPackager::new(answers).cleared_for(msg_type::HOST_HEARTBEAT);
+        let (got, log) = p.asked(msg_type::HOST_HEARTBEAT, HeartbeatNominees::inspect);
+        let got = got.map(|e| {
             assert_eq!(e.value, None);
             e.class
         });
-        let log = cell.into_inner().log;
         let calls = log.iter().filter(|l| !l.starts_with("array")).count();
         (got, log, calls == answers.len())
     }
@@ -168,12 +142,8 @@ mod tests {
             let a = answers(n);
             let mut p = ScriptedPackager::new(&a);
             p.array_start_result = false;
-            let cell = RefCell::new(p);
-            let input = LobbyMsgInput {
-                msg_type: MESSAGE_TYPE_HOST_HEARTBEAT,
-                packager: &cell,
-            };
-            assert!(HeartbeatNominees::inspect(&input).is_none(), "{n}");
+            let (got, _) = p.asked(msg_type::HOST_HEARTBEAT, HeartbeatNominees::inspect);
+            assert!(got.is_none(), "{n}");
         }
     }
 
@@ -204,64 +174,26 @@ mod tests {
     #[test]
     fn every_slot_fits_the_heartbeat_struct() {
         let (_, log, _) = run(&answers(MAX_NOMINEES));
-        let end = |line: &String| -> Option<usize> {
-            let mut it = line.split(' ');
-            let width = match it.next()? {
-                "int" => 4,
-                "xuid" => 8,
-                _ => return None,
-            };
-            let off = usize::from_str_radix(it.nth(1)?.strip_prefix("0x")?, 16).ok()?;
-            Some(off + width)
-        };
-        let max = log.iter().filter_map(end).max().unwrap();
+        let max = log.iter().filter_map(|l| field_end(l)).max().unwrap();
         assert_eq!(max, game_data::layout::HOST_HEARTBEAT_SIZE);
-    }
-
-    #[test]
-    fn class_name_is_heartbeat_oversized_nominees() {
-        assert_eq!(
-            HeartbeatNomineesClass::OversizedNominees.name(),
-            "heartbeat-oversized-nominees"
-        );
-    }
-
-    #[test]
-    fn net_039_switch_matches_id() {
-        assert_eq!(HeartbeatNominees::switch().id(), HeartbeatNominees::ID);
-    }
-
-    #[test]
-    fn inspects_only_its_own_type() {
-        let mut a = answers(MAX_NOMINEES);
-        *a.last_mut().unwrap() = true;
-        for ty in [0, 2, 3, 0x10, 0x107, -1] {
-            let cell = RefCell::new(ScriptedPackager::new(&a));
-            let input = LobbyMsgInput {
-                msg_type: ty,
-                packager: &cell,
-            };
-            assert!(HeartbeatNominees::inspect(&input).is_none(), "{ty}");
-            assert!(cell.borrow().log.is_empty(), "{ty}");
-        }
     }
 
     proptest! {
         #[test]
         fn heartbeat_inspect_never_panics(
-            results in prop::collection::vec(any::<bool>(), 0..128),
+            results in prop::collection::vec(
+                prop_oneof![999 => Just(true), 1 => Just(false)],
+                0..128,
+            ),
             array_start in any::<bool>(),
-            msg_type in prop_oneof![Just(MESSAGE_TYPE_HOST_HEARTBEAT), any::<i32>()],
+            msg_type in prop_oneof![Just(msg_type::HOST_HEARTBEAT), any::<i32>()],
         ) {
             let mut p = ScriptedPackager::new(&results).cleared_for(msg_type);
             p.array_start_result = array_start;
-            let cell = RefCell::new(p);
-            let input = LobbyMsgInput { msg_type, packager: &cell };
-            let got = HeartbeatNominees::inspect(&input);
-            if msg_type != MESSAGE_TYPE_HOST_HEARTBEAT {
+            let (got, log) = p.asked(msg_type, HeartbeatNominees::inspect);
+            if msg_type != msg_type::HOST_HEARTBEAT {
                 prop_assert!(got.is_none());
             }
-            let log = &cell.borrow().log;
             prop_assert!(log.iter().filter(|l| l.starts_with("xuid")).count() <= MAX_NOMINEES);
             prop_assert!(!log.iter().any(|l| l == "xuid xuid 0xa0"));
         }

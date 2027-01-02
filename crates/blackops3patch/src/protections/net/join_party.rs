@@ -2,45 +2,29 @@
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
 use game_data::layout::join_party as jp;
+use game_data::netproto::msg_type;
 
-use super::lobby_inspect::{
-    self, InspectFail, MESSAGE_TYPE_JOIN_PARTY, first_element, next_element,
-};
-use crate::net::info::{Packager, walk};
+use super::lobby_inspect::{self, InspectFail, counted_list};
+use crate::net::packager::{Packager, walk};
 use crate::protections::sites::LobbyMsgInput;
-use crate::protections::{Evidence, InputClass, Protection, Switch, registry};
+use crate::protections::{Evidence, Protection, Switch, registry};
 
 #[cfg(test)]
 pub(super) const HEADER_CALLS: usize = 20;
 
-fn members(p: &mut (impl Packager + ?Sized), count: i32) -> Result<(), InspectFail> {
-    let mut more = first_element(p, count > 0)?;
-    let mut slot = 0usize;
-    while more {
-        if !walk(
-            p,
-            jp::MEMBERS.wrapping_add(slot.wrapping_mul(jp::MEMBER_STRIDE)),
-            jp::MEMBER,
-        ) {
-            return Err(InspectFail::BadMember);
-        }
-        slot = slot.wrapping_add(1);
-        more = next_element(p, i32::try_from(slot).is_ok_and(|s| s < count), true)?;
-    }
-    Ok(())
-}
-
+/// An oversized count is named even when its own read refused it.
 pub fn package_inspect(p: &mut (impl Packager + ?Sized)) -> Option<InspectFail> {
     let header = walk(p, 0, jp::HEADER);
     let _ = p.array_start(c"members");
-    if !header {
-        return Some(InspectFail::BadPacket);
-    }
     let count = p.i32_at(jp::MEMBER_COUNT);
     if count > jp::MAX_MEMBERS {
         return Some(InspectFail::OversizedMembers);
     }
-    if let Err(f) = members(p, count) {
+    if !header {
+        return Some(InspectFail::BadPacket);
+    }
+    let count = usize::try_from(count).unwrap_or(0);
+    if let Err(f) = counted_list(p, count, jp::MEMBERS, jp::MEMBER_STRIDE, jp::MEMBER) {
         return Some(f);
     }
     if !walk(p, 0, jp::TRAILER) {
@@ -49,42 +33,15 @@ pub fn package_inspect(p: &mut (impl Packager + ?Sized)) -> Option<InspectFail> 
     None
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-pub enum JoinPartyClass {
-    OversizedMembers,
-    ElementWithoutMembers,
-    ElementOverflow,
-    ShortList,
-    Malformed,
-    Unavailable = lobby_inspect::UNAVAILABLE_CODE,
-}
-
-impl InputClass for JoinPartyClass {
-    fn name(self) -> &'static str {
-        match self {
-            JoinPartyClass::OversizedMembers => "join-party-oversized-members",
-            JoinPartyClass::ElementWithoutMembers => "join-party-element-without-members",
-            JoinPartyClass::ElementOverflow => "join-party-element-overflow",
-            JoinPartyClass::ShortList => "join-party-short-list",
-            JoinPartyClass::Malformed => "join-party-malformed",
-            JoinPartyClass::Unavailable => lobby_inspect::InspectorUnavailable.name(),
-        }
+input_class! {
+    pub enum JoinPartyClass {
+        OversizedMembers => "join-party-oversized-members",
+        ElementWithoutMembers => "join-party-element-without-members",
+        ElementOverflow => "join-party-element-overflow",
+        ShortList => "join-party-short-list",
+        Malformed => "join-party-malformed",
+        Unavailable = lobby_inspect::UNAVAILABLE_CODE => lobby_inspect::UNAVAILABLE_NAME,
     }
-    fn code(self) -> u8 {
-        self as u8
-    }
-}
-
-impl crate::protections::activity::ClassTable for JoinPartyClass {
-    const VARIANTS: &'static [Self] = &[
-        JoinPartyClass::OversizedMembers,
-        JoinPartyClass::ElementWithoutMembers,
-        JoinPartyClass::ElementOverflow,
-        JoinPartyClass::ShortList,
-        JoinPartyClass::Malformed,
-        JoinPartyClass::Unavailable,
-    ];
 }
 
 impl From<InspectFail> for JoinPartyClass {
@@ -118,10 +75,7 @@ impl Protection for JoinParty {
 
     // NET-036: Join-party messages that overfill the member list.
     fn inspect(input: &LobbyMsgInput<'_>) -> Option<Evidence<JoinPartyClass>> {
-        lobby_inspect::inspect_input(input, MESSAGE_TYPE_JOIN_PARTY).map(|f| Evidence {
-            class: f.into(),
-            value: None,
-        })
+        lobby_inspect::inspect_input(input, msg_type::JOIN_PARTY).map(|f| Evidence::of(f.into()))
     }
 }
 
@@ -129,7 +83,6 @@ impl Protection for JoinParty {
 mod tests {
     use super::super::lobby_inspect::scripted::ScriptedPackager;
     use super::*;
-    use core::cell::RefCell;
     use game_data::layout::join_party::MEMBER_COUNT;
     use proptest::prelude::*;
 
@@ -147,16 +100,12 @@ mod tests {
     }
 
     fn run(p: ScriptedPackager) -> (Option<JoinPartyClass>, Vec<String>) {
-        let cell = RefCell::new(p);
-        let got = JoinParty::inspect(&LobbyMsgInput {
-            msg_type: MESSAGE_TYPE_JOIN_PARTY,
-            packager: &cell,
-        })
-        .map(|e| {
+        let (got, log) = p.asked(msg_type::JOIN_PARTY, JoinParty::inspect);
+        let got = got.map(|e| {
             assert_eq!(e.value, None);
             e.class
         });
-        (got, cell.into_inner().log)
+        (got, log)
     }
 
     #[test]
@@ -185,6 +134,19 @@ mod tests {
             run(msg(i32::MAX, 0)).0,
             Some(JoinPartyClass::OversizedMembers)
         );
+    }
+
+    #[test]
+    fn an_oversized_count_its_own_read_refuses_is_named() {
+        use crate::net::scripted::behind_field_checks;
+        for (count, want) in [(18, None), (19, Some(InspectFail::OversizedMembers))] {
+            let values = [(MEMBER_COUNT, count), (jp::HEADER[0].off, 0)];
+            let mut p = behind_field_checks(&values, &crate::protections::CountOnly);
+            assert_eq!(package_inspect(&mut p), want, "{count}");
+        }
+        let values = [(jp::HEADER[0].off, 2), (MEMBER_COUNT, 19)];
+        let mut p = behind_field_checks(&values, &crate::protections::CountOnly);
+        assert_eq!(package_inspect(&mut p), Some(InspectFail::BadPacket));
     }
 
     #[test]
@@ -308,45 +270,26 @@ mod tests {
         assert_eq!(log, EXE_READER_ORDER);
     }
 
-    #[test]
-    fn join_party_class_names_are_fixed() {
-        assert_eq!(
-            JoinPartyClass::OversizedMembers.name(),
-            "join-party-oversized-members"
-        );
-        assert_eq!(
-            JoinPartyClass::ElementWithoutMembers.name(),
-            "join-party-element-without-members"
-        );
-        assert_eq!(
-            JoinPartyClass::ElementOverflow.name(),
-            "join-party-element-overflow"
-        );
-        assert_eq!(JoinPartyClass::Malformed.name(), "join-party-malformed");
-        assert_eq!(JoinPartyClass::ShortList.name(), "join-party-short-list");
-    }
-
-    #[test]
-    fn net_036_switch_matches_id() {
-        assert_eq!(JoinParty::switch().id(), JoinParty::ID);
-    }
-
     proptest! {
         #[test]
         fn join_party_inspect_never_panics(
-            results in prop::collection::vec(any::<bool>(), 0..512),
-            count in any::<i32>(),
+            results in prop::collection::vec(
+                prop_oneof![999 => Just(true), 1 => Just(false)],
+                0..400,
+            ),
+            count in prop_oneof![9 => 0..20i32, 1 => any::<i32>()],
+            follow_elements in prop_oneof![0..40usize, Just(usize::MAX)],
             array_start in any::<bool>(),
-            msg_type in prop_oneof![Just(MESSAGE_TYPE_JOIN_PARTY), any::<i32>()],
+            msg_type in prop_oneof![Just(msg_type::JOIN_PARTY), any::<i32>()],
         ) {
             let mut p = ScriptedPackager::new(&results).with_int(MEMBER_COUNT, count);
+            p.follow_elements = follow_elements;
             p.array_start_result = array_start;
-            let cell = RefCell::new(p);
-            let got = JoinParty::inspect(&LobbyMsgInput { msg_type, packager: &cell });
-            if msg_type != MESSAGE_TYPE_JOIN_PARTY {
+            let (got, log) = p.asked(msg_type, JoinParty::inspect);
+            if msg_type != msg_type::JOIN_PARTY {
                 prop_assert!(got.is_none());
             }
-            let members = cell.borrow().log.iter().filter(|l| l.starts_with("xuid xuid")).count();
+            let members = log.iter().filter(|l| l.starts_with("xuid xuid")).count();
             prop_assert!(members <= 18);
         }
     }

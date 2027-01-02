@@ -6,6 +6,7 @@ use crate::protections::{Evidence, Protection, Switch, registry};
 use game_data::layout::p2p_ticket::{
     KIND_REQUEST, KIND_TICKET, LENGTH, RECORD_SIZE, REQUEST_SIZE, TICKET_CAP,
 };
+use game_data::memory::bytes_at;
 
 input_class! {
     pub enum TicketRecordClass {
@@ -17,8 +18,7 @@ input_class! {
 pub struct TicketRecord;
 
 fn word(record: &[u8], at: usize) -> Option<u32> {
-    let bytes = record.get(at..)?.first_chunk::<4>()?;
-    Some(u32::from_le_bytes(*bytes))
+    bytes_at(record, at).map(u32::from_le_bytes)
 }
 
 fn judge(record: &[u8]) -> Option<Evidence<TicketRecordClass>> {
@@ -60,16 +60,8 @@ impl Protection for TicketRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
+    use crate::attacks::fixtures::ticket_record;
     use proptest::prelude::*;
-
-    fn record(kind: u32, length: u32, size: usize) -> Vec<u8> {
-        let mut r = vec![0u8; size.max(8)];
-        r[..4].copy_from_slice(&kind.to_le_bytes());
-        r[LENGTH..LENGTH + 4].copy_from_slice(&length.to_le_bytes());
-        r.truncate(size);
-        r
-    }
 
     fn class(data: &[u8], msg_size: u32) -> Option<TicketRecordClass> {
         TicketRecord::inspect(&P2pInput { data, msg_size }).map(|e| e.class)
@@ -91,7 +83,7 @@ mod tests {
             (240, 4, Some(Short)),
             (240, 3, None),
         ] {
-            let r = record(KIND_TICKET, length, size);
+            let r = ticket_record(KIND_TICKET, length, size);
             assert_eq!(class(&r, size as u32), want, "{length:#x} in {size:#x}");
         }
     }
@@ -104,14 +96,14 @@ mod tests {
             (REQUEST_SIZE, None),
             (REQUEST_SIZE + 1, None),
         ] {
-            let r = record(KIND_REQUEST, u32::MAX, size);
+            let r = ticket_record(KIND_REQUEST, u32::MAX, size);
             assert_eq!(class(&r, size as u32), want, "{size:#x}");
         }
     }
 
     #[test]
     fn only_the_bytes_received_count() {
-        let r = record(KIND_TICKET, 240, RECORD_SIZE);
+        let r = ticket_record(KIND_TICKET, 240, RECORD_SIZE);
         let short = RECORD_SIZE as u32 - 1;
         assert_eq!(class(&r, short), Some(TicketRecordClass::Short));
         assert_eq!(
@@ -119,17 +111,6 @@ mod tests {
             Some(TicketRecordClass::Short),
             "a cut read"
         );
-    }
-
-    #[test]
-    fn class_names_are_fixed() {
-        assert_eq!(TicketRecordClass::Short.name(), "ticket-record-short");
-        assert_eq!(TicketRecordClass::Length.name(), "ticket-record-length");
-    }
-
-    #[test]
-    fn steam_042_switch_matches_id() {
-        assert_eq!(TicketRecord::switch().id(), TicketRecord::ID);
     }
 
     proptest! {
@@ -146,15 +127,13 @@ mod tests {
 
         #[test]
         fn steam_042_passes_only_a_ticket_that_fits(
-            length: u32,
-            size in 0usize..0x500,
-            msg_size in 0u32..0x500,
+            length in prop_oneof![0..=TICKET_CAP, TICKET_CAP - 4..TICKET_CAP + 4, any::<u32>()],
+            size in prop_oneof![4usize..0x500, RECORD_SIZE - 8..RECORD_SIZE + 8],
+            msg_size in prop_oneof![4usize..0x500, RECORD_SIZE - 8..RECORD_SIZE + 8],
         ) {
-            let r = record(KIND_TICKET, length, size);
-            if size.min(msg_size as usize) >= 4 && class(&r, msg_size).is_none() {
-                prop_assert!(length <= TICKET_CAP);
-                prop_assert!(size.min(msg_size as usize) >= RECORD_SIZE);
-            }
+            let r = ticket_record(KIND_TICKET, length, size);
+            let fits = size.min(msg_size) >= RECORD_SIZE && length <= TICKET_CAP;
+            prop_assert_eq!(class(&r, msg_size as u32).is_none(), fits);
         }
     }
 }

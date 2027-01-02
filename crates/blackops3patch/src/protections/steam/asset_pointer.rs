@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use game_data::layout::asset_stream::BLOCK_NAMES;
+use game_data::layout::asset_stream::block_name;
 
 use crate::protections::steam::asset_stream::Block;
-use crate::protections::{Evidence, Protection, Switch, Telemetry, record, registry};
+use crate::protections::{Evidence, Protection, Switch, Telemetry, gate_record, registry};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AssetPointer {
@@ -24,7 +24,7 @@ input_class! {
 
 #[inline]
 pub fn asset_pointer(i: &AssetPointer, t: &impl Telemetry) {
-    record::<AssetPointers>(&registry::STEAM_040, i, t);
+    gate_record::<AssetPointers>(i, t);
 }
 
 pub struct AssetPointers;
@@ -42,9 +42,8 @@ impl Protection for AssetPointers {
     #[inline]
     fn inspect(i: &AssetPointer) -> Option<Evidence<AssetPointerClass>> {
         use AssetPointerClass as C;
-        let known = usize::try_from(i.index).is_ok_and(|n| n < BLOCK_NAMES.len());
         let class = match i.block {
-            _ if !known => C::UnknownBlock,
+            _ if block_name(i.index).is_none() => C::UnknownBlock,
             None => C::NoBlock,
             Some(b) if b.base == 0 || b.size == 0 => C::NoBlock,
             Some(b) if i.offset.checked_add(i.reads).is_none_or(|end| end > b.size) => {
@@ -59,15 +58,14 @@ impl Protection for AssetPointers {
     }
 
     fn value_name(v: u32) -> Option<&'static str> {
-        BLOCK_NAMES.get(usize::try_from(v).ok()?).copied()
+        block_name(v)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::recording::Recording;
-    use crate::protections::{Lock, Mode, Stage};
+    use crate::protections::recording::only_records;
     use proptest::prelude::*;
 
     const SIZE: u64 = 0x1000;
@@ -138,31 +136,11 @@ mod tests {
     }
 
     #[test]
-    fn steam_040_switch_matches_id() {
-        assert_eq!(AssetPointers::switch().id(), AssetPointers::ID);
-    }
-
-    #[test]
     fn steam_040_never_says_it_blocked_even_when_set_to_enforce() {
-        for (mode, want) in [
-            (Mode::Off, None),
-            (Mode::Observe, Some("observe")),
-            (Mode::Enforce, Some("enforce")),
-        ] {
-            let t = Recording::new();
-            let sw = Switch::new("STEAM-040", Stage::Beta, mode, Lock::Free);
-            record::<AssetPointers>(&sw, &at(5, SIZE + 1, 0), &t);
-            let want: Vec<String> = want
-                .map(|m| {
-                    format!(
-                        "protect: STEAM-040 {m}: recorded class=asset-pointer-past-block-end \
-                         value=5 type=virtual (fired 1)"
-                    )
-                })
-                .into_iter()
-                .collect();
-            assert_eq!(t.lines(), want);
-        }
+        only_records::<AssetPointers>(
+            &at(5, SIZE + 1, 0),
+            "class=asset-pointer-past-block-end value=5 type=virtual",
+        );
     }
 
     proptest! {

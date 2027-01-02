@@ -28,17 +28,13 @@ impl Protection for DemoXanimCap {
 
     // STEAM-021: The demo recorder's animation list overflowing.
     fn inspect(count: &i32) -> Option<Evidence<DemoXanimCapClass>> {
-        (!xanim_add_fits(*count)).then_some(Evidence {
-            class: DemoXanimCapClass::ListFull,
-            value: None,
-        })
+        (!xanim_add_fits(*count)).then_some(Evidence::of(DemoXanimCapClass::ListFull))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::InputClass;
     use proptest::prelude::*;
 
     #[test]
@@ -65,20 +61,20 @@ mod tests {
         assert!(!xanim_add_fits(i32::MIN));
     }
 
-    #[test]
-    fn class_name_is_demo_xanim_list_full() {
-        assert_eq!(DemoXanimCapClass::ListFull.name(), "demo-xanim-list-full");
-    }
-
-    #[test]
-    fn steam_021_switch_matches_id() {
-        assert_eq!(DemoXanimCap::switch().id(), DemoXanimCap::ID);
-    }
-
     proptest! {
         #[test]
-        fn steam_021_inspect_never_panics(count in any::<i32>()) {
-            let _ = DemoXanimCap::inspect(&count);
+        fn steam_021_flags_iff_no_record_is_free(
+            count in prop_oneof![
+                -2..2i32,
+                DEMO_MAX_XANIMS - 2..DEMO_MAX_XANIMS + 2,
+                0..DEMO_MAX_XANIMS,
+                any::<i32>(),
+            ],
+        ) {
+            prop_assert_eq!(
+                DemoXanimCap::inspect(&count).is_some(),
+                !(0..DEMO_MAX_XANIMS).contains(&count)
+            );
         }
     }
 }

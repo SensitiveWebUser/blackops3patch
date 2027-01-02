@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use crate::protections::{Decision, Evidence, Protection, Switch, Telemetry};
-use crate::protections::{check, registry};
+use crate::protections::{Decision, Evidence, Protection, Switch, Telemetry, gate, registry};
 
 input_class! {
     pub enum OwnFilesClass {
@@ -19,7 +18,7 @@ pub struct OwnFilesInput {
 
 #[inline]
 pub fn own_files(i: &OwnFilesInput, t: &impl Telemetry) -> Decision {
-    check::<OwnFiles>(&registry::STEAM_038, i, t)
+    gate::<OwnFiles>(i, t)
 }
 
 pub struct OwnFiles;
@@ -35,7 +34,7 @@ impl Protection for OwnFiles {
 
     // STEAM-038: Scripts changing the patch's files or reading its settings.
     fn inspect(i: &OwnFilesInput) -> Option<Evidence<OwnFilesClass>> {
-        i.refused.map(|class| Evidence { class, value: None })
+        i.refused.map(Evidence::of)
     }
 }
 
@@ -44,17 +43,7 @@ mod tests {
     use super::*;
     use crate::protections::activity::ClassTable;
     use crate::protections::recording::Recording;
-    use crate::protections::{InputClass, Lock, Mode, Stage};
-
-    #[test]
-    fn steam_038_switch_matches_id_and_is_locked_on() {
-        let sw = OwnFiles::switch();
-        assert_eq!(sw.id(), OwnFiles::ID);
-        assert_eq!(
-            (sw.stage(), sw.default_mode(), sw.lock()),
-            (Stage::Stable, Mode::Enforce, Lock::Enforce)
-        );
-    }
+    use crate::protections::{InputClass, Lock, Mode, Stage, check};
 
     #[test]
     fn a_judged_open_is_refused_and_any_other_runs() {

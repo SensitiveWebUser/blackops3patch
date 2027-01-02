@@ -4,26 +4,12 @@
 use netauth_engine::class::PeerAuthClass;
 
 use crate::protections::{
-    Decision, Evidence, InputClass, Protection, Switch, Telemetry, check, registry,
+    Decision, Evidence, InputClass, Protection, Switch, Telemetry, gate, registry,
 };
 
 impl InputClass for PeerAuthClass {
     fn name(self) -> &'static str {
-        match self {
-            PeerAuthClass::DatagramLength => "datagram-length",
-            PeerAuthClass::DatagramNoSession => "datagram-no-session",
-            PeerAuthClass::DatagramTag => "datagram-tag",
-            PeerAuthClass::DatagramReplay => "datagram-replay",
-            PeerAuthClass::DatagramIdentity => "datagram-identity",
-            PeerAuthClass::ImTrailerMissing => "im-trailer-missing",
-            PeerAuthClass::ImNoSession => "im-no-session",
-            PeerAuthClass::ImTag => "im-tag",
-            PeerAuthClass::ImReplay => "im-replay",
-            PeerAuthClass::ImIdentity => "im-identity",
-            PeerAuthClass::HandshakeMalformed => "handshake-malformed",
-            PeerAuthClass::HandshakeConfirm => "handshake-confirm",
-            PeerAuthClass::HandshakeRate => "handshake-rate",
-        }
+        PeerAuthClass::name(self)
     }
     fn code(self) -> u8 {
         self as u8
@@ -47,16 +33,13 @@ impl Protection for PeerAuth {
 
     // NET-045: Forged traffic, password guessing and players posing as others.
     fn inspect(input: &PeerAuthClass) -> Option<Evidence<PeerAuthClass>> {
-        Some(Evidence {
-            class: *input,
-            value: None,
-        })
+        Some(Evidence::of(*input))
     }
 }
 
 #[inline]
 pub fn fire(class: PeerAuthClass, t: &impl Telemetry) -> Decision {
-    check::<PeerAuth>(&registry::NET_045, &class, t)
+    gate::<PeerAuth>(&class, t)
 }
 
 #[inline]
@@ -67,21 +50,8 @@ pub fn opened(t: &impl Telemetry) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protections::{CountOnly, Lock, Mode, Stage};
-
-    #[test]
-    fn peer_auth_class_names_unique() {
-        let mut names: Vec<&str> = PeerAuthClass::ALL.iter().map(|c| c.name()).collect();
-        assert_eq!(names.len(), 13);
-        assert!(
-            names.iter().all(|n| {
-                !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
-            })
-        );
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), 13);
-    }
+    use crate::protections::recording::switch;
+    use crate::protections::{CountOnly, Lock, Mode, Stage, check};
 
     #[test]
     fn net_045_counts_each_class_under_its_own_reason() {
@@ -93,7 +63,7 @@ mod tests {
         for c in PeerAuthClass::ALL {
             assert_eq!(fire(c, &t), Decision::Block, "{}", c.name());
             let s = NET_045.take();
-            assert_eq!((s.checked, s.passed, s.acted, s.would), (1, 0, 1, 0));
+            assert_eq!((s.checked(), s.passed, s.acted, s.would), (1, 0, 1, 0));
             for (code, &n) in s.reasons.iter().enumerate() {
                 assert_eq!(n, u32::from(code == c as usize), "{} at {code}", c.name());
             }
@@ -110,15 +80,8 @@ mod tests {
         opened(&t);
         assert_eq!(fire(PeerAuthClass::DatagramReplay, &t), Decision::Block);
         let s = NET_045.take();
-        assert_eq!((s.checked, s.passed, s.acted), (2, 1, 1));
+        assert_eq!((s.checked(), s.passed, s.acted), (2, 1, 1));
         assert_eq!(s.reasons[PeerAuthClass::DatagramReplay as usize], 1);
-    }
-
-    #[test]
-    fn net_045_fire_blocks_every_class() {
-        for c in PeerAuthClass::ALL {
-            assert_eq!(fire(c, &CountOnly), Decision::Block, "{}", c.name());
-        }
     }
 
     #[test]
@@ -128,7 +91,7 @@ mod tests {
             (Mode::Observe, Decision::Continue),
             (Mode::Enforce, Decision::Block),
         ] {
-            let sw = Switch::new("TST-945", Stage::Beta, mode, Lock::Free);
+            let sw = switch("TST-945", mode);
             let got = check::<PeerAuth>(&sw, &PeerAuthClass::DatagramTag, &CountOnly);
             assert_eq!(got, want, "{mode:?}");
         }

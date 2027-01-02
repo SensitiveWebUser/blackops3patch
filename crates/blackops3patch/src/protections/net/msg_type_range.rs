@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
-use crate::net::print::MESSAGE_TYPE_DEMO_STATE;
 use crate::protections::sites::LobbyMsgInput;
 use crate::protections::{Evidence, Protection, Switch, registry};
+use game_data::netproto::msg_type;
 
 pub fn msg_type_is_known(msg_type: i32) -> bool {
-    (0..=MESSAGE_TYPE_DEMO_STATE).contains(&msg_type)
+    (0..=msg_type::LAST).contains(&msg_type)
 }
 
 input_class! {
@@ -26,12 +26,9 @@ impl Protection for MsgTypeRange {
         &registry::NET_040
     }
 
-    // NET-040: Lobby message types the game has no handler for.
+    // NET-040: Lobby message types outside the game's range.
     fn inspect(input: &LobbyMsgInput<'_>) -> Option<Evidence<MsgTypeRangeClass>> {
-        (!msg_type_is_known(input.msg_type)).then_some(Evidence {
-            class: MsgTypeRangeClass::UnknownType,
-            value: None,
-        })
+        (!msg_type_is_known(input.msg_type)).then_some(Evidence::of(MsgTypeRangeClass::UnknownType))
     }
 }
 
@@ -40,8 +37,6 @@ mod tests {
     use super::super::lobby_inspect::scripted::ScriptedPackager;
     use super::*;
     use crate::net::print::msg_type_name_is_invalid;
-    use crate::protections::InputClass;
-    use core::cell::RefCell;
     use proptest::prelude::*;
 
     const DISPATCHED: &[i32] = &[
@@ -50,22 +45,17 @@ mod tests {
     ];
 
     fn run(msg_type: i32) -> (Option<MsgTypeRangeClass>, bool) {
-        let cell = RefCell::new(ScriptedPackager::new(&[true; 8]));
-        let got = MsgTypeRange::inspect(&LobbyMsgInput {
-            msg_type,
-            packager: &cell,
-        })
-        .map(|e| {
+        let (got, log) = ScriptedPackager::new(&[true; 8]).asked(msg_type, MsgTypeRange::inspect);
+        let got = got.map(|e| {
             assert_eq!(e.value, None);
             e.class
         });
-        let untouched = cell.borrow().log.is_empty();
-        (got, untouched)
+        (got, log.is_empty())
     }
 
     #[test]
     fn known_types_pass() {
-        for t in (0..=MESSAGE_TYPE_DEMO_STATE).chain(DISPATCHED.iter().copied()) {
+        for t in (0..=msg_type::LAST).chain(DISPATCHED.iter().copied()) {
             assert_eq!(run(t), (None, true), "{t:#x}");
         }
     }
@@ -86,14 +76,11 @@ mod tests {
 
     #[test]
     fn bound_matches_net_010_and_the_handler_tables() {
-        assert_eq!(
-            DISPATCHED.iter().copied().max(),
-            Some(MESSAGE_TYPE_DEMO_STATE)
-        );
+        assert_eq!(DISPATCHED.iter().copied().max(), Some(msg_type::LAST));
         assert!(DISPATCHED.iter().all(|&t| t >= 0));
-        assert!(!msg_type_name_is_invalid(MESSAGE_TYPE_DEMO_STATE));
-        assert!(msg_type_name_is_invalid(MESSAGE_TYPE_DEMO_STATE + 1));
-        assert!(msg_type_is_known(MESSAGE_TYPE_DEMO_STATE));
+        assert!(!msg_type_name_is_invalid(msg_type::LAST));
+        assert!(msg_type_name_is_invalid(msg_type::LAST + 1));
+        assert!(msg_type_is_known(msg_type::LAST));
     }
 
     #[test]
@@ -108,25 +95,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn class_name_is_unknown_lobby_msg_type() {
-        assert_eq!(
-            MsgTypeRangeClass::UnknownType.name(),
-            "unknown-lobby-msg-type"
-        );
-    }
-
-    #[test]
-    fn net_040_switch_matches_id() {
-        assert_eq!(MsgTypeRange::switch().id(), MsgTypeRange::ID);
-    }
-
     proptest! {
         #[test]
-        fn net_040_inspect_never_panics(msg_type in any::<i32>()) {
+        fn net_040_flags_iff_the_type_is_out_of_range(
+            msg_type in prop_oneof![-2..msg_type::LAST + 3, any::<i32>()],
+        ) {
             let (got, untouched) = run(msg_type);
             prop_assert!(untouched);
-            let known = (0..=MESSAGE_TYPE_DEMO_STATE).contains(&msg_type);
+            let known = (0..=msg_type::LAST).contains(&msg_type);
             prop_assert_eq!(got.is_none(), known);
         }
     }
