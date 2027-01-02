@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 
+use super::comment_shape::{PLACE, shape_problems, text_problems};
 use super::{is_ident_byte, lex, whole_ident_at};
 
 const SPDX_TEXT: &str = "SPDX-License-Identifier: AGPL-3.0-or-later";
 const COPYRIGHT_TEXT: &str = "Copyright (C) 2026 The BlackOps3Patch Authors";
+
+/// Whether the comment `text` on line `line` is a line of the licence header.
+pub(super) fn header_text(line: usize, text: &str) -> bool {
+    line <= 3 && [SPDX_TEXT, COPYRIGHT_TEXT].contains(&text)
+}
 
 const HEADER_EXCLUDED_DIRS: [&str; 4] = ["out", "dist", "gen", "assets"];
 
@@ -311,19 +317,103 @@ pub fn manifest_prose_problems(text: &str) -> Vec<&'static str> {
     found
 }
 
-/// One line for each comment in `contents` with words that do not belong in one.
+const NOT_ALLOWED: &str = "comment is not the licence header, a tool directive or a version pin";
+
+fn shellcheck(comment: &str) -> bool {
+    comment
+        .strip_prefix("shellcheck ")
+        .is_some_and(|args| args.split_whitespace().all(|a| a.contains('=')))
+}
+
+/// Whether `line` is `uses: <action>@<40 hex digits> # v<number>`.
+fn pinned_action(line: &str) -> bool {
+    let code = line.trim_start().trim_start_matches("- ");
+    code.strip_prefix("uses:")
+        .and_then(|rest| rest.split_once('@'))
+        .and_then(|(_, rest)| rest.split_once(" # v"))
+        .is_some_and(|(hash, version)| {
+            hash.len() == 40
+                && hash.bytes().all(|c| c.is_ascii_hexdigit())
+                && version.starts_with(|c: char| c.is_ascii_digit())
+                && !version.trim_end().contains(' ')
+        })
+}
+
+fn shell_function(line: &str) -> bool {
+    line.trim_start()
+        .split_once("()")
+        .is_some_and(|(name, body)| {
+            !name.is_empty()
+                && name.bytes().all(|c| is_ident_byte(c) || c == b'-')
+                && body.trim_start().starts_with('{')
+        })
+}
+
+/// The line and the problem of each comment in a `#`, CSS or HTML file that is not allowed there.
+fn bare_problems(rel: &str, contents: &str) -> Vec<(usize, &'static str)> {
+    let lines: Vec<&str> = contents.lines().collect();
+    let at = |line: usize| line.checked_sub(1).and_then(|k| lines.get(k)).copied();
+    let style = header_comment_style(rel);
+    let hash = style.is_some_and(|(open, ..)| open == "# ");
+    let script = style.is_some_and(|(.., script)| script);
+    let body = |text: &str| text.trim_start_matches('#').trim().to_owned();
+    let mut groups: Vec<(usize, bool, Vec<String>)> = Vec::new();
+    for (line, text) in comments(rel, contents) {
+        let (text, code) = (body(&text), at(line).unwrap_or(""));
+        let tool = line == 1 && code.starts_with("#!") || shellcheck(&text) || pinned_action(code);
+        if header_text(line, &text) || hash && tool {
+            continue;
+        }
+        let whole = !hash || code.trim_start().starts_with('#');
+        match groups.last_mut() {
+            Some((first, true, note)) if whole && first.saturating_add(note.len()) == line => {
+                note.push(text);
+            }
+            _ => groups.push((line, whole, vec![text])),
+        }
+    }
+    let mut out = Vec::new();
+    for (line, whole, note) in groups {
+        let next = lines
+            .iter()
+            .skip(line.saturating_add(note.len()).saturating_sub(1))
+            .find(|l| !(l.trim_start().starts_with('#') && shellcheck(&body(l.trim_start()))));
+        if !script {
+            out.push((line, NOT_ALLOWED));
+        } else if whole && next.is_some_and(|l| shell_function(l)) {
+            out.extend(text_problems(&note).into_iter().map(|m| (line, m)));
+        } else {
+            out.push((line, PLACE));
+        }
+    }
+    out
+}
+
+/// One line for each comment in `contents` that breaks the comment rules.
 pub fn comment_violations(rel: &str, contents: &str) -> Vec<String> {
-    comments(rel, contents)
+    let words = comments(rel, contents)
         .into_iter()
         .filter_map(|(line, text)| {
             let found = comment_problems(&text);
-            (!found.is_empty()).then(|| {
-                format!(
-                    "{rel}:{line}: comment contains {}; game addresses and document references do \
-                     not belong in comments (AGENTS.md, Comments)",
-                    found.join(", ")
-                )
-            })
+            (!found.is_empty()).then(|| (line, format!("comment contains {}", found.join(", "))))
+        });
+    let lexed = header_comment_style(rel).is_some_and(|(open, ..)| open == "// ");
+    let shape = if lexed {
+        shape_problems(rel, contents)
+    } else {
+        bare_problems(rel, contents)
+    };
+    let mut found: Vec<(usize, String)> = words
+        .chain(shape.into_iter().map(|(line, m)| (line, m.to_owned())))
+        .collect();
+    found.sort_by_key(|(line, _)| *line);
+    found
+        .into_iter()
+        .map(|(line, problem)| {
+            format!(
+                "{rel}:{line}: {problem}; a note says what a method does, returns or expects, \
+                 never why (AGENTS.md, Comments)"
+            )
         })
         .collect()
 }
@@ -333,6 +423,12 @@ mod tests {
     use super::*;
 
     const RS_HEADER: &str = "// SPDX-License-Identifier: AGPL-3.0-or-later\n// Copyright (C) 2026 The BlackOps3Patch Authors\n";
+
+    fn word_violations(rel: &str, contents: &str) -> Vec<String> {
+        let mut hits = comment_violations(rel, contents);
+        hits.retain(|h| h.contains(": comment contains "));
+        hits
+    }
 
     #[test]
     fn a_file_with_the_header_passes() {
@@ -594,7 +690,7 @@ mod tests {
             "let c = '/'; let d = '\\''; // fine\n",
             "fn f<'a>(x: &'a str) -> u32 { 0x1D1C594 } // ok\n",
         ] {
-            assert!(comment_violations("a.rs", src).is_empty(), "{src}");
+            assert!(word_violations("a.rs", src).is_empty(), "{src}");
         }
         for src in [
             "const A = \"// DEV-12\"\n",
@@ -602,23 +698,23 @@ mod tests {
             "const A = `/* 0x1D1C594 */`\n",
             "const A = 0x1D1C594\n",
         ] {
-            assert!(comment_violations("a.js", src).is_empty(), "{src}");
+            assert!(word_violations("a.js", src).is_empty(), "{src}");
         }
     }
 
     #[test]
     fn block_comments_are_read_and_report_their_own_line() {
         let src = "const A = 1\n/* first\n   second DEV-12 */\nconst B = 2\n";
-        let hits = comment_violations("a.js", src);
+        let hits = word_violations("a.js", src);
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert!(hits[0].starts_with("a.js:3:"), "{hits:?}");
         let jsx = "<div>{/* spec \u{a7}9 */}</div>\n";
-        assert_eq!(comment_violations("a.jsx", jsx).len(), 1);
-        assert_eq!(comment_violations("a.tsx", jsx).len(), 1);
+        assert_eq!(word_violations("a.jsx", jsx).len(), 1);
+        assert_eq!(word_violations("a.tsx", jsx).len(), 1);
         let ts = "const n: Array<number> = [] // see docs/x\n";
-        assert_eq!(comment_violations("a.ts", ts).len(), 1);
+        assert_eq!(word_violations("a.ts", ts).len(), 1);
         let rs = "/* a /* b */ 0x1D1C594 */\nfn f() {}\n";
-        assert_eq!(comment_violations("a.rs", rs).len(), 1);
+        assert_eq!(word_violations("a.rs", rs).len(), 1);
     }
 
     #[test]
@@ -643,7 +739,7 @@ mod tests {
                 "a\nk = 'v\\' # don't use docs/x\n",
                 "a\nname: Don't stop # see docs/x\n",
             ] {
-                let hits = comment_violations(rel, bad);
+                let hits = word_violations(rel, bad);
                 assert_eq!(hits.len(), 1, "{rel} {bad}");
                 assert!(hits[0].starts_with(&format!("{rel}:2:")), "{hits:?}");
             }
@@ -654,7 +750,7 @@ mod tests {
                 "echo ${x#docs/x} $#docs/x\n",
                 "k = \"docs/x\" # a note\n",
             ] {
-                assert!(comment_violations(rel, good).is_empty(), "{rel} {good}");
+                assert!(word_violations(rel, good).is_empty(), "{rel} {good}");
             }
         }
     }
@@ -665,7 +761,7 @@ mod tests {
         let html =
             "<a href=\"docs/x\"></a><!-- one -->\n<!-- two\n docs/x -->\n<p>\n<!-- docs/y -->\n";
         for (rel, src) in [("a.css", css), ("a.html", html)] {
-            let hits = comment_violations(rel, src);
+            let hits = word_violations(rel, src);
             assert_eq!(hits.len(), 2, "{hits:?}");
             assert!(hits[0].starts_with(&format!("{rel}:3:")), "{hits:?}");
             assert!(hits[1].starts_with(&format!("{rel}:5:")), "{hits:?}");
@@ -674,7 +770,7 @@ mod tests {
 
     #[test]
     fn a_line_with_several_problems_is_reported_once() {
-        let hits = comment_violations("a.rs", "/// DEV-12 at 0x1D1C594 in February\nfn f() {}\n");
+        let hits = word_violations("a.rs", "/// DEV-12 at 0x1D1C594 in February\nfn f() {}\n");
         assert_eq!(hits.len(), 1, "{hits:?}");
     }
 
@@ -717,7 +813,110 @@ mod tests {
 
     #[test]
     fn an_escaped_quote_char_does_not_turn_a_comment_into_a_string() {
-        let hits = comment_violations("a.rs", "let q = ['\\'','\"']; // see docs/x\n");
+        let hits = word_violations("a.rs", "let q = ['\\'','\"']; // see docs/x\n");
         assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    const HASH_HEADER: &str = "# SPDX-License-Identifier: AGPL-3.0-or-later\n# Copyright (C) 2026 The BlackOps3Patch Authors\n";
+
+    fn bare(rel: &str, contents: &str) -> Vec<(usize, &'static str)> {
+        bare_problems(rel, contents)
+    }
+
+    #[test]
+    fn only_the_header_passes_in_hash_css_and_html_files() {
+        let css = "/* SPDX-License-Identifier: AGPL-3.0-or-later */\n/* Copyright (C) 2026 The BlackOps3Patch Authors */\n";
+        let html = "<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->\n<!-- Copyright (C) 2026 The BlackOps3Patch Authors -->\n";
+        let shebang = format!("#!/bin/sh\n{HASH_HEADER}");
+        for (rel, header, note, problem) in [
+            ("a.yml", HASH_HEADER, "# a note", NOT_ALLOWED),
+            ("Cargo.toml", HASH_HEADER, "# a note", NOT_ALLOWED),
+            ("docker/Dockerfile", HASH_HEADER, "# a note", NOT_ALLOWED),
+            ("protections/net.toml", HASH_HEADER, "# a note", NOT_ALLOWED),
+            ("a.sh", shebang.as_str(), "# a note", PLACE),
+            ("a.css", css, "/* a note */", NOT_ALLOWED),
+            ("a.html", html, "<!-- a note -->", NOT_ALLOWED),
+        ] {
+            assert!(bare(rel, &format!("{header}\nx\n")).is_empty(), "{rel}");
+            let line = header.lines().count() + 2;
+            let src = format!("{header}\n{note}\nx\n");
+            assert_eq!(bare(rel, &src), [(line, problem)], "{rel}");
+            let again = format!("{header}\n\n{header}x\n");
+            assert!(!bare(rel, &again).is_empty(), "{rel}");
+        }
+        assert!(bare("a.css", &format!("{css}a {{ --bg: #f6f6f6; }}\n")).is_empty());
+        assert_eq!(bare("a.toml", "a = 1 # one\n"), [(1, NOT_ALLOWED)]);
+        assert_eq!(bare("a.css", "a {}\n/* one\n two */\n"), [(2, NOT_ALLOWED)]);
+    }
+
+    #[test]
+    fn a_tool_directive_or_a_version_pin_passes() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        for ok in [
+            "# shellcheck disable=SC2086",
+            "# shellcheck source=/dev/null",
+            &format!("      - uses: a/b@{hash} # v4.1.0"),
+            &format!("        uses: a/b/c@{hash} # v4"),
+        ] {
+            assert!(bare("a.yml", &format!("\n{ok}\n")).is_empty(), "{ok}");
+        }
+        for bad in [
+            "# shellcheck disable=SC2086 as it splits",
+            "# shellcheck is run here",
+            "- uses: a/b@v4 # v4.1.0",
+            &format!("- uses: a/b@{hash} # the newest"),
+            &format!("- uses: a/b@{hash} # v4 is the newest"),
+            &format!("- run: a/b@{hash} # v4"),
+        ] {
+            let found = bare("a.yml", &format!("\n{bad}\n"));
+            assert_eq!(found, [(2, NOT_ALLOWED)], "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_shell_note_sits_directly_above_a_function() {
+        for ok in [
+            "\n# Prints x.\nname() {\n",
+            "\n# Prints x.\n# Returns 1 without x.\nname() { x; }\n",
+            "\n# Prints x.\n# shellcheck disable=SC2086\nname() {\n",
+        ] {
+            assert!(bare("build", ok).is_empty(), "{ok}");
+        }
+        for (bad, problem) in [
+            ("\n# Prints x.\necho x\n", PLACE),
+            ("\n# Prints x.\n\nname() {\n", PLACE),
+            ("\nx # Prints x.\nname() {\n", PLACE),
+            ("\n# Kept because of x.\nname() {\n", "note gives a reason"),
+            (
+                "\n# a\n# b\n# c\n# d\nname() {\n",
+                "note is longer than three lines",
+            ),
+        ] {
+            assert_eq!(bare("build", bad), [(2, problem)], "{bad}");
+        }
+        assert_eq!(bare("a.yml", "\n# Prints x.\nname() {\n").len(), 1);
+    }
+
+    #[test]
+    fn each_problem_is_one_line_that_ends_with_the_rule() {
+        let hits = comment_violations("a.rs", "// Kept because of docs/x.\nconst A: u8 = 1;\n");
+        let problems = [
+            "comment contains a document or source reference",
+            "note is not directly above a method",
+            "note gives a reason",
+        ];
+        assert_eq!(hits.len(), problems.len(), "{hits:?}");
+        for (hit, problem) in hits.iter().zip(problems) {
+            assert_eq!(
+                *hit,
+                format!(
+                    "a.rs:1: {problem}; a note says what a method does, returns or expects, never \
+                     why (AGENTS.md, Comments)"
+                )
+            );
+        }
+        let css = comment_violations("a.css", "a {}\n/* one */\n");
+        assert_eq!(css.len(), 1, "{css:?}");
+        assert!(css[0].starts_with("a.css:2: comment is not the licence header"));
     }
 }

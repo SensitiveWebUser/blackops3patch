@@ -69,9 +69,9 @@ files. When it fails, fix the cause. Do not weaken a check or add to an allowlis
 Only these are allowed:
 
 1. The two licence header lines: SPDX and copyright.
-2. A short note where a method needs explaining.
+2. A short note on what a method does, returns or expects, directly above it. Three lines at most.
 3. The protection label: `// NET-034: what it protects against.`
-4. A one-line `// SAFETY:` note on every `unsafe` block.
+4. A one-line `// SAFETY:` note on every `unsafe` block. It names the condition that holds.
 
 Nothing else: no file headers, "why" notes, history, addresses or references to documents. TOML, YAML
 and shell follow the same rule. Tool directives and action version pins stay.
