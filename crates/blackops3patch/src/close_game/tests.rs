@@ -77,13 +77,16 @@ fn answer_with(msg: u32, wp: WPARAM) {
     });
 }
 
+fn has_button(w: HWND, button: i32) -> bool {
+    // SAFETY: a stale window only fails.
+    !unsafe { GetDlgItem(w, button) }.is_null()
+}
+
 fn click_yes_then_ok() {
     std::thread::spawn(move || {
         loop {
             if let Some(w) = own_box() {
-                // SAFETY: a stale window only fails.
-                let yes = !unsafe { GetDlgItem(w, IDYES) }.is_null();
-                let button = if yes { IDYES } else { IDOK };
+                let button = if has_button(w, IDYES) { IDYES } else { IDOK };
                 // SAFETY: a window of this process; the message carries no pointers.
                 unsafe { PostMessageW(w, WM_COMMAND, button as WPARAM, 0) };
             }
@@ -92,13 +95,24 @@ fn click_yes_then_ok() {
     });
 }
 
-/// Types Y and O at the boxes for two seconds, sets the flag, then answers with `key`.
+/// Clicks Yes at a box that has it, and waits for the box after it. Types Y and O at that box for two
+/// seconds, sets the flag, then answers with `key`.
 fn type_letters_then(key: WPARAM) -> Arc<AtomicBool> {
     let typed = Arc::new(AtomicBool::new(false));
     let done = Arc::clone(&typed);
     std::thread::spawn(move || {
-        while own_box().is_none() {
+        let first = loop {
+            if let Some(w) = own_box().filter(|w| has_button(*w, IDYES) || has_button(*w, IDOK)) {
+                break w;
+            }
             std::thread::sleep(Duration::from_millis(50));
+        };
+        if has_button(first, IDYES) {
+            while own_box().is_none_or(|w| w == first) {
+                // SAFETY: a stale window only fails; the message carries no pointers.
+                unsafe { PostMessageW(first, WM_COMMAND, IDYES as WPARAM, 0) };
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(2) {
