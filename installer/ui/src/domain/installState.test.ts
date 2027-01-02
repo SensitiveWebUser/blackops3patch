@@ -3,7 +3,6 @@
 import { test, expect } from 'bun:test'
 import {
   protectionOf,
-  folderSummary,
   patchDone,
   fileNames,
   primaryActionOf,
@@ -22,14 +21,15 @@ import {
   START_KEYS,
   currentChecklist,
   statusOf,
+  protectionStatus,
   patchFilesOf,
   PATCH_FILES,
 } from './installState'
-import { STATES } from '../testing/fixtures'
+import { STATES, checkedReport } from '../testing/fixtures'
 import en from '../i18n/en'
 import type { Args, Catalogue, Message, MessageKey } from '../i18n/index'
 import type { InstallState, LastSessionReport, StartOutcome } from '../lib/ipc'
-import type { Action, Gap, Level, PatchFiles, PrimaryAction, Protection, SetupStep, Tone } from './installState'
+import type { Action, FolderState, Gap, Level, PatchFiles, PrimaryAction, Protection, SetupStep, Tone } from './installState'
 
 const N = { patch: 'P.dll', proxy: 'D.dll' }
 const EN: Catalogue = en
@@ -41,11 +41,12 @@ test.each<[string | null, InstallState, Level, Message | null, Message | null, A
   [null, STATES.noFolder, 'none', m('state.noFolder'), m('protection.actionBrowse'), 'browse'],
   ['/x', STATES.notGameDir, 'none', m('state.notGameDir'), m('protection.actionBrowse'), 'browse'],
   ['/g', STATES.notInstalled, 'none', m('state.notInstalled'), m('protection.actionInstall'), 'install'],
+  ['/g', { ...STATES.notInstalled, foreign_dsound: true }, 'none', m('state.notInstalled'), m('protection.actionInstall'), 'install'],
   ['/x', STATES.wrongFolder, 'partial', m('protection.wrongFolder'), m('protection.actionBrowse'), 'browse'],
   ['/g', STATES.foreign, 'partial', m('protection.foreignBlocked'), m('protection.actionMoveAside'), 'install'],
   ['/g', STATES.proxyOnly, 'partial', m('protection.halfInstalled', { file: 'P.dll' }), m('protection.actionRepair'), 'install'],
   ['/g', STATES.patchOnly, 'partial', m('protection.halfInstalled', { file: 'D.dll' }), m('protection.actionRepair'), 'install'],
-  ['/g', STATES.unsupported, 'partial', m('build.unsupportedBadge'), null, 'none'],
+  ['/g', STATES.unsupported, 'partial', m('build.unsupportedTitle'), null, 'none'],
   ['/g', STATES.full, 'full', null, null, 'launch'],
   ['/g', STATES.fullNoConf, 'full', null, null, 'launch'],
 ])('protectionOf(%p, …)', (dir, s, level, text, hint, action) => expect(protectionOf(dir, s, N)).toEqual({ level, text, hint, action }))
@@ -69,18 +70,6 @@ test('an unreadable game file keeps Play without a confirm, but never starts by 
   expect(playGate(p)).toBe('go')
   expect(primaryActionOf(p, true)).toBe('play')
   expect(autoLaunchAllowed({ level: p.level, isLinux: false })).toBe(false)
-})
-
-test.each<[InstallState, Message]>([
-  [STATES.notGameDir, m('state.notGameDir')],
-  [STATES.full, m('state.installed')],
-  [STATES.proxyOnly, m('state.partial', { present: 'D.dll', missing: 'P.dll' })],
-  [STATES.patchOnly, m('state.partial', { present: 'P.dll', missing: 'D.dll' })],
-  [STATES.notInstalled, m('state.notInstalled')],
-])('folderSummary', (s, msg) => expect(folderSummary(s, N)).toEqual(msg))
-
-test('patchDone answers a boolean, never a stray falsy value', () => {
-  for (const s of Object.values(STATES)) expect(typeof patchDone(s)).toBe('boolean')
 })
 
 test.each<[StateName, boolean | null, SetupStep | null]>([
@@ -112,10 +101,6 @@ test('a prefs object without the key counts as unanswered', () => {
       .filter((s) => !s.done)
       .map((s) => s.id),
   ).toEqual(['settings'])
-})
-
-test('every step reports done as a boolean', () => {
-  for (const s of Object.values(STATES)) for (const step of setupStepsOf(s, { checkupdatesonlaunch: null })) expect(typeof step.done).toBe('boolean')
 })
 
 test('setup opens by itself with no game folder, no install, or an unanswered update choice', () => {
@@ -161,9 +146,22 @@ test('every primary action but checking and none has a label key that exists', (
   for (const k of Object.values(PRIMARY_LABEL)) expect(EN[k]).toBeDefined()
 })
 
-test.each(Object.keys(STATES) as StateName[])('STATES.%s maps to a primary action without throwing', (name) => {
-  const prot = protectionOf('/game', STATES[name], { patch: 'P.dll', proxy: 'D.dll' })
-  expect(['browse', 'install', 'repair', 'play', 'none']).toContain(primaryActionOf(prot, true))
+const PRIMARY: Record<StateName, PrimaryAction> = {
+  noFolder: 'browse',
+  notGameDir: 'browse',
+  notInstalled: 'install',
+  wrongFolder: 'browse',
+  foreign: 'repair',
+  proxyOnly: 'repair',
+  patchOnly: 'repair',
+  unsupported: 'none',
+  unreadable: 'play',
+  full: 'play',
+  fullNoConf: 'play',
+}
+
+test.each(Object.keys(STATES) as StateName[])('STATES.%s maps to its primary action', (name) => {
+  expect(primaryActionOf(protectionOf('/game', STATES[name], N), true)).toBe(PRIMARY[name])
 })
 
 test('the stepper never contradicts the status panel: protected folders have a done install step', () => {
@@ -189,10 +187,13 @@ test('formLockOf locks the form unless the folder is the game folder', () => {
 })
 
 test('formLockOf locks the form while an uninstall runs, and only then', () => {
-  expect(formLockOf('/game', STATES.full, 'uninstall')).toEqual({ key: 'settings.uninstalling' })
-  for (const busy of [null, 'install', 'launch', 'mods']) expect(formLockOf('/game', STATES.full, busy)).toBe(null)
-  expect(formLockOf(null, STATES.noFolder, 'uninstall')).toEqual({ key: 'settings.needFolder' })
-  expect(EN['settings.uninstalling']).toBeDefined()
+  expect(formLockOf('/game', STATES.full, { uninstalling: true })).toEqual({ key: 'settings.uninstalling' })
+  expect(formLockOf('/game', STATES.full, { asking: true })).toBe(null)
+  expect(formLockOf(null, STATES.noFolder, { uninstalling: true })).toEqual({ key: 'settings.needFolder' })
+})
+
+test('while the uninstall question is open the form is locked, but nothing says it runs', () => {
+  expect(formLockOf('/game', STATES.full, { uninstalling: true, asking: true })).toEqual({ key: 'settings.asking' })
 })
 
 test('buildLabel is the two header ids in fixed-width hex (core sends no name)', () => {
@@ -239,15 +240,7 @@ test('an unconfirmed Linux install is not green, and Play does not ask', () => {
   expect(withLaunchConfirmation(half, { isLinux: true, confirmed: false })).toBe(half)
 })
 
-const checked = (n: number, confirmed = true): LastSessionReport => ({
-  session: { kind: 'checked', at: null, counted: 20, off: 0, not_active_count: n, not_active: [], online_refused: false, rows_missing: false },
-  beta_activity: [],
-  activity_counted: true,
-  log_modified_secs: null,
-  installed_secs: null,
-  launch_option_confirmed: confirmed,
-  last_start: null,
-})
+const checked = (n: number, confirmed = true) => checkedReport({ not_active_count: n }, { launch_option_confirmed: confirmed })
 test.each<[string, boolean, Verdict | null, Level, Gap | undefined, Message | null]>([
   ['plain full', false, null, 'full', undefined, null],
   ['all active', false, checked(0), 'full', undefined, null],
@@ -287,68 +280,81 @@ test('SESSION_KEYS names a sentence for each kind that is not a checklist', () =
   for (const k of Object.values(SESSION_KEYS)) expect(EN[k]).toBeDefined()
 })
 
-type Compose = { isLinux?: boolean; confirmed?: boolean; otherCopy?: boolean; report?: Verdict | null }
-const composed = (dir: string | null, s: InstallState, { isLinux = false, confirmed = false, otherCopy = false, report = checked(0) }: Compose = {}) =>
-  withKnownGaps(withLaunchConfirmation(protectionOf(dir, s, N), { isLinux, confirmed }), { otherCopy, steam: '/a', report })
-const status = (prot: Protection) => statusOf(prot, { probed: true })
+type Facts = Partial<Parameters<typeof protectionStatus>[3]>
+const seen = (dir: string | null, s: FolderState, facts: Facts = {}) =>
+  protectionStatus(dir, s, N, { isLinux: false, otherCopy: false, steam: '/a', report: checked(0), probed: true, ...facts })
 
 test.each<[StateName, string | null, Tone, MessageKey]>([
-  ['noFolder', null, 'neutral', 'footer.notInstalled'],
-  ['notGameDir', '/x', 'warn', 'footer.notGameDir'],
-  ['notInstalled', '/g', 'neutral', 'footer.notInstalled'],
-  ['wrongFolder', '/x', 'danger', 'footer.notProtected'],
-  ['foreign', '/g', 'warn', 'footer.needsAttention'],
-  ['proxyOnly', '/g', 'warn', 'footer.needsAttention'],
-  ['patchOnly', '/g', 'warn', 'footer.needsAttention'],
-  ['unsupported', '/g', 'danger', 'footer.notProtected'],
-  ['unreadable', '/g', 'warn', 'footer.needsAttention'],
-  ['full', '/g', 'ok', 'footer.protected'],
-  ['fullNoConf', '/g', 'ok', 'footer.protected'],
+  ['noFolder', null, 'neutral', 'status.notInstalled'],
+  ['notGameDir', '/x', 'warn', 'status.notGameDir'],
+  ['notInstalled', '/g', 'neutral', 'status.notInstalled'],
+  ['wrongFolder', '/x', 'danger', 'status.notProtected'],
+  ['foreign', '/g', 'warn', 'status.needsAttention'],
+  ['proxyOnly', '/g', 'warn', 'status.needsAttention'],
+  ['patchOnly', '/g', 'warn', 'status.needsAttention'],
+  ['unsupported', '/g', 'danger', 'status.notProtected'],
+  ['unreadable', '/g', 'warn', 'status.needsAttention'],
+  ['full', '/g', 'ok', 'status.protected'],
+  ['fullNoConf', '/g', 'ok', 'status.protected'],
 ])('statusOf over STATES.%s', (name, dir, tone, word) => {
-  const r = status(composed(dir, STATES[name]))
+  const r = seen(dir, STATES[name]).status
   expect(r.tone).toBe(tone)
   expect(r.word.key).toBe(word)
   expect(r.detail === null || typeof r.detail.key === 'string').toBe(true)
   if (tone === 'warn') expect(r.detail).not.toBeNull()
-  if (tone !== 'ok') expect(r.word.key).not.toBe('footer.protected')
+  if (tone !== 'ok') expect(r.word.key).not.toBe('status.protected')
 })
 
-test('statusOf: a chosen folder that is not the game is its own warning, offering Choose folder', () => {
-  expect(status(composed('/x', STATES.notGameDir))).toEqual({
+test('statusOf: a chosen folder that is not the game is its own warning', () => {
+  expect(seen('/x', STATES.notGameDir).status).toEqual({
     tone: 'warn',
-    word: m('footer.notGameDir'),
+    word: m('status.notGameDir'),
     detail: m('state.notGameDir'),
-    fix: 'chooseFolder',
   })
-  expect(status(composed(null, STATES.noFolder))).toMatchObject({ tone: 'neutral', word: { key: 'footer.notInstalled' } })
-  expect(status(composed(null, STATES.noFolder)).fix).toBeUndefined()
+  expect(seen(null, STATES.noFolder).status).toMatchObject({ tone: 'neutral', word: { key: 'status.notInstalled' } })
 })
 
 test('statusOf: out of date is a warning with its own sentence', () => {
-  const r = status(composed('/g', { ...STATES.full, patch_matches_payload: false }))
-  expect(r).toMatchObject({ tone: 'warn', word: { key: 'footer.needsAttention' }, detail: { key: 'state.detailStale' } })
+  const r = seen('/g', { ...STATES.full, patch_matches_payload: false }).status
+  expect(r).toMatchObject({ tone: 'warn', word: { key: 'status.needsAttention' }, detail: { key: 'protection.stale' } })
 })
 
-test('statusOf: Linux with the launch option unconfirmed is neutral "Installed" with no instruction', () => {
-  const r = status(composed('/g', STATES.full, { isLinux: true }))
-  expect(r).toEqual({ tone: 'neutral', word: { key: 'footer.installed' }, detail: null })
-  expect(status(composed('/g', STATES.full, { isLinux: true, confirmed: true })).tone).toBe('ok')
-  expect(status(composed('/g', STATES.full)).tone).toBe('ok')
+test('statusOf: Linux with the launch option unconfirmed is neutral "Installed" and names the launch option', () => {
+  const r = seen('/g', STATES.full, { isLinux: true, report: checked(0, false) }).status
+  expect(r).toEqual({ tone: 'neutral', word: m('status.installed'), detail: m('state.detailLaunchOption') })
+  expect(seen('/g', STATES.full, { isLinux: true }).status.tone).toBe('ok')
+  expect(seen('/g', STATES.full).status.tone).toBe('ok')
+})
+
+test('statusOf: a log that could not be read is said, on both systems, and never clears or adds a verdict', () => {
+  for (const isLinux of [false, true]) {
+    const { prot, status } = seen('/g', STATES.full, { isLinux, report: null, sessionUnread: true })
+    expect(status).toEqual({ tone: 'neutral', word: m('status.installed'), detail: m('state.detailSessionUnread') })
+    expect([playGate(prot), autoLaunchAllowed({ level: prot.level, isLinux })]).toEqual(['go', !isLinux])
+  }
+  for (const s of [STATES.proxyOnly, STATES.notInstalled, STATES.unsupported]) {
+    expect(seen('/g', s, { report: null, sessionUnread: true }).status).toEqual(seen('/g', s, { report: null }).status)
+  }
+})
+
+test('until the platform is known the launch option is not named, and nothing is called Protected', () => {
+  const r = seen('/g', STATES.full, { isLinux: null, report: null }).status
+  expect(r).toEqual({ tone: 'neutral', word: m('status.installed'), detail: null })
 })
 
 test('statusOf: another copy and a confirmed NOT ACTIVE session are warnings', () => {
-  const other = status(composed('/g', STATES.full, { otherCopy: true }))
-  expect(other).toMatchObject({ tone: 'warn', word: { key: 'footer.needsAttention' }, detail: { key: 'state.detailOtherCopy', args: { steam: '/a' } } })
-  expect(status(composed('/g', STATES.full, { isLinux: true, otherCopy: true }))).toEqual(other)
-  const gap = status(composed('/g', STATES.full, { report: checked(2) }))
+  const other = seen('/g', STATES.full, { otherCopy: true }).status
+  expect(other).toMatchObject({ tone: 'warn', word: { key: 'status.needsAttention' }, detail: { key: 'state.detailOtherCopy', args: { steam: '/a' } } })
+  expect(seen('/g', STATES.full, { isLinux: true, otherCopy: true, report: checked(0, false) }).status).toEqual(other)
+  const gap = seen('/g', STATES.full, { report: checked(2) }).status
   expect(gap).toMatchObject({ tone: 'warn', detail: { key: 'state.detailNotActive', args: { count: 2 } } })
 })
 
 test('statusOf: with no sign that the game loaded the patch it is "Installed", and Play still works unasked', () => {
   for (const report of [null, checked(2, false), { session: { kind: 'no_log' }, launch_option_confirmed: false, last_start: null } as const]) {
-    const p = composed('/g', STATES.full, { report })
-    expect(status(p)).toEqual({ tone: 'neutral', word: m('footer.installed'), detail: m('state.detailUnproven') })
-    expect([p.level, playGate(p), primaryActionOf(p, true)]).toEqual(['full', 'go', 'play'])
+    const { prot, primary, status } = seen('/g', STATES.full, { report })
+    expect(status).toEqual({ tone: 'neutral', word: m('status.installed'), detail: m('state.detailUnproven') })
+    expect([prot.level, playGate(prot), primary]).toEqual(['full', 'go', 'play'])
   }
 })
 
@@ -359,40 +365,39 @@ const started = (outcome: StartOutcome, extra: Partial<LastSessionReport> = {}):
   last_start: { outcome, secs: 100 },
 })
 test.each<[StartOutcome, Tone, MessageKey, 'go' | 'confirm', PrimaryAction]>([
-  ['active', 'ok', 'footer.protected', 'go', 'play'],
-  ['degraded', 'warn', 'footer.needsAttention', 'go', 'play'],
-  ['unfinished', 'warn', 'footer.needsAttention', 'go', 'play'],
-  ['unsupported_build', 'danger', 'footer.notProtected', 'confirm', 'play'],
-  ['hooking_failed', 'danger', 'footer.notProtected', 'confirm', 'repair'],
-  ['integrity_failed', 'danger', 'footer.notProtected', 'confirm', 'repair'],
+  ['active', 'ok', 'status.protected', 'go', 'play'],
+  ['degraded', 'warn', 'status.needsAttention', 'go', 'play'],
+  ['unfinished', 'warn', 'status.needsAttention', 'go', 'play'],
+  ['unsupported_build', 'danger', 'status.notProtected', 'confirm', 'play'],
+  ['hooking_failed', 'danger', 'status.notProtected', 'confirm', 'repair'],
+  ['integrity_failed', 'danger', 'status.notProtected', 'confirm', 'repair'],
 ])('the last start decides over an older checklist: %s', (outcome, tone, word, gate, action) => {
-  const p = composed('/g', STATES.full, { report: started(outcome) })
-  const r = status(p)
-  expect([r.tone, r.word.key, playGate(p), primaryActionOf(p, true)]).toEqual([tone, word, gate, action])
-  expect(r.detail?.key).toBe(outcome === 'active' ? undefined : START_KEYS[outcome])
+  const { prot: p, primary, status: r } = seen('/g', STATES.full, { report: started(outcome) })
+  expect([r.tone, r.word.key, playGate(p), primary]).toEqual([tone, word, gate, action])
+  expect(r.detail?.key).toBe(outcome === 'active' ? 'state.detailActive' : START_KEYS[outcome])
   if (p.hint) expect(EN[p.hint.key]).toBeDefined()
   expect(autoLaunchAllowed({ level: p.level, isLinux: false })).toBe(outcome === 'active')
 })
 
 test.each<StartOutcome>(['unsupported_build', 'hooking_failed', 'integrity_failed'])('a failed last start outranks an unconfirmed launch option: %s', (outcome) => {
   const report = started(outcome, { launch_option_confirmed: false })
-  const p = composed('/g', STATES.full, { isLinux: true, report })
-  expect(p).toEqual(composed('/g', STATES.full, { report }))
-  expect([status(p).tone, playGate(p)]).toEqual(['danger', 'confirm'])
+  const linux = seen('/g', STATES.full, { isLinux: true, report })
+  expect(linux).toEqual(seen('/g', STATES.full, { report }))
+  expect([linux.status.tone, playGate(linux.prot)]).toEqual(['danger', 'confirm'])
 })
 
 test('a checklist counts only when it is from the newest start', () => {
   const old = started('active', { ...checked(3), log_modified_secs: 50 })
   expect(currentChecklist(old)).toBeNull()
-  expect(status(composed('/g', STATES.full, { report: old })).tone).toBe('ok')
+  expect(seen('/g', STATES.full, { report: old }).status.tone).toBe('ok')
   const same = started('degraded', { ...checked(3), log_modified_secs: 100 })
-  expect(status(composed('/g', STATES.full, { report: same })).detail).toEqual(m('state.detailNotActive', { count: 3 }))
+  expect(seen('/g', STATES.full, { report: same }).status.detail).toEqual(m('state.detailNotActive', { count: 3 }))
   expect(currentChecklist(started('hooking_failed', { log_modified_secs: 200 }))).toBeNull()
 })
 
 test('statusOf: before the first probe the answer is checking, never a verdict', () => {
   const r = statusOf(protectionOf(null, STATES.noFolder, N), { probed: false })
-  expect(r).toEqual({ tone: 'checking', word: { key: 'footer.checking' }, detail: null })
+  expect(r).toEqual({ tone: 'checking', word: { key: 'status.checking' }, detail: null })
 })
 
 test('statusOf: only a full, gap-free install is ever "Protected"; every key exists', () => {
@@ -409,20 +414,21 @@ test('statusOf: only a full, gap-free install is ever "Protected"; every key exi
     ['unreadable', '/g'],
     ['full', '/g'],
   ]) {
-    for (const o of <Compose[]>[{}, { isLinux: true }, { otherCopy: true }, { isLinux: true, otherCopy: true }, { report: checked(1) }]) {
-      const r = status(composed(dir, STATES[name], o))
+    for (const o of <Facts[]>[{}, { isLinux: true, report: null }, { otherCopy: true }, { isLinux: true, otherCopy: true, report: null }, { report: checked(1) }]) {
+      const r = seen(dir, STATES[name], o).status
       all.push(r)
-      if (r.word.key === 'footer.protected') expect(name).toBe('full')
+      if (r.word.key === 'status.protected') expect(name).toBe('full')
     }
   }
   for (const r of all) for (const x of [r.word, r.detail]) if (x) expect(EN[x.key]).toBeDefined()
-  expect(all.filter((r) => r.tone === 'ok' && r.detail !== null)).toEqual([])
+  for (const r of all) if (r.tone === 'ok') expect(r.detail).toEqual(m('state.detailActive'))
 })
 
 test.each<[string, InstallState, PatchFiles]>([
   ['noFolder', STATES.noFolder, 'notInstalled'],
   ['notInstalled', STATES.notInstalled, 'notInstalled'],
   ['foreign', STATES.foreign, 'incomplete'],
+  ['only a foreign proxy', { ...STATES.notInstalled, foreign_dsound: true }, 'notInstalled'],
   ['proxyOnly', STATES.proxyOnly, 'incomplete'],
   ['patchOnly', STATES.patchOnly, 'incomplete'],
   ['full, not compared', STATES.full, 'installed'],
@@ -445,7 +451,7 @@ test('patchFilesOf: only matching files are ever "Up to date", and only that bad
   ).toEqual(['upToDate'])
 })
 
-test('the hints and the half-installed log line beside a Repair button say Repair, not Reinstall', () => {
+test('the hints beside a Repair button say Repair, not Reinstall', () => {
   const fill = (k: MessageKey, args: Args = {}) => String(EN[k]).replace(/\{(\w+)\}/g, (_, a: string) => String(args[a] ?? ''))
   for (const s of [STATES.foreign, STATES.proxyOnly, STATES.patchOnly]) {
     const p = protectionOf('/g', s, N)
@@ -454,9 +460,12 @@ test('the hints and the half-installed log line beside a Repair button say Repai
     expect(hint).toContain(en['action.repair'])
     expect(hint).not.toMatch(/reinstall/i)
   }
-  for (const s of [STATES.proxyOnly, STATES.patchOnly]) {
-    const line = folderSummary(s, N)
-    expect(fill(line.key, line.args)).toContain(en['action.repair'])
-    expect(fill(line.key, line.args)).not.toMatch(/reinstall/i)
-  }
+})
+
+test('a folder that could not be checked says so, asks for another and is never a verdict', () => {
+  const unread = m('state.unread', { reason: 'x' })
+  const r = seen('/g', { ...STATES.noFolder, unread })
+  expect(r.status).toEqual({ tone: 'warn', word: m('status.needsAttention'), detail: unread })
+  expect(r.primary).toBe('browse')
+  expect(formLockOf('/g', { is_game_dir: false, unread })).toEqual(unread)
 })

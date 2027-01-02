@@ -8,9 +8,11 @@ import { useLatestAsk } from './useLatestAsk'
 export function useCrashLog(dir: string | null, state: InstallState | null, locked: boolean) {
   const [crashes, setCrashes] = useState<CrashLogReport | null>(null)
   const ask = useLatestAsk(dir)
-  useEffect(() => {
+  const [shownFor, setShownFor] = useState(dir)
+  if (shownFor !== dir) {
+    setShownFor(dir)
     setCrashes(null)
-  }, [dir])
+  }
   useEffect(() => {
     const mine = ask.next()
     if (locked || !dir) {

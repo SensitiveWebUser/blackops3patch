@@ -3,26 +3,29 @@
 import InstallationPanel from './InstallationPanel'
 import DebuggingPanel from './DebuggingPanel'
 import ModAnswersPanel from './ModAnswersPanel'
+import GamePanel from './GamePanel'
 import ToolPanel from './ToolPanel'
 import AboutPanel from './AboutPanel'
 import * as ipc from '../../lib/ipc'
+import type { AppInfo } from '../../lib/ipc'
 import type { ComponentProps } from 'react'
 
 interface Props {
+  info: AppInfo | null
   install: ComponentProps<typeof InstallationPanel>
-  debugging: Omit<ComponentProps<typeof DebuggingPanel>, 'info'> & { info: ComponentProps<typeof DebuggingPanel>['info'] | null }
+  debugging: Omit<ComponentProps<typeof DebuggingPanel>, 'info'>
   mods: ComponentProps<typeof ModAnswersPanel>
-  tool: ComponentProps<typeof ToolPanel>
+  tool: Omit<ComponentProps<typeof ToolPanel>, 'info'>
 }
 
-export default function AdvancedPane({ install, debugging, mods, tool }: Props) {
-  const info = tool.info
+export default function AdvancedPane({ info, install, debugging, mods, tool }: Props) {
   return (
     <>
       <InstallationPanel {...install} />
-      {debugging.info && <DebuggingPanel {...debugging} info={debugging.info} />}
+      <GamePanel form={debugging.form} />
+      <ToolPanel {...tool} info={info} />
+      {info && <DebuggingPanel {...debugging} info={info} />}
       <ModAnswersPanel {...mods} />
-      <ToolPanel {...tool} />
       {info && <AboutPanel license={info.license} sourceUrl={info.source_url} loadTexts={ipc.licenceTexts} />}
     </>
   )

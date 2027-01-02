@@ -3,16 +3,15 @@
 import { test, expect, afterEach } from 'bun:test'
 import ToolPanel from './ToolPanel'
 import type { ComponentProps } from 'react'
-import type { PatchConfig } from '../../lib/ipc'
 import en from '../../i18n/en'
-import { t, __setCataloguesForTest, setSystemLocaleSource } from '../../i18n'
+import { t, setSystemLocaleSource } from '../../i18n'
 import { within } from '../../testing/render'
-import { useDom, expectAbsent, expectSame } from '../../testing/dom'
-import { CFG, INFO, PREFS, ANSWERED } from '../../testing/fixtures'
+import { useDom, expectAbsent, expectSame, describedTexts } from '../../testing/dom'
+import { INFO, PREFS, ANSWERED } from '../../testing/fixtures'
 
 const { mount, user } = useDom()
 
-const base = { prefs: PREFS, setPref: () => {}, cfg: CFG, edit: () => {}, onCheckUpdate: () => {} }
+const base: ComponentProps<typeof ToolPanel> = { prefs: PREFS, setPref: () => {}, onCheckUpdate: () => {}, update: { status: 'idle' }, onOpenRelease: undefined, info: null }
 const panel = (props: Partial<ComponentProps<typeof ToolPanel>> = {}) => mount(<ToolPanel {...base} {...props} />)
 const rowOf = (el: HTMLElement) => el.closest('.panel-row')!
 
@@ -20,18 +19,8 @@ test('a panel titled This tool, its rows in the mockup order', () => {
   const host = panel({ info: { ...INFO, update_repo: 'o/n' } })
   within(host).getByRole('heading', { name: en['tool.title'] })
   const labels = [...host.querySelectorAll<HTMLElement>('.panel-row > .field-label > :first-child')].map((l) => l.textContent)
-  expect(labels).toEqual([en['settings.language'], en['settings.theme'], en['settings.checkOnLaunch'], en['online.allowDedicated'], en['online.incomingVoice']])
+  expect(labels).toEqual([en['settings.language'], en['settings.theme'], en['settings.checkOnLaunch']])
   expect(host.textContent).not.toContain(en['basic.startOnOpen'])
-})
-
-test('the prefs rows work under the lock; the dedicated and voice rows do not', () => {
-  const host = panel({ lock: 'locked' })
-  expect(within(host).getByLabelText<HTMLSelectElement>(en['settings.language']).disabled).toBe(false)
-  expect(within(host).getByLabelText<HTMLSelectElement>(en['settings.theme']).disabled).toBe(false)
-  expect(within(host).getByLabelText<HTMLInputElement>(en['settings.checkOnLaunch']).disabled).toBe(false)
-  expect(within(host).getByLabelText<HTMLInputElement>(en['online.allowDedicated']).disabled).toBe(true)
-  expect(within(host).getByLabelText<HTMLInputElement>(en['online.incomingVoice']).disabled).toBe(true)
-  expect(host.textContent).not.toContain('locked')
 })
 
 test('the update switch is a switch, and toggling it calls setPref with a boolean', async () => {
@@ -54,8 +43,7 @@ test('the update switch is described by "on launch", with Check now at the row e
     info: { ...INFO, update_repo: 'o/n' },
   })
   const sw = within(host).getByLabelText(en['settings.checkOnLaunch'])
-  const note = host.ownerDocument.getElementById(sw.getAttribute('aria-describedby')!)!
-  expect(note.textContent).toBe(en['settings.onLaunch'])
+  expect(describedTexts(sw)).toEqual([en['settings.onLaunch']])
   const now = within(host).getByRole('button', { name: en['action.checkNow'] })
   expectSame(rowOf(now), rowOf(sw))
   await user.click(now)
@@ -66,41 +54,6 @@ test('an unset preference shows off; only true is on', () => {
   expect(within(panel({ prefs: { ...PREFS, checkupdatesonlaunch: true } })).getByLabelText<HTMLInputElement>(en['settings.checkOnLaunch']).checked).toBe(true)
   expect(within(panel({ prefs: ANSWERED })).getByLabelText<HTMLInputElement>(en['settings.checkOnLaunch']).checked).toBe(false)
   expect(within(panel()).getByLabelText<HTMLInputElement>(en['settings.checkOnLaunch']).checked).toBe(false)
-})
-
-test('the dedicated-server row edits the conf; absent means on, as the DLL reads it', async () => {
-  const edits: PatchConfig[] = []
-  const { allowdedicatedservers: _, ...missing } = CFG
-  const host = panel({
-    cfg: missing,
-    edit: (p) => {
-      edits.push(p)
-    },
-  })
-  const box = within(host).getByRole<HTMLInputElement>('switch', { name: en['online.allowDedicated'] })
-  expect(box.checked).toBe(true)
-  await user.click(box)
-  expect(edits).toEqual([{ allowdedicatedservers: false }])
-})
-
-test('the voice row edits the conf; absent or false means off, as the DLL reads it', async () => {
-  const edits: PatchConfig[] = []
-  const { allowincomingvoice: _, ...missing } = CFG
-  const host = panel({
-    cfg: missing,
-    edit: (p) => {
-      edits.push(p)
-    },
-  })
-  const box = within(host).getByRole<HTMLInputElement>('switch', { name: en['online.incomingVoice'] })
-  expect(box.checked).toBe(false)
-  await user.click(box)
-  expect(edits).toEqual([{ allowincomingvoice: true }])
-  expect(
-    within(panel({ cfg: { ...CFG, allowincomingvoice: true } }))
-      .getAllByRole<HTMLInputElement>('switch', { name: en['online.incomingVoice'] })
-      .some((b) => b.checked),
-  ).toBe(true)
 })
 
 test('the theme select sets the theme preference', async () => {
@@ -117,7 +70,6 @@ test('the theme select sets the theme preference', async () => {
 })
 
 afterEach(() => {
-  __setCataloguesForTest(null)
   setSystemLocaleSource(null)
 })
 
@@ -173,7 +125,7 @@ test('a newer version shows its tag and Open release page, which calls back', as
   expect(opened).toBe(1)
 })
 
-test('the result line says up to date, or the failure sentence the log has', () => {
+test('the result line says up to date, or why the check did not finish', () => {
   const info = { ...INFO, update_repo: 'o/n' }
   let host = panel({ update: { status: 'current' }, info })
   expect(host.textContent).toContain(t('update.upToDate', { version: INFO.version }))
@@ -189,8 +141,6 @@ test('Check now shows busy while the check runs', () => {
   expect(check.hasAttribute('data-loading')).toBe(true)
 })
 
-test('the update, dedicated and voice rows each carry an (i)', () => {
-  const host = panel()
-  for (const key of ['settings.checkOnLaunch', 'online.allowDedicated', 'online.incomingVoice'])
-    within(host).getByRole('button', { name: `More about ${en[key as keyof typeof en] as string}` })
+test('the update row carries an (i)', () => {
+  within(panel()).getByRole('button', { name: `More about ${en['settings.checkOnLaunch']}` })
 })

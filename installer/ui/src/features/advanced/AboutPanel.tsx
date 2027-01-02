@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
 import { useId, useState } from 'react'
-import { Accordion, Button, Code, Stack, Text } from '@mantine/core'
+import { Accordion, Stack } from '@mantine/core'
 import * as ipc from '../../lib/ipc'
 import type { LicenceTexts } from '../../lib/ipc'
 import { useT } from '../../i18n'
+import ActionButton from '../../ui/ActionButton'
 import CopyButton from '../../ui/CopyButton'
-import { Panel, PanelRow } from '../../ui/Panel'
+import { Panel, Row } from '../../ui/Panel'
+import TextBlock from '../../ui/TextBlock'
 
 interface State {
   open: boolean
@@ -36,19 +38,15 @@ export default function AboutPanel({ license, sourceUrl, loadTexts }: { license:
   const shown = open && (error || texts)
   return (
     <Panel title={t('about.title')} className="about">
-      <PanelRow label={t('about.licence')} info={t('about.licenceInfo')}>
-        <div className="row-ctl">
-          <span className="about-licence">{license}</span>
-          <span className="row-spacer" />
-          <Button aria-expanded={open} aria-controls={shown ? textsId : undefined} onClick={toggle} loading={loading}>
-            {t('about.texts')}
-          </Button>
-        </div>
-      </PanelRow>
+      <Row label={t('about.licence')} hint={license} info={t('about.licenceInfo')}>
+        <ActionButton aria-expanded={open} aria-controls={shown ? textsId : undefined} onClick={toggle} loading={loading}>
+          {t('about.texts')}
+        </ActionButton>
+      </Row>
       {shown && (
         <Stack className="panel-sub about-texts" id={textsId} gap="xs">
           {error && (
-            <p className="panel-error" role="alert">
+            <p className="failure" role="alert">
               {t('about.failed', { reason: error })}
             </p>
           )}
@@ -64,21 +62,9 @@ export default function AboutPanel({ license, sourceUrl, loadTexts }: { license:
                 <Accordion.Item key={key} value={key}>
                   <Accordion.Control>{name}</Accordion.Control>
                   <Accordion.Panel>
-                    <Code
-                      block
-                      role="group"
-                      aria-label={name}
-                      tabIndex={0}
-                      mah="14rem"
-                      p="sm"
-                      bd="1px solid var(--line)"
-                      bdrs="md"
-                      bg="var(--bg)"
-                      c="inherit"
-                      style={{ whiteSpace: 'pre-wrap' }}
-                    >
+                    <TextBlock label={name} p="sm" bdrs="md">
                       {body}
-                    </Code>
+                    </TextBlock>
                   </Accordion.Panel>
                 </Accordion.Item>
               ))}
@@ -87,15 +73,9 @@ export default function AboutPanel({ license, sourceUrl, loadTexts }: { license:
         </Stack>
       )}
 
-      <PanelRow label={t('about.source')}>
-        <div className="row-ctl">
-          <Text span className="about-url" miw={0} ff="monospace" fz="var(--fs-hint)" style={{ overflowWrap: 'anywhere' }}>
-            {sourceUrl}
-          </Text>
-          <span className="row-spacer" />
-          <CopyButton value={sourceUrl} />
-        </div>
-      </PanelRow>
+      <Row label={t('about.source')} hint={<span className="mono about-url">{sourceUrl}</span>}>
+        <CopyButton value={sourceUrl} />
+      </Row>
     </Panel>
   )
 }

@@ -1,101 +1,109 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 The BlackOps3Patch Authors
-import { useEffect, useState } from 'react'
-import { Code, Group, Text, VisuallyHidden } from '@mantine/core'
-import * as ipc from '../../lib/ipc'
-import type { AppInfo, OpenTarget } from '../../lib/ipc'
-import type { CSSProperties } from 'react'
-import { useT } from '../../i18n'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import { Button } from '@mantine/core'
-import { PanelTable } from '../../ui/Panel'
+import * as ipc from '../../lib/ipc'
+import { errorText, type AppInfo, type OpenTarget } from '../../lib/ipc'
+import { useT } from '../../i18n'
+import { Row } from '../../ui/Panel'
+import TextBlock from '../../ui/TextBlock'
 import { useLatestAsk } from './useLatestAsk'
 
-const WRAP: CSSProperties = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }
-
-export default function LogFiles({ info, dir, locked, elevated }: { info: AppInfo; dir: string | null; locked: boolean; elevated: boolean }) {
+function LogTail({ id, file, text }: { id: string; file: string; text: string }) {
   const t = useT()
-  const [tail, setTail] = useState<{ file: string; text: string } | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const box = useRef<HTMLPreElement>(null)
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+    el.scrollIntoView({ block: 'nearest' })
+  }, [text])
+  return (
+    <TextBlock ref={box} id={id} label={file} className="diag-tail" aria-live="off" mx="var(--pad)" mb="md">
+      {text === '' ? t('diag.empty') : text}
+    </TextBlock>
+  )
+}
+
+const keptAfterRemoval = <T extends { target: OpenTarget }>(shown: T | null) => (shown?.target === 'InstallerLog' ? shown : null)
+
+type Props = { info: AppInfo; dir: string | null; locked: boolean; removed: boolean }
+
+/** An elevated copy must have no Open buttons. `removed`: the patch is not in the folder; only the installer's own log stays open. */
+export default function LogFiles({ info, dir, locked, removed }: Props) {
+  const t = useT()
+  const [tail, setTail] = useState<{ target: OpenTarget; text: string } | null>(null)
+  const [failed, setFailed] = useState<{ target: OpenTarget; error: unknown } | null>(null)
+  const tailId = useId()
   const showAsk = useLatestAsk(dir)
   const openAsk = useLatestAsk(dir)
 
   useEffect(() => {
-    setTail(null)
-    setError(null)
-  }, [dir])
+    if (!removed) return
+    setTail(keptAfterRemoval)
+    setFailed(keptAfterRemoval)
+  }, [removed])
 
-  const show = async (target: OpenTarget, file: string) => {
+  const show = async (target: OpenTarget) => {
     const mine = showAsk.next()
-    try {
-      const text = await ipc.readLogTail(dir, target)
-      if (showAsk.isCurrent(mine)) {
-        setTail({ file, text })
-        setError(null)
-      }
-    } catch (e) {
-      if (showAsk.isCurrent(mine)) {
-        setTail(null)
-        setError(ipc.errorText(e))
-      }
-    }
+    const [text, failure] = await ipc.readLogTail(dir, target).then(
+      (text) => [{ target, text }, null] as const,
+      (error: unknown) => [null, { target, error }] as const,
+    )
+    if (!showAsk.isCurrent(mine)) return
+    setTail(text)
+    setFailed(failure)
+  }
+  const hide = () => {
+    showAsk.next()
+    setTail(null)
   }
   const open = async (target: OpenTarget) => {
     const mine = openAsk.next()
-    try {
-      await ipc.openTarget(dir, target)
-      if (openAsk.isCurrent(mine)) setError(null)
-    } catch (e) {
-      if (openAsk.isCurrent(mine)) setError(ipc.errorText(e))
-    }
+    const failure = await ipc.openTarget(dir, target).then(
+      () => null,
+      (error: unknown) => ({ target, error }),
+    )
+    if (openAsk.isCurrent(mine)) setFailed(failure)
   }
 
-  const logs: [OpenTarget, string, boolean][] = [
-    ['TraceLog', info.trace_log, false],
-    ['CrashLog', info.crash_log, false],
-    ['InstallerLog', info.installer_log, true],
+  const logs: [OpenTarget, string, string, boolean][] = [
+    ['TraceLog', info.trace_log, t('diag.traceHint'), false],
+    ['CrashLog', info.crash_log, t('diag.crashHint'), false],
+    ['InstallerLog', info.installer_log, t('diag.installerHint'), true],
   ]
-  const rows = logs.map(([target, file, always]) => ({
-    id: target,
-    file: (
-      <Text span ff="monospace" fz="var(--fs-hint)">
-        {file}
-      </Text>
-    ),
-    actions: (
-      <Group gap="xs" justify="flex-end" wrap="nowrap">
-        <Button disabled={locked && !always} aria-label={t('diag.show', { file })} onClick={() => show(target, file)}>
-          {t('action.show')}
-        </Button>
-        {!elevated && (
-          <Button disabled={locked && !always} aria-label={t('diag.open', { file })} onClick={() => open(target)}>
-            {t('action.open')}
-          </Button>
-        )}
-      </Group>
-    ),
-  }))
-
   return (
     <>
-      <PanelTable
-        columns={[
-          { key: 'file', label: t('diag.logFile') },
-          { key: 'actions', label: <VisuallyHidden component="span">{t('diag.actions')}</VisuallyHidden>, align: 'end' },
-        ]}
-        rows={rows}
-      />
-      {error && (
-        <p className="panel-sub panel-error" role="alert">
-          {error}
-        </p>
-      )}
-      {tail && (
-        <div className="panel-sub">
-          <Code block className="diag-tail" role="group" aria-label={tail.file} tabIndex={0} aria-live="off" color="var(--bg)" mah="14rem" bd="1px solid var(--line)" style={WRAP}>
-            {tail.text === '' ? t('diag.empty') : tail.text}
-          </Code>
-        </div>
-      )}
+      {logs.map(([target, file, hint, always]) => {
+        const shown = tail?.target === target
+        return (
+          <Fragment key={target}>
+            <Row label={<span className="mono">{file}</span>} hint={hint}>
+              <Button
+                size="xs"
+                disabled={locked && !always && !shown}
+                aria-expanded={shown}
+                aria-controls={shown ? tailId : undefined}
+                aria-label={shown ? t('diag.hide', { file }) : t('diag.show', { file })}
+                onClick={() => (shown ? hide() : show(target))}
+              >
+                {shown ? t('action.hide') : t('action.show')}
+              </Button>
+              {!info.elevated && (
+                <Button size="xs" disabled={locked && !always} aria-label={t('diag.open', { file })} onClick={() => open(target)}>
+                  {t('action.open')}
+                </Button>
+              )}
+            </Row>
+            {shown && <LogTail id={tailId} file={file} text={tail.text} />}
+            {failed?.target === target && (
+              <p className="panel-sub failure" role="alert">
+                {errorText(failed.error)}
+              </p>
+            )}
+          </Fragment>
+        )
+      })}
     </>
   )
 }
